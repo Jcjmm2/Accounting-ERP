@@ -1,6 +1,35 @@
 import React, { useState, useContext, useEffect } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
+// Helper para extraer el mensaje real de cualquier respuesta de error de ASP.NET Core
+const extraerErrorHttp = async (res, fallback) => {
+    const texto = await res.text().catch(() => '');
+    if (!texto) return `HTTP ${res.status} — ${fallback}`;
+    try {
+        const json = JSON.parse(texto);
+        return (
+            json?.message ||
+            json?.mensaje ||
+            json?.detail ||
+            json?.title ||
+            json?.error ||
+            `HTTP ${res.status}: ${texto.slice(0, 180)}`
+        );
+    } catch {
+        return `HTTP ${res.status}: ${texto.slice(0, 180)}`;
+    }
+};
+
+const obtenerRangoTrimestreActual = () => {
+    const hoy = new Date();
+    const mesInicioTrimestre = Math.floor(hoy.getMonth() / 3) * 3;
+    const inicio = new Date(hoy.getFullYear(), mesInicioTrimestre, 1);
+    return {
+        desde: inicio.toISOString().split('T')[0],
+        hasta: hoy.toISOString().split('T')[0]
+    };
+};
+
 const TasaDeCambio = () => {
     const { API_URL, setTasa } = useContext(ConfigContext);
     const getAuthHeaders = () => ({
@@ -21,13 +50,20 @@ const TasaDeCambio = () => {
     // Aviso visible al usuario (ok/error) tras consultar la tasa BCV
     const [avisoBCV, setAvisoBCV] = useState(null); // { tipo: 'ok' | 'error', mensaje: string }
 
+    const rangoDefecto = obtenerRangoTrimestreActual();
+
+    // Estados para importación histórica con rango configurable
+    const [fechaDesdeHist, setFechaDesdeHist] = useState(rangoDefecto.desde);
+    const [fechaHastaHist, setFechaHastaHist] = useState(rangoDefecto.hasta);
+    const [avisoHistorico, setAvisoHistorico] = useState(null);
+
     // Consulta la tasa oficial BCV vigente desde el backend (esquiva CORS/SSL del BCV)
     const consultarTasaOficialBCV = async () => {
         setConsultandoBCV(true);
         setAvisoBCV(null);
         try {
             const res = await fetch(`${API_URL}/TasaDeCambio/bcv-vigente`, { headers: getAuthHeaders() });
-            if (!res.ok) throw new Error(`HTTP ${res.status} al consultar servicio BCV`);
+            if (!res.ok) throw new Error(await extraerErrorHttp(res, "Error al consultar servicio BCV"));
             const data = await res.json();
 
             const valorNum = Number(data?.valor ?? 0);
@@ -61,21 +97,45 @@ const TasaDeCambio = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Importa en bloque todas las tasas BCV del trimestre actual aún no cargadas
-    // (ideal para poner al día contabilidades atrasadas en un solo clic).
+    // Importa en bloque las tasas BCV del rango solicitado (trimestre o personalizado)
+    // evitando duplicados (el backend omite las fechas ya registradas).
     const importarHistoricoBcv = async () => {
-        setImportandoHistorico(true);
-        try {
-            const res = await fetch(`${API_URL}/TasaDeCambio/importar-historico-bcv`, {
-                method: 'POST',
-                headers: getAuthHeaders()
+        if (!fechaDesdeHist || !fechaHastaHist || fechaHastaHist < fechaDesdeHist) {
+            setAvisoHistorico({
+                tipo: 'error',
+                mensaje: 'Verifique el rango de fechas: la fecha «Hasta» debe ser igual o posterior a «Desde».'
             });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data?.message || "No se pudo importar el histórico BCV");
+            return;
+        }
 
-            alert(`✅ Histórico BCV importado.\n\nTasas guardadas: ${data.guardadas}\nRango: ${data.desde} al ${data.hasta}`);
+        setImportandoHistorico(true);
+        setAvisoHistorico(null);
+        try {
+            const params = new URLSearchParams({ desde: fechaDesdeHist, hasta: fechaHastaHist });
+            const res = await fetch(`${API_URL}/TasaDeCambio/importar-historico-bcv?${params.toString()}`, {
+                method: 'POST',
+                headers: getAuthHeaders(),
+                body: JSON.stringify({ desde: fechaDesdeHist, hasta: fechaHastaHist })
+            });
+
+            if (!res.ok) {
+                throw new Error(await extraerErrorHttp(res, "No se pudo importar el histórico BCV"));
+            }
+
+            const data = await res.json().catch(() => ({}));
+            const guardadas = data.guardadas ?? data.insertadas ?? 0;
+            const omitidas = data.omitidas ?? data.existentes ?? 0;
+            const fuente = data.fuente ? ` · Fuente: ${data.fuente}` : '';
+
+            setAvisoHistorico({
+                tipo: 'ok',
+                mensaje: `Histórico BCV sincronizado (${data.desde || fechaDesdeHist} al ${data.hasta || fechaHastaHist}): ${guardadas} tasa(s) nueva(s) guardada(s)${omitidas ? `, ${omitidas} ya existente(s)` : ''}${fuente}.`
+            });
         } catch (err) {
-            alert(`❌ ${err.message || "Error al importar el histórico BCV"}`);
+            setAvisoHistorico({
+                tipo: 'error',
+                mensaje: `No se pudo importar el histórico BCV: ${err.message}`
+            });
         } finally {
             setImportandoHistorico(false);
         }
@@ -87,9 +147,9 @@ const TasaDeCambio = () => {
         const valBCV = parseFloat(tasaBCV);
 
         const tasas = [];
-        if (valUSDT) tasas.push({ nombre: "USDT", valor: valUSDT });
-        if (valEfectivo) tasas.push({ nombre: "Efectivo USD", valor: valEfectivo });
-        if (valBCV) tasas.push({ nombre: "BCV", valor: valBCV });
+        if (valUSDT > 0) tasas.push({ nombre: "USDT", valor: valUSDT });
+        if (valEfectivo > 0) tasas.push({ nombre: "Efectivo USD", valor: valEfectivo });
+        if (valBCV > 0) tasas.push({ nombre: "BCV", valor: valBCV });
 
         if (tasas.length === 0) {
             return alert("Ingrese al menos una tasa (BCV o el esquema completo).");
@@ -99,11 +159,11 @@ const TasaDeCambio = () => {
         try {
             // La base del factor es USDT si está presente; si el usuario sólo
             // registra la tasa BCV (contador independiente), el factor es 1.00.
-            const base = valUSDT || null;
+            const base = valUSDT > 0 ? valUSDT : null;
 
             for (const t of tasas) {
                 const factor = base ? (t.valor / base).toFixed(6) : "1";
-                await fetch(`${API_URL}/TasaDeCambio/registrar-nueva-tasa`, {
+                const res = await fetch(`${API_URL}/TasaDeCambio/registrar-nueva-tasa`, {
                     method: 'POST',
                     headers: getAuthHeaders(),
                     body: JSON.stringify({
@@ -115,6 +175,7 @@ const TasaDeCambio = () => {
                         usuario: "Admin_POS"
                     })
                 });
+                if (!res.ok) throw new Error(await extraerErrorHttp(res, `Error guardando ${t.nombre}`));
             }
 
             // La tasa global del menú lateral se actualiza con la base USDT o, si ésta
@@ -123,13 +184,15 @@ const TasaDeCambio = () => {
             if (tasaActivaGlobal) setTasa(tasaActivaGlobal);
 
             const resumen = tasas
-                .map(t => `${t.nombre}: ${t.valor}${base ? ` (factor ${(t.valor / base).toFixed(4)})` : ''}`)
+                .map(t => `${t.nombre}: ${t.valor.toFixed(4)}${base ? ` (factor ${(t.valor / base).toFixed(4)})` : ''}`)
                 .join('\n');
             alert(`✅ Sistema actualizado:\n${resumen}`);
 
-            setTasaUSDT(""); setTasaEfectivo(""); setTasaBCV("");
-        } catch {
-            alert("Error al sincronizar con el servidor");
+            setTasaUSDT("");
+            setTasaEfectivo("");
+            setTasaBCV("");
+        } catch (err) {
+            alert(`❌ Error al sincronizar con el servidor: ${err.message}`);
         } finally {
             setLoading(false);
         }
@@ -156,7 +219,7 @@ const TasaDeCambio = () => {
                 <div className="p-3 bg-blue-50 rounded-lg border border-blue-200">
                     <label className="block text-[10px] font-black text-blue-600 uppercase">Tasa USDT (Base)</label>
                     <input 
-                        type="number" value={tasaUSDT}
+                        type="number" step="0.0001" value={tasaUSDT}
                         onChange={(e) => setTasaUSDT(e.target.value)}
                         className="w-full text-2xl font-mono bg-transparent outline-none"
                         placeholder="0.00"
@@ -167,7 +230,7 @@ const TasaDeCambio = () => {
                 <div className="p-3 bg-green-50 rounded-lg border border-green-200">
                     <label className="block text-[10px] font-black text-green-600 uppercase">Tasa Dólar Efectivo</label>
                     <input 
-                        type="number" value={tasaEfectivo}
+                        type="number" step="0.0001" value={tasaEfectivo}
                         onChange={(e) => setTasaEfectivo(e.target.value)}
                         className="w-full text-2xl font-mono bg-transparent outline-none"
                         placeholder="0.00"
@@ -190,7 +253,7 @@ const TasaDeCambio = () => {
                         </button>
                     </div>
                     <input 
-                        type="number" value={tasaBCV}
+                        type="number" step="0.0001" value={tasaBCV}
                         onChange={(e) => setTasaBCV(e.target.value)}
                         className="w-full text-2xl font-mono bg-transparent outline-none"
                         placeholder="0.00"
@@ -205,15 +268,51 @@ const TasaDeCambio = () => {
                     {loading ? "PROCESANDO..." : "ACTUALIZAR SISTEMA"}
                 </button>
 
-                {/* Importación masiva del histórico trimestral del BCV */}
-                <button 
-                    type="button"
-                    onClick={importarHistoricoBcv}
-                    disabled={importandoHistorico}
-                    className="w-full py-3 bg-violet-600 text-white rounded-lg font-bold hover:bg-violet-700 disabled:opacity-50 transition-all"
-                >
-                    {importandoHistorico ? "IMPORTANDO HISTÓRICO..." : "📥 Importar Histórico BCV (Trimestre)"}
-                </button>
+                {/* Sección de importación histórica BCV con rango configurable */}
+                <div className="p-3 bg-violet-50 rounded-lg border border-violet-200 space-y-2">
+                    <label className="block text-[10px] font-black text-violet-700 uppercase">
+                        Importación Histórica Oficial BCV
+                    </label>
+                    <div className="flex gap-2">
+                        <div className="flex-1">
+                            <span className="block text-[10px] text-gray-500">Desde:</span>
+                            <input
+                                type="date"
+                                value={fechaDesdeHist}
+                                onChange={(e) => setFechaDesdeHist(e.target.value)}
+                                className="w-full text-xs border border-violet-200 rounded px-2 py-1 bg-white"
+                            />
+                        </div>
+                        <div className="flex-1">
+                            <span className="block text-[10px] text-gray-500">Hasta:</span>
+                            <input
+                                type="date"
+                                value={fechaHastaHist}
+                                onChange={(e) => setFechaHastaHist(e.target.value)}
+                                className="w-full text-xs border border-violet-200 rounded px-2 py-1 bg-white"
+                            />
+                        </div>
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={importarHistoricoBcv}
+                        disabled={importandoHistorico}
+                        className="w-full py-3 bg-violet-600 text-white rounded-lg font-bold hover:bg-violet-700 disabled:opacity-50 transition-all"
+                    >
+                        {importandoHistorico ? "⏳ IMPORTANDO HISTÓRICO..." : "📥 Importar Histórico BCV"}
+                    </button>
+
+                    {avisoHistorico && (
+                        <div className={`p-2.5 rounded text-xs font-medium border ${
+                            avisoHistorico.tipo === 'ok'
+                                ? 'bg-green-50 border-green-200 text-green-700'
+                                : 'bg-red-50 border-red-200 text-red-700'
+                        }`}>
+                            {avisoHistorico.tipo === 'ok' ? '✅ ' : '❌ '}{avisoHistorico.mensaje}
+                        </div>
+                    )}
+                </div>
             </div>
         </div>
     );

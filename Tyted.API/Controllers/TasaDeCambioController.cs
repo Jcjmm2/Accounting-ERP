@@ -198,25 +198,104 @@ namespace Tyted.API.Controllers
 
         [HttpPost("importar-historico-bcv")]
         [Authorize(Roles = "AdministradorSistema,Administrador,Analista")]
-        public async Task<IActionResult> ImportarHistoricoBcv()
+        public async Task<IActionResult> ImportarHistoricoBcv(
+            [FromQuery] DateTime? desde,
+            [FromQuery] DateTime? hasta,
+            [FromBody] RangoHistoricoDto? body)
         {
+            var hoyVzla = DateTime.UtcNow.AddHours(-4).Date;
+            var mesInicioTrimestre = ((hoyVzla.Month - 1) / 3) * 3 + 1;
+
+            var fechaDesde = (desde ?? body?.Desde ?? new DateTime(hoyVzla.Year, mesInicioTrimestre, 1)).Date;
+            var fechaHasta = (hasta ?? body?.Hasta ?? hoyVzla).Date;
+
+            if (fechaHasta < fechaDesde)
+                return BadRequest(new { message = "La fecha 'hasta' no puede ser anterior a 'desde'." });
+
             try
             {
-                var tasas = await _bcv.ObtenerTasasTrimestreActualAsync();
-                if (tasas.Count == 0)
-                    return BadRequest("No se pudieron obtener tasas del BCV para el trimestre actual.");
+                // Serie histórica oficial desde ve.dolarapi.com (accesible desde el VPS,
+                // a diferencia de www.bcv.org.ve que suele estar bloqueado).
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+                var serie = await http.GetFromJsonAsync<List<System.Text.Json.JsonElement>>(
+                    "https://ve.dolarapi.com/v1/historicos/dolares/oficial");
 
-                int guardadas = await _bcv.GuardarTasasAsync(tasas);
+                if (serie == null || serie.Count == 0)
+                    return StatusCode(502, new { message = "La fuente histórica oficial devolvió una lista vacía." });
+
+                // Cargar FECHAS VALOR ya existentes de tasa BCV en el rango para evitar
+                // duplicados (el índice único se define sobre FechaVigencia, no sobre
+                // FechaRegistro).
+                var fechasExistentes = await _context.TasaDeCambio
+                    .Where(t => t.NombreTasa == "BCV"
+                             && t.FechaVigencia.Date >= fechaDesde
+                             && t.FechaVigencia.Date <= fechaHasta)
+                    .Select(t => t.FechaVigencia.Date)
+                    .ToListAsync();
+
+                var conjuntoExistentes = new HashSet<DateTime>(fechasExistentes);
+                int guardadas = 0;
+                int omitidas = 0;
+
+                foreach (var item in serie)
+                {
+                    if (!item.TryGetProperty("fecha", out var fechaProp) ||
+                        !DateTime.TryParse(fechaProp.GetString(), out var fechaItem))
+                        continue;
+
+                    var dia = fechaItem.Date;
+                    if (dia < fechaDesde || dia > fechaHasta)
+                        continue;
+
+                    decimal valor = 0m;
+                    if (item.TryGetProperty("promedio", out var promProp) && promProp.ValueKind == System.Text.Json.JsonValueKind.Number)
+                        valor = promProp.GetDecimal();
+                    else if (item.TryGetProperty("venta", out var ventaProp) && ventaProp.ValueKind == System.Text.Json.JsonValueKind.Number)
+                        valor = ventaProp.GetDecimal();
+
+                    if (valor <= 0) continue;
+
+                    if (conjuntoExistentes.Contains(dia))
+                    {
+                        omitidas++;
+                        continue;
+                    }
+
+                    _context.TasaDeCambio.Add(new TasaDeCambio
+                    {
+                        Tasa = Math.Round(valor, 4),
+                        FechaVigencia = dia,
+                        NombreTasa = "BCV",
+                        MonedaOrigen = "USD",
+                        MonedaDestino = "VES",
+                        FactorSugerido = 1m,
+                        FechaRegistro = DateTime.UtcNow,
+                        UsuarioRegistro = User?.Identity?.Name ?? "Importador_BCV",
+                        EmpresaId = null
+                    });
+
+                    conjuntoExistentes.Add(dia);
+                    guardadas++;
+                }
+
+                if (guardadas > 0)
+                    await _context.SaveChangesAsync();
+
                 return Ok(new
                 {
                     guardadas,
-                    desde = tasas.Last().FechaValor.ToString("yyyy-MM-dd"),
-                    hasta = tasas.First().FechaValor.ToString("yyyy-MM-dd")
+                    omitidas,
+                    desde = fechaDesde.ToString("yyyy-MM-dd"),
+                    hasta = fechaHasta.ToString("yyyy-MM-dd"),
+                    fuente = "BCV Histórico Respaldo"
                 });
             }
             catch (Exception ex)
             {
-                return BadRequest(new { message = ex.Message });
+                return StatusCode(502, new
+                {
+                    message = $"Error al procesar el histórico BCV: {ex.InnerException?.Message ?? ex.Message}"
+                });
             }
         }
 
@@ -285,4 +364,7 @@ namespace Tyted.API.Controllers
     [JsonPropertyName("usuario")]
     public string? Usuario { get; set; }
     }
+
+    /// <summary>Rango de fechas para la importación histórica del BCV.</summary>
+    public record RangoHistoricoDto(DateTime? Desde, DateTime? Hasta);
 }
