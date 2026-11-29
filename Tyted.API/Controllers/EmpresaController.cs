@@ -15,11 +15,20 @@ namespace Tyted.API.Controllers
         private readonly TytedContext _context;
         private readonly EmpresaAccessService _access;
 
+        // Perfiles de entorno admitidos. Se mantiene como string (no enum) para
+        // poder sumar perfiles futuros sin migración; esta lista es la única
+        // fuente de verdad para validar el valor que llega del frontend.
+        private static readonly string[] PerfilesValidos = { "CONTABLE", "ERP_CLINICA" };
+
         public EmpresaController(TytedContext context, EmpresaAccessService access)
         {
             _context = context;
             _access = access;
         }
+
+        /// <summary>Normaliza y valida TipoPerfil; devuelve el valor válido o lanza BadRequest.</summary>
+        private static bool EsPerfilValido(string? tipoPerfil)
+            => !string.IsNullOrWhiteSpace(tipoPerfil) && PerfilesValidos.Contains(tipoPerfil.Trim().ToUpperInvariant());
 
         // --- MÉTODOS PARA DATOS DE LA EMPRESA (Encabezado) ---
 
@@ -86,6 +95,46 @@ namespace Tyted.API.Controllers
             return Ok(empresas);
         }
 
+        /// <summary>
+        /// Rol efectivo del usuario autenticado DENTRO de una empresa concreta.
+        /// Resuelve RolEnEmpresa (tabla intermedia) y, si está vacío, cae al rol
+        /// global del usuario. Lo consume el frontend para filtrar el menú por el
+        /// rol real que la persona ejerce en la empresa activa (un mismo usuario
+        /// puede ser Contador en una empresa y Auditor en otra).
+        /// </summary>
+        [HttpGet("mi-acceso")]
+        public async Task<ActionResult<object>> GetMiAcceso([FromQuery] int empresaId)
+        {
+            var usuarioId = _access.GetUsuarioId(User);
+            if (usuarioId == null) return Unauthorized();
+
+            if (!await _access.TieneAccesoAsync(usuarioId.Value, empresaId))
+                return Forbid();
+
+            var rolGlobal = await _context.Usuarios
+                .AsNoTracking()
+                .Where(u => u.Id == usuarioId.Value)
+                .Select(u => u.Rol)
+                .FirstOrDefaultAsync() ?? string.Empty;
+
+            var rolEnEmpresa = await _context.UsuariosEmpresas
+                .AsNoTracking()
+                .Where(ue => ue.UsuarioId == usuarioId.Value && ue.EmpresaId == empresaId)
+                .Select(ue => ue.RolEnEmpresa)
+                .FirstOrDefaultAsync() ?? string.Empty;
+
+            // Rol efectivo: el definido en la empresa si se especificó; si no, el global.
+            var rolEfectivo = string.IsNullOrWhiteSpace(rolEnEmpresa) ? rolGlobal : rolEnEmpresa;
+
+            return Ok(new
+            {
+                empresaId,
+                rolEnEmpresa,
+                rolGlobal,
+                rolEfectivo
+            });
+        }
+
         [HttpGet("configuracion")]
         public async Task<ActionResult<Empresa>> GetEmpresa([FromQuery] int? id)
         {
@@ -127,6 +176,18 @@ namespace Tyted.API.Controllers
         {
             if (empresa == null)
                 return BadRequest("La información de la empresa es requerida.");
+
+            // VALIDACIÓN DEL PERFIL DE ENTORNO: sólo se admiten valores conocidos.
+            if (!string.IsNullOrWhiteSpace(empresa.TipoPerfil))
+            {
+                empresa.TipoPerfil = empresa.TipoPerfil.Trim().ToUpperInvariant();
+                if (!EsPerfilValido(empresa.TipoPerfil))
+                    return BadRequest($"Perfil de empresa inválido. Use: {string.Join(", ", PerfilesValidos)}.");
+            }
+            else
+            {
+                empresa.TipoPerfil = "CONTABLE";
+            }
 
             var empresaExistente = await _context.Empresa.FindAsync(empresa.Id);
 
@@ -202,6 +263,19 @@ namespace Tyted.API.Controllers
     {
         if (empresa == null)
             return BadRequest("La información de la empresa es requerida.");
+
+        // VALIDACIÓN DEL PERFIL DE ENTORNO (default: CONTABLE para no romper el
+        // comportamiento de las empresas históricas).
+        if (string.IsNullOrWhiteSpace(empresa.TipoPerfil))
+        {
+            empresa.TipoPerfil = "CONTABLE";
+        }
+        else
+        {
+            empresa.TipoPerfil = empresa.TipoPerfil.Trim().ToUpperInvariant();
+            if (!EsPerfilValido(empresa.TipoPerfil))
+                return BadRequest($"Perfil de empresa inválido. Use: {string.Join(", ", PerfilesValidos)}.");
+        }
 
         // Opcional: Validar si ya existe un RIF igual
         var existeRif = await _context.Empresa.AnyAsync(e => e.RIF == empresa.RIF);

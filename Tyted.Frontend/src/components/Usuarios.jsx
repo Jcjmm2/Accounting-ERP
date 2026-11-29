@@ -1,6 +1,23 @@
 ﻿import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
+// Catálogo de roles (canónicos + legacy). Los legacy se conservan por
+// compatibilidad con usuarios ya existentes; los nuevos corresponden a la
+// operación de la clínica. El backend NO restringe esta lista (sólo valida la
+// anti-escalación del rol AdministradorSistema).
+const ROLES_DISPONIBLES = [
+    { value: 'AdministradorSistema', label: 'Admin. Sistema (Control Total)' },
+    { value: 'Contador', label: 'Contador (externo/interno)' },
+    { value: 'AdminEmpresa', label: 'Admin. Empresa (operación de la clínica)' },
+    { value: 'FacturacionCaja', label: 'Facturación / Caja' },
+    { value: 'AlmacenCompras', label: 'Almacén / Compras' },
+    { value: 'Auditor', label: 'Auditor / Comisario' },
+    { value: 'Cajero', label: 'Cajero (legacy - Sólo Ventas)' },
+    { value: 'Analista', label: 'Analista (legacy - Consultas)' },
+    { value: 'Comprador', label: 'Comprador (legacy)' },
+    { value: 'Administrador', label: 'Administrador (legacy)' }
+];
+
 const Usuarios = () => {
     const { API_URL } = useContext(ConfigContext);
     const [usuarios, setUsuarios] = useState([]);
@@ -17,9 +34,10 @@ const Usuarios = () => {
     const [formData, setFormData] = useState({
         username: '',
         password: '',
-        rol: 'Cajero',
+        rol: 'Contador',
         nombreCompleto: '',
         activo: true,
+        // Array de { empresaId, rolEnEmpresa, activo } (RBAC por empresa, nivel 2).
         empresasPermitidas: [],
         empresaPredeterminadaId: ''
     });
@@ -144,7 +162,11 @@ const Usuarios = () => {
             rol: usuario.rol,
             nombreCompleto: usuario.nombreCompleto,
             activo: usuario.activo,
-            empresasPermitidas: usuario.empresasPermitidas || [],
+            empresasPermitidas: (usuario.empresasPermitidas || []).map(a => ({
+                empresaId: Number(a.empresaId),
+                rolEnEmpresa: a.rolEnEmpresa || '',
+                activo: a.activo !== false
+            })),
             empresaPredeterminadaId: usuario.empresaPredeterminadaId || ''
         });
         setShowModal(true);
@@ -179,8 +201,10 @@ const Usuarios = () => {
         // empresa plantilla marcada y como predeterminada (editable antes de guardar).
         const modelo = resolverEmpresaModelo();
         setFormData({
-            username: '', password: '', rol: 'Cajero', nombreCompleto: '', activo: true,
-            empresasPermitidas: modelo !== null ? [modelo] : [],
+            username: '', password: '', rol: 'Contador', nombreCompleto: '', activo: true,
+            empresasPermitidas: modelo !== null
+                ? [{ empresaId: Number(modelo), rolEnEmpresa: 'Contador', activo: true }]
+                : [],
             empresaPredeterminadaId: modelo !== null ? modelo : ''
         });
         setIsEditing(false);
@@ -190,20 +214,48 @@ const Usuarios = () => {
     const handleCheckboxEmpresa = (empresaId) => {
         const id = Number(empresaId);
         setFormData(prev => {
-            const permitidas = prev.empresasPermitidas.includes(id)
-                ? prev.empresasPermitidas.filter(e => e !== id)
-                : [...prev.empresasPermitidas, id];
+            const yaAsignada = prev.empresasPermitidas.some(a => Number(a.empresaId) === id);
+
+            let permitidas;
+            if (yaAsignada) {
+                permitidas = prev.empresasPermitidas.filter(a => Number(a.empresaId) !== id);
+            } else {
+                permitidas = [...prev.empresasPermitidas, { empresaId: id, rolEnEmpresa: prev.rol, activo: true }];
+            }
 
             let predeterminada = prev.empresaPredeterminadaId;
-            if (predeterminada === id && !permitidas.includes(id)) {
-                predeterminada = permitidas.length > 0 ? permitidas[0] : '';
+            const idsPermitidas = permitidas.map(a => Number(a.empresaId));
+            if (!idsPermitidas.includes(Number(predeterminada))) {
+                predeterminada = permitidas.length > 0 ? permitidas[0].empresaId : '';
             }
             if (permitidas.length === 1) {
-                predeterminada = permitidas[0];
+                predeterminada = permitidas[0].empresaId;
             }
 
             return { ...prev, empresasPermitidas: permitidas, empresaPredeterminadaId: predeterminada };
         });
+    };
+
+    // Actualiza el ROL que el usuario ejerce dentro de una empresa concreta.
+    const actualizarRolEnEmpresa = (empresaId, rol) => {
+        const id = Number(empresaId);
+        setFormData(prev => ({
+            ...prev,
+            empresasPermitidas: prev.empresasPermitidas.map(a =>
+                Number(a.empresaId) === id ? { ...a, rolEnEmpresa: rol } : a
+            )
+        }));
+    };
+
+    // Activa/revoca el acceso a una empresa concreta (sin borrar la asignación).
+    const actualizarActivoEmpresa = (empresaId, activo) => {
+        const id = Number(empresaId);
+        setFormData(prev => ({
+            ...prev,
+            empresasPermitidas: prev.empresasPermitidas.map(a =>
+                Number(a.empresaId) === id ? { ...a, activo } : a
+            )
+        }));
     };
 
     return (
@@ -272,35 +324,68 @@ const Usuarios = () => {
                                 <div className="form-group">
                                     <label>Rol de Sistema:</label>
                                     <select value={formData.rol} onChange={e => setFormData({ ...formData, rol: e.target.value })} className="search-input">
-                                        <option value="Cajero">Cajero (Solo Ventas)</option>
-                                        <option value="Analista">Analista (Consultas)</option>
-                                        <option value="Comprador">Comprador</option>
-                                        <option value="Administrador">Administrador (Inventario y Reportes)</option>
-                                        <option value="AdministradorSistema">Admin. Sistema (Control Total)</option>
+                                        {ROLES_DISPONIBLES.map(r => (
+                                            <option key={r.value} value={r.value}>{r.label}</option>
+                                        ))}
                                     </select>
                                 </div>
                             </div>
 
                             <h4 style={{ borderBottom: '1px solid #eee', paddingBottom: '5px', marginTop: '20px', color: '#2563eb' }}>
-                                2. Acceso Multi-Empresa
+                                2. Acceso Multi-Empresa (Rol y estado por empresa)
                             </h4>
 
                             <div className="form-group" style={{ background: '#f8fafc', padding: '10px', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
-                                <label style={{ fontWeight: 'bold', marginBottom: '10px', display: 'block' }}>Seleccione las empresas permitidas:</label>
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', maxHeight: '150px', overflowY: 'auto' }}>
-                                    {empresas.map(emp => (
-                                        <label key={emp.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.9rem', cursor: 'pointer' }}>
-                                            <input
-                                                type="checkbox"
-                                                checked={formData.empresasPermitidas.includes(emp.id)}
-                                                onChange={() => handleCheckboxEmpresa(emp.id)}
-                                            />
-                                            {emp.razonSocial || emp.nombre}
-                                            {Number(emp.id) === Number(empresaModeloId) ? (
-                                                <small style={{ color: '#b45309', fontWeight: 'bold', fontSize: '0.7rem' }}>(modelo)</small>
-                                            ) : null}
-                                        </label>
-                                    ))}
+                                <label style={{ fontWeight: 'bold', marginBottom: '8px', display: 'block' }}>Empresas permitidas — asigne rol y estado en cada una:</label>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '240px', overflowY: 'auto' }}>
+                                    {empresas.map(emp => {
+                                        const asignada = formData.empresasPermitidas.find(a => Number(a.empresaId) === Number(emp.id));
+                                        const esModelo = Number(emp.id) === Number(empresaModeloId);
+                                        return (
+                                            <div key={emp.id} style={{ border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 8px', background: asignada ? '#eff6ff' : '#fff' }}>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', cursor: 'pointer', fontWeight: '600' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={Boolean(asignada)}
+                                                        onChange={() => handleCheckboxEmpresa(emp.id)}
+                                                    />
+                                                    <span>{emp.razonSocial || emp.nombre}</span>
+                                                    {emp.tipoPerfil ? (
+                                                        <small style={{ color: '#2563eb', fontSize: '0.68rem', fontWeight: 'bold' }}>{emp.tipoPerfil}</small>
+                                                    ) : null}
+                                                    {esModelo ? (
+                                                        <small style={{ color: '#b45309', fontWeight: 'bold', fontSize: '0.7rem' }}>(modelo)</small>
+                                                    ) : null}
+                                                </label>
+                                                {asignada && (
+                                                    <div style={{ display: 'flex', gap: '10px', marginTop: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                                                        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: '170px' }}>
+                                                            <small style={{ color: '#64748b' }}>Rol en esta empresa:</small>
+                                                            <select
+                                                                value={asignada.rolEnEmpresa || formData.rol || ''}
+                                                                onChange={e => actualizarRolEnEmpresa(emp.id, e.target.value)}
+                                                                className="search-input"
+                                                                style={{ padding: '4px' }}
+                                                            >
+                                                                <option value="">(hereda rol global: {formData.rol})</option>
+                                                                {ROLES_DISPONIBLES.map(r => (
+                                                                    <option key={r.value} value={r.value}>{r.label}</option>
+                                                                ))}
+                                                            </select>
+                                                        </div>
+                                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={asignada.activo !== false}
+                                                                onChange={e => actualizarActivoEmpresa(emp.id, e.target.checked)}
+                                                            />
+                                                            Activo
+                                                        </label>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             </div>
 
@@ -315,7 +400,7 @@ const Usuarios = () => {
                                     style={{ border: '1px solid #b45309' }}
                                 >
                                     <option value="">Seleccione la empresa principal...</option>
-                                    {empresas.filter(emp => formData.empresasPermitidas.includes(emp.id)).map(emp => (
+                                    {empresas.filter(emp => formData.empresasPermitidas.some(a => Number(a.empresaId) === Number(emp.id))).map(emp => (
                                         <option key={emp.id} value={emp.id}>
                                             {emp.razonSocial || emp.nombre}
                                         </option>

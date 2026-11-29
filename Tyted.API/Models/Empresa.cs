@@ -27,6 +27,20 @@ namespace Tyted.API.Models
         [Required, StringLength(50)]
         public string TipoContribuyente { get; set; } = "Ordinario";
 
+        // --- PERFIL DE ENTORNO (NIVEL 1 DE AISLAMIENTO) ---
+        // Define qué módulos se encienden visual y funcionalmente para esta
+        // empresa, independientemente del rol del usuario:
+        //   "CONTABLE"   -> Sólo CONTABILIDAD + FISCAL (IVA SENIAT) + SISTEMA.
+        //                   Es el valor por defecto de las empresas existentes,
+        //                   para que un contador externo siga viendo la interfaz
+        //                   limpia actual.
+        //   "ERP_CLINICA"-> Habilita todos los módulos operativos (VENTAS, ALMACÉN,
+        //                   COMPRAS) integrados con contabilidad y fiscal.
+        // Se mantiene como string con validación en backend (no enum) para poder
+        // incorporar perfiles futuros SIN requerir una migración de BD.
+        [Required, StringLength(50)]
+        public string TipoPerfil { get; set; } = "CONTABLE";
+
         // --- CLASIFICACIÓN FISCAL SENIAT ---
         // Porcentaje de retención de IVA que la empresa aplica como Agente de
         // Retención en sus compras. 0 = Contribuyente Ordinario (no retiene);

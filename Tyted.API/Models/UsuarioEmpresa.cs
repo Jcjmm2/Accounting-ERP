@@ -18,5 +18,16 @@ namespace Tyted.API.Models
         [Key]
         public int EmpresaId { get; set; }
         public Empresa? Empresa { get; set; }
+
+        // --- RBAC POR EMPRESA (NIVEL 2 DE AISLAMIENTO) ---
+        // Rol que el usuario ejerce DENTRO de esta empresa concreta. Permite que
+        // un mismo usuario sea "Contador" en una empresa y "Auditor" en otra.
+        // Si viene vacío, el frontend cae al rol global (Usuario.Rol).
+        [StringLength(50)]
+        public string RolEnEmpresa { get; set; } = string.Empty;
+
+        // Acceso activo/revocado a esta empresa sin eliminar la asignación ni al
+        // usuario del sistema. Los filtros de acceso deben respetar este flag.
+        public bool Activo { get; set; } = true;
     }
 }

@@ -65,7 +65,8 @@ namespace Tyted.API.Services
                     RazonSocial = "Inversiones Tyted, C.A.",
                     RIF = "J-12345678-9",
                     Direccion = "Ciudad Bolívar, Estado Bolívar",
-                    TipoContribuyente = "Contribuyente Especial"
+                    TipoContribuyente = "Contribuyente Especial",
+                    TipoPerfil = "CONTABLE"
                 });
             }
 

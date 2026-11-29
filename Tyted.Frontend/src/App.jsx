@@ -1,4 +1,4 @@
-import React, { useState, useContext, useEffect } from 'react';
+import React, { useState, useContext, useEffect, useMemo } from 'react';
 import Login from './components/Login';
 import POS from './components/POS';
 import TasaDeCambio from './components/TasaDeCambio';
@@ -84,6 +84,98 @@ const GRUPOS_MENU = [
   },
 ];
 
+// =============================================================================
+// AISLAMIENTO MULTI-EMPRESA Y RBAC (Nivel 1 + Nivel 2)
+// =============================================================================
+// Nivel 1: vistas (módulos) habilitadas por Perfil de Empresa. Un contador
+// externo entra a una empresa CONTABLE y ve EXACTAMENTE la interfaz limpia
+// actual; la clínica se crea como empresa ERP_CLINICA con módulos operativos.
+const MODULOS_POR_PERFIL = {
+  CONTABLE: [
+    'contabilidad',
+    'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
+    'reportes', 'tasa', 'usuarios', 'config'
+  ],
+  ERP_CLINICA: [
+    'dashboard', 'pos', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
+    'productos', 'categorias', 'inventario',
+    'compras', 'proveedores',
+    'contabilidad',
+    'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
+    'reportes', 'tasa', 'usuarios', 'config'
+  ]
+};
+
+// Nivel 2: vistas permitidas por Rol de usuario (dentro de la empresa activa).
+// La intersección con MODULOS_POR_PERFIL define el menú final.
+const VISTAS_POR_ROL = {
+  // Dueño de la plataforma / control total
+  SuperAdmin: ['*'],
+  AdministradorSistema: ['*'],
+
+  // Contador externo o interno: auditoría contable-fiscal; en ERP_CLINICA sólo
+  // lectura sobre operativos (dashboard, cxc, inventario, compras).
+  Contador: [
+    'dashboard', 'cxc', 'inventario', 'compras',
+    'contabilidad',
+    'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
+    'reportes', 'tasa', 'usuarios', 'config'
+  ],
+
+  // Gerente/administrador de la clínica: control total administrativo-contable.
+  AdminEmpresa: [
+    'dashboard', 'pos', 'cxc', 'clientes',
+    'productos', 'categorias', 'inventario',
+    'compras', 'proveedores',
+    'contabilidad',
+    'ventas-fiscal', 'compras-fiscal', 'forma30', 'declaraciones-seniat',
+    'reportes', 'tasa', 'usuarios', 'config'
+  ],
+
+  // Recepción/facturación/caja de la clínica.
+  FacturacionCaja: ['pos', 'cxc', 'clientes', 'productos', 'tasa'],
+
+  // Farmacia/depósito/compras.
+  AlmacenCompras: ['productos', 'categorias', 'inventario', 'compras', 'proveedores'],
+
+  // Auditor/comisario: revisión y control sin alterar registros.
+  Auditor: [
+    'dashboard', 'cxc', 'inventario', 'compras',
+    'contabilidad', 'ventas-fiscal', 'compras-fiscal', 'forma30', 'declaraciones-seniat',
+    'reportes'
+  ]
+};
+
+// Roles legacy (históricos) → rol canónico. Garantiza compatibilidad con los
+// usuarios ya existentes en la BD (Cajero, Analista, Comprador, Administrador).
+const ALIAS_ROLES = {
+  'Administrador': 'AdminEmpresa',
+  'Cajero': 'FacturacionCaja',
+  'Analista': 'Auditor',
+  'Comprador': 'AlmacenCompras'
+};
+
+// Filtra GRUPOS_MENU por perfil de empresa (Nivel 1) y rol de usuario (Nivel 2).
+// Los acordeones que quedan sin items (p.ej. VENTAS/ALMACÉN/COMPRAS para un
+// contador independiente, o CONTABILIDAD/FISCAL para una cajera) desaparecen.
+const obtenerMenuFiltrado = (gruposMenu, perfilEmpresa = 'CONTABLE', rolUsuario = 'AdministradorSistema') => {
+  const permitidosEmpresa = MODULOS_POR_PERFIL[perfilEmpresa] || MODULOS_POR_PERFIL.CONTABLE;
+
+  const rolCanonico = ALIAS_ROLES[rolUsuario] || rolUsuario;
+  const permitidosRol = VISTAS_POR_ROL[rolCanonico] || [];
+  const esTotal = permitidosRol.includes('*');
+
+  return gruposMenu
+    .map(grupo => ({
+      ...grupo,
+      items: grupo.items.filter(item =>
+        permitidosEmpresa.includes(item.id) &&
+        (esTotal || permitidosRol.includes(item.id))
+      )
+    }))
+    .filter(grupo => grupo.items.length > 0);
+};
+
 function App() {
   const [vista, setVista] = useState(() => localStorage.getItem('tyted_vista') || 'contabilidad');
   const [sidebarVisible, setSidebarVisible] = useState(window.innerWidth > 768);
@@ -104,9 +196,44 @@ function App() {
     periodoActivo,
     empresas,
     periodos,
+    rolEnEmpresaActiva,
     seleccionarEmpresa,
     seleccionarPeriodo
   } = useContext(ConfigContext);
+
+  // =========================================================================
+  // AISLAMIENTO MULTI-EMPRESA Y RBAC — resolvación del menú y guard de vistas
+  // =========================================================================
+  const perfilEmpresa = empresaActiva?.tipoPerfil || 'CONTABLE';
+  // Rol efectivo: el que el usuario ejerce DENTRO de la empresa activa
+  // (RolEnEmpresa); si no está definido, cae al rol global del usuario.
+  const rolUsuario = rolEnEmpresaActiva || user?.rol || 'AdministradorSistema';
+
+  // Menú lateral ya filtrado por perfil de empresa + rol del usuario.
+  const menuFiltrado = useMemo(
+    () => obtenerMenuFiltrado(GRUPOS_MENU, perfilEmpresa, rolUsuario),
+    [perfilEmpresa, rolUsuario]
+  );
+
+  // Lista plana de vistas permitidas (para el guard de renderizado).
+  const vistasPermitidas = useMemo(() => {
+    const planas = [];
+    menuFiltrado.forEach(g => g.items.forEach(i => planas.push(i.id)));
+    return planas;
+  }, [menuFiltrado]);
+
+  // Vista por defecto segura: la primera del menú filtrado (contabilidad para
+  // CONTABLE; dashboard para ERP_CLINICA con un rol con acceso al dashboard).
+  const vistaDefecto = menuFiltrado[0]?.items?.[0]?.id
+    || (perfilEmpresa === 'ERP_CLINICA' ? 'dashboard' : 'contabilidad');
+
+  // Vista efectiva a renderizar. Si la guardada en localStorage apunta a una
+  // vista no permitida (p. ej. cambió de empresa o de rol), se cae a la default
+  // sin llegar a montar un componente restringido. Se DERIVA durante el render
+  // (idiomático en React 19) en vez de corregir el estado con un useEffect, para
+  // no reintroducir renders en cascada: la fuente de verdad al navegar sigue
+  // siendo `cambiarVista`, que sólo expone vistas del menú permitido.
+  const vistaSegura = vistasPermitidas.includes(vista) ? vista : vistaDefecto;
 
   const toggleGrupo = (grupoId) => {
     setGruposAbiertos(prev => ({ ...prev, [grupoId]: !prev[grupoId] }));
@@ -115,7 +242,7 @@ function App() {
   const cambiarVista = (nuevaVista) => {
     setVista(nuevaVista);
     localStorage.setItem('tyted_vista', nuevaVista);
-    const grupo = GRUPOS_MENU.find(g => g.items.some(i => i.id === nuevaVista));
+    const grupo = menuFiltrado.find(g => g.items.some(i => i.id === nuevaVista));
     if (grupo) {
       setGruposAbiertos(prev => ({ ...prev, [grupo.id]: true }));
     }
@@ -138,8 +265,24 @@ function App() {
     return <Login />;
   }
 
+  // Sin módulos habilitados para este perfil+rol (p. ej. rol operativo asignado
+  // por error a una empresa CONTABLE): pantalla informativa en vez de montar un
+  // módulo no autorizado.
+  if (vistasPermitidas.length === 0) {
+    return (
+      <div style={{ padding: '40px', color: '#e2e8f0', textAlign: 'center', background: '#0f172a', minHeight: '100vh' }}>
+        <h2 style={{ color: '#f87171' }}>Sin módulos habilitados</h2>
+        <p style={{ color: '#94a3b8', maxWidth: '520px', margin: '12px auto' }}>
+          Tu rol ({rolUsuario}) no tiene módulos disponibles en la empresa
+          «{empresaActiva?.razonSocial || empresaActiva?.nombre}» (perfil {perfilEmpresa}).
+          Contacta al administrador para habilitar el acceso.
+        </p>
+      </div>
+    );
+  }
+
   const renderVista = () => {
-    switch (vista) {
+    switch (vistaSegura) {
       case 'dashboard': return <Dashboard />;
       case 'pos': return <POS />;
       case 'pedidos': return <Pedidos />;
@@ -537,9 +680,9 @@ function App() {
 
         {/* 4. Menú de navegación con acordeones y scroll independiente */}
         <nav className="sb-nav">
-          {GRUPOS_MENU.map((grupo) => {
+          {menuFiltrado.map((grupo) => {
             const abierto = Boolean(gruposAbiertos[grupo.id]);
-            const tieneVistaActiva = grupo.items.some(item => item.id === vista);
+            const tieneVistaActiva = grupo.items.some(item => item.id === vistaSegura);
 
             return (
               <div key={grupo.id}>
@@ -558,7 +701,7 @@ function App() {
                     {grupo.items.map((item) => (
                       <button
                         key={item.id}
-                        className={`nav-button ${vista === item.id ? 'active' : ''}`}
+                        className={`nav-button ${vistaSegura === item.id ? 'active' : ''}`}
                         onClick={() => cambiarVista(item.id)}
                       >
                         <span>{item.icono}</span>

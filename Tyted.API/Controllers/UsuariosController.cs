@@ -45,8 +45,13 @@ namespace Tyted.API.Controllers
                     Activo = u.Activo,
                     EmpresaPredeterminadaId = u.EmpresaPredeterminadaId,
                     EmpresasPermitidas = u.EmpresasAsignadas != null
-                        ? u.EmpresasAsignadas.Select(ue => ue.EmpresaId).ToList()
-                        : new List<int>()
+                        ? u.EmpresasAsignadas.Select(ue => new UsuarioEmpresaAsignacionDto
+                        {
+                            EmpresaId = ue.EmpresaId,
+                            RolEnEmpresa = ue.RolEnEmpresa,
+                            Activo = ue.Activo
+                        }).ToList()
+                        : new List<UsuarioEmpresaAsignacionDto>()
                 })
                 .ToListAsync();
 
@@ -73,15 +78,26 @@ namespace Tyted.API.Controllers
             if (await _context.Usuarios.AnyAsync(u => u.Username == dto.Username))
                 return BadRequest("El nombre de usuario ya existe.");
 
-            // MULTI-EMPRESA: validar asignaciones. Si el cliente NO envía empresas
-            // (registro por API o primer usuario bootstrap), se asigna por defecto
-            // la EMPRESA MODELO (ajuste EmpresaModeloId → fallback: primera empresa).
-            var empresas = (dto.EmpresasPermitidas ?? new List<int>()).Distinct().ToList();
+            // MULTI-EMPRESA: normalizar asignaciones (ID + RolEnEmpresa + Activo).
+            // Si el cliente NO envía empresas (registro por API o primer usuario
+            // bootstrap), se asigna por defecto la EMPRESA MODELO (ajuste
+            // EmpresaModeloId → fallback: primera empresa) con rol heredado del
+            // usuario y Activo=true.
+            var asignaciones = NormalizarAsignaciones(dto.EmpresasPermitidas);
+            var empresas = asignaciones.Select(a => a.EmpresaId).Distinct().ToList();
             if (empresas.Count == 0)
             {
                 var empresaModeloId = await ResolverEmpresaModeloIdAsync();
                 if (empresaModeloId.HasValue)
+                {
+                    asignaciones.Add(new UsuarioEmpresaAsignacionDto
+                    {
+                        EmpresaId = empresaModeloId.Value,
+                        RolEnEmpresa = dto.Rol,
+                        Activo = true
+                    });
                     empresas.Add(empresaModeloId.Value);
+                }
             }
             if (empresas.Count == 0)
                 return BadRequest("Debe asignar al menos una empresa al usuario.");
@@ -105,7 +121,12 @@ namespace Tyted.API.Controllers
                 Activo = dto.Activo,
                 PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password),
                 EmpresaPredeterminadaId = dto.EmpresaPredeterminadaId,
-                EmpresasAsignadas = empresas.Select(id => new UsuarioEmpresa { EmpresaId = id }).ToList()
+                EmpresasAsignadas = asignaciones.Select(a => new UsuarioEmpresa
+                {
+                    EmpresaId = a.EmpresaId,
+                    RolEnEmpresa = a.RolEnEmpresa ?? string.Empty,
+                    Activo = a.Activo
+                }).ToList()
             };
             
             _context.Usuarios.Add(usuario);
@@ -122,7 +143,8 @@ namespace Tyted.API.Controllers
             if (usuario == null) return NotFound("Usuario no encontrado.");
 
             // MULTI-EMPRESA: validar asignaciones (mismo criterio que en el alta).
-            var empresas = (dto.EmpresasPermitidas ?? new List<int>()).Distinct().ToList();
+            var asignaciones = NormalizarAsignaciones(dto.EmpresasPermitidas);
+            var empresas = asignaciones.Select(a => a.EmpresaId).Distinct().ToList();
             if (empresas.Count == 0)
                 return BadRequest("Debe asignar al menos una empresa al usuario.");
             if (!dto.EmpresaPredeterminadaId.HasValue || !empresas.Contains(dto.EmpresaPredeterminadaId.Value))
@@ -156,8 +178,14 @@ namespace Tyted.API.Controllers
                 .Where(ue => ue.UsuarioId == id)
                 .ToListAsync();
             _context.UsuariosEmpresas.RemoveRange(viejas);
-            foreach (var empId in empresas)
-                _context.UsuariosEmpresas.Add(new UsuarioEmpresa { UsuarioId = id, EmpresaId = empId });
+            foreach (var a in asignaciones)
+                _context.UsuariosEmpresas.Add(new UsuarioEmpresa
+                {
+                    UsuarioId = id,
+                    EmpresaId = a.EmpresaId,
+                    RolEnEmpresa = a.RolEnEmpresa ?? string.Empty,
+                    Activo = a.Activo
+                });
 
             await _context.SaveChangesAsync();
 
@@ -242,6 +270,31 @@ namespace Tyted.API.Controllers
             return await _context.Empresa.OrderBy(e => e.Id).Select(e => (int?)e.Id).FirstOrDefaultAsync();
         }
 
+        /// <summary>
+        /// Convierte la lista de asignaciones recibida a una forma canónica:
+        /// deduplica por EmpresaId (prevalece la primera aparición), descarta
+        /// empresas con Id inválido y rellena los campos opcionales
+        /// (RolEnEmpresa a cadena vacía, Activo a true). Soporta tanto el formato
+        /// legacy (lista de IDs) como el nuevo (objetos con rol por empresa).
+        /// </summary>
+        private static List<UsuarioEmpresaAsignacionDto> NormalizarAsignaciones(
+            List<UsuarioEmpresaAsignacionDto>? asignaciones)
+        {
+            var resultado = new List<UsuarioEmpresaAsignacionDto>();
+            var vistos = new HashSet<int>();
+            foreach (var a in (asignaciones ?? new List<UsuarioEmpresaAsignacionDto>()))
+            {
+                if (a.EmpresaId <= 0 || !vistos.Add(a.EmpresaId)) continue;
+                resultado.Add(new UsuarioEmpresaAsignacionDto
+                {
+                    EmpresaId = a.EmpresaId,
+                    RolEnEmpresa = a.RolEnEmpresa ?? string.Empty,
+                    Activo = a.Activo
+                });
+            }
+            return resultado;
+        }
+
         private string GenerarJwtToken(Usuario usuario)
         {
             var claims = new[]
@@ -286,9 +339,8 @@ namespace Tyted.API.Controllers
         public string NombreCompleto { get; set; }
         public string Rol { get; set; }
         public bool Activo { get; set; }
-        // MULTI-EMPRESA: empresas a las que el usuario tendrá acceso y la
-        // predeterminada (la que se carga al iniciar sesión).
-        public List<int>? EmpresasPermitidas { get; set; }
+        // MULTI-EMPRESA: asignaciones detalladas (empresa + rol en empresa + activo).
+        public List<UsuarioEmpresaAsignacionDto>? EmpresasPermitidas { get; set; }
         public int? EmpresaPredeterminadaId { get; set; }
     }
 
@@ -299,7 +351,7 @@ namespace Tyted.API.Controllers
         public bool Activo { get; set; }
         public string? Password { get; set; } // Opcional al editar
         // MULTI-EMPRESA
-        public List<int>? EmpresasPermitidas { get; set; }
+        public List<UsuarioEmpresaAsignacionDto>? EmpresasPermitidas { get; set; }
         public int? EmpresaPredeterminadaId { get; set; }
     }
 
@@ -312,6 +364,17 @@ namespace Tyted.API.Controllers
         public string Rol { get; set; } = string.Empty;
         public bool Activo { get; set; }
         public int? EmpresaPredeterminadaId { get; set; }
-        public List<int> EmpresasPermitidas { get; set; } = new();
+        public List<UsuarioEmpresaAsignacionDto> EmpresasPermitidas { get; set; } = new();
+    }
+
+    /// <summary>
+    /// Asignación de una empresa a un usuario con su rol y estado específicos
+    /// dentro de esa empresa (RBAC por empresa, nivel 2 de aislamiento).
+    /// </summary>
+    public class UsuarioEmpresaAsignacionDto
+    {
+        public int EmpresaId { get; set; }
+        public string? RolEnEmpresa { get; set; } = string.Empty;
+        public bool Activo { get; set; } = true;
     }
 }

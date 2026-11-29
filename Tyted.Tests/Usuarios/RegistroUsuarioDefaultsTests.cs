@@ -87,7 +87,10 @@ public class RegistroUsuarioDefaultsTests
             NombreCompleto = "Otro Usuario",
             Rol = "Cajero",
             Activo = true,
-            EmpresasPermitidas = new List<int> { empresaId },
+            EmpresasPermitidas = new List<UsuarioEmpresaAsignacionDto>
+            {
+                new() { EmpresaId = empresaId }
+            },
             EmpresaPredeterminadaId = 999 // fuera de las permitidas
         });
 
@@ -110,7 +113,10 @@ public class RegistroUsuarioDefaultsTests
             NombreCompleto = "Analista de Prueba",
             Rol = "Analista",
             Activo = true,
-            EmpresasPermitidas = new List<int> { empresaId }
+            EmpresasPermitidas = new List<UsuarioEmpresaAsignacionDto>
+            {
+                new() { EmpresaId = empresaId }
+            }
             // Sin predeterminada: se usa la primera asignada
         });
 

@@ -84,6 +84,18 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                       .OnDelete(DeleteBehavior.Cascade);
 
                 entity.HasIndex(ue => ue.EmpresaId);
+
+                // RBAC por empresa (Nivel 2): asignaciones existentes se conservan
+                // ACTIVAS por defecto y con RolEnEmpresa vacío (hereda el rol global).
+                entity.Property(ue => ue.RolEnEmpresa).HasDefaultValue(string.Empty);
+                entity.Property(ue => ue.Activo).HasDefaultValue(true);
+            });
+
+            // PERFIL DE ENTORNO (Nivel 1): las empresas existentes heredan CONTABLE
+            // para que los contadores externos sigan viendo la interfaz limpia actual.
+            modelBuilder.Entity<Empresa>(entity =>
+            {
+                entity.Property(e => e.TipoPerfil).HasDefaultValue("CONTABLE");
             });
 
             // 1. CONFIGURACIÓN GLOBAL DE TIPOS (decimales y fechas)

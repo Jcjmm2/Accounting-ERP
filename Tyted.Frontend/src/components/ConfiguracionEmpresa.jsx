@@ -24,14 +24,16 @@ const ConfiguracionEmpresa = () => {
     const [empresaEdit, setEmpresaEdit] = useState({
         id: 1, razonSocial: '', rif: '', direccion: '', telefono: '', email: '',
         tipoContribuyente: 'Ordinario',
-        tasaRetencionIvaDefecto: 0
+        tasaRetencionIvaDefecto: 0,
+        tipoPerfil: 'CONTABLE'
     });
 
     // Estado para crear una NUEVA Empresa
     const [nuevaEmpresa, setNuevaEmpresa] = useState({
         razonSocial: '', rif: '', direccion: '', telefono: '', email: '',
         tipoContribuyente: 'Ordinario',
-        tasaRetencionIvaDefecto: 0
+        tasaRetencionIvaDefecto: 0,
+        tipoPerfil: 'CONTABLE'
     });
 
     const [ajustes, setAjustes] = useState([]);
@@ -73,7 +75,9 @@ const ConfiguracionEmpresa = () => {
                 email: empresaActiva.email || '',
                 // Clasificación fiscal SENIAT (Ordinario | Especial | Formal)
                 tipoContribuyente: empresaActiva.tipoContribuyente || 'Ordinario',
-                tasaRetencionIvaDefecto: Number(empresaActiva.tasaRetencionIvaDefecto || 0)
+                tasaRetencionIvaDefecto: Number(empresaActiva.tasaRetencionIvaDefecto || 0),
+                // Perfil de entorno (Nivel 1 de aislamiento): CONTABLE | ERP_CLINICA
+                tipoPerfil: empresaActiva.tipoPerfil || 'CONTABLE'
             });
         }
     }, [empresaActiva]);
@@ -340,7 +344,7 @@ const ConfiguracionEmpresa = () => {
             if (res.ok) {
                 const creada = await res.json().catch(() => null);
                 alert("✅ Nueva empresa registrada con éxito.");
-                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0 });
+                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0, tipoPerfil: 'CONTABLE' });
                 // Seleccionamos la nueva empresa para que el panel valide de inmediato
                 // si posee plan de cuentas (recién creada, siempre estará vacía).
                 if (creada?.id) localStorage.setItem('empresaActivaId', String(creada.id));
@@ -646,6 +650,20 @@ const ConfiguracionEmpresa = () => {
                             style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #334155', color: '#fff', minHeight: '50px' }}
                         />
 
+                        {/* --- PERFIL DE ENTORNO (NIVEL 1 DE AISLAMIENTO) --- */}
+                        <label style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '6px' }}>Perfil de Entorno (módulos habilitados):</label>
+                        <select
+                            value={empresaEdit.tipoPerfil || 'CONTABLE'}
+                            onChange={e => setEmpresaEdit({...empresaEdit, tipoPerfil: e.target.value})}
+                            style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
+                        >
+                            <option value="CONTABLE">📒 Contable (Contabilidad + IVA SENIAT + Sistema)</option>
+                            <option value="ERP_CLINICA">🏥 ERP Clínica (Ventas + Almacén + Compras + Contable/Fiscal)</option>
+                        </select>
+                        <small style={{ color: '#94a3b8', fontSize: '0.7rem' }}>
+                            CONTABLE mantiene la interfaz limpia para contadores externos. ERP_CLINICA habilita los módulos operativos de la clínica.
+                        </small>
+
                         {/* --- CLASIFICACIÓN FISCAL SENIAT --- */}
                         <label style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '6px' }}>Calificación Fiscal SENIAT:</label>
                         <select
@@ -722,6 +740,18 @@ const ConfiguracionEmpresa = () => {
                                 <option value="Especial">Sujeto Pasivo Especial (Agente de Retención)</option>
                                 <option value="Formal">Contribuyente Formal (Solo exentos)</option>
                             </select>
+
+                            {/* --- PERFIL DE ENTORNO DE LA NUEVA EMPRESA --- */}
+                            <label style={{ fontSize: '0.8rem', color: '#38bdf8' }}>Perfil de Entorno:</label>
+                            <select
+                                value={nuevaEmpresa.tipoPerfil || 'CONTABLE'}
+                                onChange={e => setNuevaEmpresa({ ...nuevaEmpresa, tipoPerfil: e.target.value })}
+                                style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
+                            >
+                                <option value="CONTABLE">📒 Contable (contadores externos)</option>
+                                <option value="ERP_CLINICA">🏥 ERP Clínica (operativos + contable/fiscal)</option>
+                            </select>
+
                             <button type="submit" style={{ padding: '8px', background: '#059669', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>
                                 🚀 Crear Empresa
                             </button>

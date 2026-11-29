@@ -62,7 +62,10 @@ const normalizarEmpresa = (empresa = {}) => ({
   // Clasificación fiscal SENIAT: viaja por toda la app para que el módulo de
   // compras sepa si la empresa es Agente de Retención (Especial).
   tipoContribuyente: empresa.tipoContribuyente || 'Ordinario',
-  tasaRetencionIvaDefecto: Number(empresa.tasaRetencionIvaDefecto || 0)
+  tasaRetencionIvaDefecto: Number(empresa.tasaRetencionIvaDefecto || 0),
+  // PERFIL DE ENTORNO (Nivel 1 de aislamiento): CONTABLE | ERP_CLINICA (extensible).
+  // Define qué módulos se encienden para esta empresa en el menú lateral.
+  tipoPerfil: empresa.tipoPerfil || 'CONTABLE'
 });
 
 const normalizarPeriodo = (periodo = {}) => {
@@ -114,6 +117,9 @@ export const ConfigProvider = ({ children }) => {
   const [contextoCargado, setContextoCargado] = useState(false);
   // Mensaje visible cuando el contexto contable NO se pudo cargar (API caída, 401, etc.)
   const [contextoError, setContextoError] = useState(null);
+  // Rol efectivo del usuario DENTRO de la empresa activa (RBAC por empresa, nivel 2).
+  // null => aún no resuelto; App.jsx cae al rol global (user.rol).
+  const [rolEnEmpresaActiva, setRolEnEmpresaActiva] = useState(null);
 
   // Generador de cabeceras seguras con JWT para endpoints protegidos
   const getAuthHeaders = useCallback(() => ({
@@ -139,12 +145,32 @@ export const ConfigProvider = ({ children }) => {
     }
   }, [API_URL, getAuthHeaders]);
 
+  // Consulta el rol efectivo del usuario dentro de una empresa (endpoint mi-acceso).
+  // Devuelve el rol efectivo (RolEnEmpresa || rol global) o null si falla/403.
+  const cargarRolEnEmpresa = useCallback(async (empresaId) => {
+    try {
+      const res = await fetch(`${API_URL}/Empresa/mi-acceso?empresaId=${empresaId}`, { headers: getAuthHeaders() });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.rolEfectivo || data?.rolGlobal || null;
+    } catch {
+      return null;
+    }
+  }, [API_URL, getAuthHeaders]);
+
   const seleccionarEmpresa = useCallback(async (empresaId) => {
     const id = Number(empresaId);
     const empresa = empresas.find(e => Number(e.id) === id) || buildDefaultEmpresa();
 
     setEmpresaActiva(normalizarEmpresa(empresa));
+    // Reinicia el rol efectivo mientras se resuelve el de la nueva empresa; el
+    // menú cae temporalmente al rol global (user.rol) y luego se filtra con el
+    // rol real que el usuario ejerce en esta empresa.
+    setRolEnEmpresaActiva(null);
     guardarSeleccionLocal(id, null);
+
+    const rolEnEstaEmpresa = await cargarRolEnEmpresa(id);
+    setRolEnEmpresaActiva(rolEnEstaEmpresa);
 
     const listaAplanada = await cargarPeriodosDeEmpresa(id);
     setPeriodos(listaAplanada);
@@ -154,7 +180,7 @@ export const ConfigProvider = ({ children }) => {
       setPeriodoActivo(normalizarPeriodo(periodoElegido));
       guardarSeleccionLocal(id, periodoElegido.id);
     }
-  }, [empresas, cargarPeriodosDeEmpresa, guardarSeleccionLocal]);
+  }, [empresas, cargarPeriodosDeEmpresa, guardarSeleccionLocal, cargarRolEnEmpresa]);
 
   const seleccionarPeriodo = useCallback((periodoId) => {
     const periodo = periodos.find(p => Number(p.id) === Number(periodoId));
@@ -216,6 +242,7 @@ export const ConfigProvider = ({ children }) => {
         setContextoError('No hay empresas registradas. Cree una en Configuración > Empresa.');
         setEmpresaActiva(buildDefaultEmpresa());
         setPeriodoActivo(buildDefaultPeriodo());
+        setRolEnEmpresaActiva(null);
         return;
       }
 
@@ -232,8 +259,13 @@ export const ConfigProvider = ({ children }) => {
       if (empresaSel) {
         setEmpresaActiva(normalizarEmpresa(empresaSel));
         guardarSeleccionLocal(Number(empresaSel.id), null);
+
+        // Rol efectivo del usuario en la empresa activa (RBAC por empresa).
+        const rolEnEstaEmpresa = await cargarRolEnEmpresa(empresaSel.id);
+        setRolEnEmpresaActiva(rolEnEstaEmpresa);
       } else {
         setEmpresaActiva(buildDefaultEmpresa());
+        setRolEnEmpresaActiva(null);
       }
 
       const listaAplanada = await cargarPeriodosDeEmpresa(empresaSel.id);
@@ -257,11 +289,12 @@ export const ConfigProvider = ({ children }) => {
       setEmpresas([]);
       setEmpresaActiva(buildDefaultEmpresa());
       setPeriodoActivo(buildDefaultPeriodo());
+      setRolEnEmpresaActiva(null);
       setContextoError(`No se pudo conectar con la API (${API_URL}). Verifique que el backend esté corriendo. Detalle: ${error.message}`);
     } finally {
       setContextoCargado(true);
     }
-  }, [API_URL, getAuthHeaders, cargarPeriodosDeEmpresa, guardarSeleccionLocal]);
+  }, [API_URL, getAuthHeaders, cargarPeriodosDeEmpresa, guardarSeleccionLocal, cargarRolEnEmpresa]);
 
   useEffect(() => {
     if (localStorage.getItem('token')) {
@@ -307,6 +340,7 @@ export const ConfigProvider = ({ children }) => {
     localStorage.removeItem('usuario');
     localStorage.removeItem('rol');
     setUser(null);
+    setRolEnEmpresaActiva(null);
   };
 
   return (
@@ -323,6 +357,7 @@ export const ConfigProvider = ({ children }) => {
       setEmpresaActiva,
       periodoActivo,
       setPeriodoActivo,
+      rolEnEmpresaActiva,
       contextoCargado,
       contextoError,
       seleccionarEmpresa,

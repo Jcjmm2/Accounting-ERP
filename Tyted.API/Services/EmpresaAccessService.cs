@@ -43,7 +43,10 @@ public class EmpresaAccessService
 
     /// <summary>
     /// IDs de empresas permitidas para el usuario. Devuelve null cuando es
-    /// AdministradorSistema (significa "TODAS las empresas").
+    /// AdministradorSistema (significa "TODAS las empresas"). Para el resto de
+    /// roles, devuelve SÓLO las asignaciones ACTIVAS (Activo=true) de la tabla
+    /// UsuarioEmpresa, de modo que revocar el accesso a una empresa (Activo=false)
+    /// la oculta inmediatamente tanto en el selector como en la autorización.
     /// </summary>
     public async Task<List<int>?> EmpresasPermitidasAsync(int usuarioId)
     {
@@ -57,7 +60,7 @@ public class EmpresaAccessService
 
         return await _context.UsuariosEmpresas
             .AsNoTracking()
-            .Where(ue => ue.UsuarioId == usuarioId)
+            .Where(ue => ue.UsuarioId == usuarioId && ue.Activo)
             .Select(ue => ue.EmpresaId)
             .ToListAsync();
     }
