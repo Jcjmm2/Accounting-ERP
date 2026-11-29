@@ -72,6 +72,11 @@ export default function FacturacionClinica() {
   const [pacienteNuevo, setPacienteNuevo] = useState({ nombre: '', rif: '', numeroHistoriaClinica: '' });
   const [guardandoPaciente, setGuardandoPaciente] = useState(false);
 
+  // --- alta de médico (honorarios por cuenta de terceros, LIVA Art. 10) ---
+  const [modalMedico, setModalMedico] = useState(false);
+  const [medicoNuevo, setMedicoNuevo] = useState({ nombreCompleto: '', rif: '', especialidad: '', registroMpps: '', porcentajeComisionClinica: '', cuentaContablePasivo: '' });
+  const [guardandoMedico, setGuardandoMedico] = useState(false);
+
   // --- carrito y liquidación ---
   const [carrito, setCarrito] = useState([]);
   const [condicion, setCondicion] = useState('contado');
@@ -323,6 +328,42 @@ export default function FacturacionClinica() {
     finally { setGuardandoPaciente(false); }
   };
 
+  // ALTA DE MÉDICO (beneficiario del honorario por cuenta de terceros).
+  const altaMedico = async () => {
+    const nombre = medicoNuevo.nombreCompleto.trim();
+    const rif = medicoNuevo.rif.trim().toUpperCase();
+    if (!nombre || !rif) { alert('Indique el nombre completo y el RIF del médico.'); return; }
+    setGuardandoMedico(true);
+    try {
+      const r = await fetch(API_URL + '/Medicos', {
+        method: 'POST', headers: headers(),
+        body: JSON.stringify({
+          empresaId,
+          nombreCompleto: nombre,
+          rif,
+          especialidad: medicoNuevo.especialidad.trim(),
+          registroMpps: medicoNuevo.registroMpps.trim() || null,
+          porcentajeComisionClinica: num(medicoNuevo.porcentajeComisionClinica),
+          cuentaContablePasivo: medicoNuevo.cuentaContablePasivo.trim() || null,
+          activo: true
+        })
+      });
+      if (!r.ok) {
+        const t = await r.text();
+        let msg = t;
+        try { msg = JSON.parse(t)?.message || t; } catch { /* no es JSON */ }
+        alert('Error: ' + msg);
+        return;
+      }
+      const nuevo = await r.json();
+      setMedicos((prev) => [...prev, nuevo]);
+      setMedicoTratanteId(String(nuevo.id));
+      setModalMedico(false);
+      setMedicoNuevo({ nombreCompleto: '', rif: '', especialidad: '', registroMpps: '', porcentajeComisionClinica: '', cuentaContablePasivo: '' });
+    } catch { alert('Error de conexión al crear el médico.'); }
+    finally { setGuardandoMedico(false); }
+  };
+
   // Paciente = Pagador: copia los datos del cliente fiscal (persona natural).
   const pacienteIgualPagador = () => {
     if (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL) { alert('Seleccione un Cliente Fiscal registrado.'); return; }
@@ -415,6 +456,16 @@ export default function FacturacionClinica() {
     if (esJuridico(clienteFiscal?.rif) && !pacienteFinalId) {
       alert('El pagador es persona jurídica (J-/G-): seleccione un paciente antes de finalizar la venta.');
       return;
+    }
+
+    // Cumplimiento LIVA Art. 10: toda línea de honorario por cuenta de terceros
+    // debe tener un médico beneficiario identificado (nombre + RIF).
+    if (contieneTerceros) {
+      const sinMedico = carrito.filter((l) => esCuentaDeTerceros(l) && !l.medicoId);
+      if (sinMedico.length > 0) {
+        alert('Hay líneas de honorario (cuenta de terceros) sin médico beneficiario. Asigne el médico en cada línea antes de finalizar.');
+        return;
+      }
     }
 
     const detallesPayload = carrito.map((l) => {
@@ -584,6 +635,9 @@ export default function FacturacionClinica() {
               <option value="">— Sin médico —</option>
               {medicos.map((m) => <option key={m.id} value={m.id}>{m.nombreCompleto} ({m.rif})</option>)}
             </select>
+            <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+              <button onClick={() => setModalMedico(true)} style={{ ...bEstilo(C.morado), fontSize: '0.7rem', padding: '5px 8px' }}>➕ Nuevo Médico</button>
+            </div>
           </div>
           <div><label style={{ fontSize: '0.72rem', color: C.mute }}>N° Carta Aval / Póliza</label><input value={cartaAval} onChange={(e) => setCartaAval(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Opcional" /></div>
         </div>
@@ -736,6 +790,31 @@ export default function FacturacionClinica() {
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button onClick={() => setModalPaciente(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
               <button onClick={altaPaciente} disabled={guardandoPaciente} style={{ background: C.verde, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoPaciente ? 'Guardando…' : 'Guardar'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ALTA MÉDICO (honorarios por cuenta de terceros) */}
+      {modalMedico && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '400px', maxHeight: '90vh', overflowY: 'auto' }}>
+            <h3 style={{ margin: '0 0 12px 0', color: C.morado }}>➕ Nuevo Médico</h3>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Nombre completo *</label>
+            <input value={medicoNuevo.nombreCompleto} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, nombreCompleto: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="Dra. / Dr. Apellido, Nombre" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>RIF *</label>
+            <input value={medicoNuevo.rif} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, rif: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="V-12345678-9" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Especialidad</label>
+            <input value={medicoNuevo.especialidad} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, especialidad: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="Cardiología, Pediatría…" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Registro MPPS</label>
+            <input value={medicoNuevo.registroMpps} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, registroMpps: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="N° Ministerio de Salud" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>% Comisión Clínica</label>
+            <input type="number" step="0.01" min="0" value={medicoNuevo.porcentajeComisionClinica} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, porcentajeComisionClinica: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="0" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Cuenta Pasivo (2.1.x.xx)</label>
+            <input value={medicoNuevo.cuentaContablePasivo} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, cuentaContablePasivo: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="2.1.1.03" />
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button onClick={() => setModalMedico(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
+              <button onClick={altaMedico} disabled={guardandoMedico} style={{ background: C.morado, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoMedico ? 'Guardando…' : 'Guardar'}</button>
             </div>
           </div>
         </div>

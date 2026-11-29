@@ -18,6 +18,7 @@ import CuentasPorCobrar from './components/CuentasPorCobrar';
 import Usuarios from './components/Usuarios';
 import ConfiguracionEmpresa from './components/ConfiguracionEmpresa';
 import Clientes from './components/Clientes';
+import Medicos from './components/Medicos';
 import Pedidos from './components/Pedidos';
 import ModuloContable from './Pages/Contabilidad/ModuloContable';
 import RegistroVentasFiscal from './Pages/Fiscal/RegistroVentasFiscal';
@@ -34,6 +35,7 @@ const GRUPOS_MENU = [
       { id: 'dashboard', icono: '📊', label: 'Dashboard' },
       { id: 'pos', icono: '🛒', label: 'Punto de Venta' },
       { id: 'facturacion-clinica', icono: '🏥', label: 'Facturación Clínica' },
+      { id: 'medicos', icono: '🩺', label: 'Médicos' },
       { id: 'cxc', icono: '📋', label: 'Cuentas por Cobrar' },
       { id: 'clientes', icono: '👩‍💼', label: 'Clientes' },
       { id: 'pedidos', icono: '🥫', label: 'Pedidos' },
@@ -99,7 +101,7 @@ const MODULOS_POR_PERFIL = {
     'reportes', 'tasa', 'usuarios', 'config'
   ],
   ERP_CLINICA: [
-    'dashboard', 'facturacion-clinica', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
+    'dashboard', 'facturacion-clinica', 'medicos', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
     'productos', 'categorias', 'inventario',
     'compras', 'proveedores',
     'contabilidad',
@@ -126,7 +128,7 @@ const VISTAS_POR_ROL = {
 
   // Gerente/administrador de la clínica: control total administrativo-contable.
   AdminEmpresa: [
-    'dashboard', 'facturacion-clinica', 'pos', 'cxc', 'clientes',
+    'dashboard', 'facturacion-clinica', 'medicos', 'pos', 'cxc', 'clientes',
     'productos', 'categorias', 'inventario',
     'compras', 'proveedores',
     'contabilidad',
@@ -135,7 +137,7 @@ const VISTAS_POR_ROL = {
   ],
 
   // Recepción/facturación/caja de la clínica.
-  FacturacionCaja: ['facturacion-clinica', 'pos', 'cxc', 'clientes', 'productos', 'tasa'],
+  FacturacionCaja: ['facturacion-clinica', 'medicos', 'pos', 'cxc', 'clientes', 'productos', 'tasa'],
 
   // Farmacia/depósito/compras.
   AlmacenCompras: ['productos', 'categorias', 'inventario', 'compras', 'proveedores'],
@@ -288,6 +290,7 @@ function App() {
       case 'dashboard': return <Dashboard />;
       case 'pos': return <POS />;
       case 'facturacion-clinica': return <FacturacionClinica />;
+      case 'medicos': return <Medicos />;
       case 'pedidos': return <Pedidos />;
       case 'productos': return <Productos />;
       case 'categorias': return <Categorias />;
