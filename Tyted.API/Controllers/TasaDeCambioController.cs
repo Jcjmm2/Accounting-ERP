@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Models;
 using System.Text.Json.Serialization;
 using System.Globalization;
+using System.Net.Http.Json;
 using Tyted.API.Services;
 
 namespace Tyted.API.Controllers
@@ -95,17 +96,103 @@ namespace Tyted.API.Controllers
 
         [HttpGet("bcv-vigente")]
         [AllowAnonymous]
-        public async Task<IActionResult> GetTasaBcvVigente()
+        public async Task<IActionResult> GetBcvVigente()
         {
-            var tasa = await _bcv.ObtenerTasaVigenteAsync();
-            if (tasa == null)
-                return Ok(new { fechaValor = (string?)null, valor = (decimal?)null, fuente = "N/A" });
+            string? errorBcvDirecto = null;
+
+            // 1. Consulta directa al portal oficial del BCV (sorteando certificado
+            //    SSL incompleto en Linux y enviando un User-Agent estándar)
+            try
+            {
+                using var handler = new HttpClientHandler
+                {
+                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+                };
+                using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+
+                var html = await http.GetStringAsync("https://www.bcv.org.ve/");
+                var matchValor = System.Text.RegularExpressions.Regex.Match(
+                    html,
+                    @"id=""dolar""[\s\S]*?<strong>\s*([0-9.,]+)\s*</strong>",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+                if (matchValor.Success)
+                {
+                    var raw = matchValor.Groups[1].Value.Trim().Replace(".", "").Replace(",", ".");
+                    if (decimal.TryParse(raw, System.Globalization.NumberStyles.Any,
+                        System.Globalization.CultureInfo.InvariantCulture, out var valorBcv) && valorBcv > 0)
+                    {
+                        var matchFecha = System.Text.RegularExpressions.Regex.Match(
+                            html,
+                            @"class=""date-display-single""[^>]*>([^<]+)<",
+                            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        var fechaTexto = matchFecha.Success
+                            ? System.Net.WebUtility.HtmlDecode(matchFecha.Groups[1].Value).Trim()
+                            : DateTime.UtcNow.AddHours(-4).ToString("dd/MM/yyyy");
+
+                        return Ok(new
+                        {
+                            fechaValor = fechaTexto,
+                            valor = Math.Round(valorBcv, 4),
+                            fuente = "BCV Oficial"
+                        });
+                    }
+                }
+                errorBcvDirecto = "HTML descargado pero no coincidió el selector id=\"dolar\".";
+            }
+            catch (Exception ex)
+            {
+                errorBcvDirecto = ex.InnerException?.Message ?? ex.Message;
+            }
+
+            // 2. Respaldo automático si bcv.org.ve no responde o bloquea la IP del VPS
+            try
+            {
+                using var httpBackup = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+                var json = await httpBackup.GetFromJsonAsync<System.Text.Json.JsonElement>(
+                    "https://ve.dolarapi.com/v1/dolares/oficial");
+
+                if (json.TryGetProperty("promedio", out var promProp))
+                {
+                    decimal valorBackup = promProp.ValueKind == System.Text.Json.JsonValueKind.Number
+                        ? promProp.GetDecimal()
+                        : decimal.TryParse(promProp.GetString(), System.Globalization.NumberStyles.Any,
+                            System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : 0m;
+
+                    if (valorBackup > 0)
+                    {
+                        var fechaAct = json.TryGetProperty("fechaActualizacion", out var fProp) && fProp.GetString()?.Length >= 10
+                            ? fProp.GetString()!.Substring(0, 10)
+                            : DateTime.UtcNow.AddHours(-4).ToString("yyyy-MM-dd");
+
+                        return Ok(new
+                        {
+                            fechaValor = fechaAct,
+                            valor = Math.Round(valorBackup, 4),
+                            fuente = "BCV Respaldo"
+                        });
+                    }
+                }
+            }
+            catch (Exception exBackup)
+            {
+                return Ok(new
+                {
+                    fechaValor = (string?)null,
+                    valor = (decimal?)null,
+                    fuente = "N/A",
+                    detalleError = $"BCV: {errorBcvDirecto} | Respaldo: {exBackup.Message}"
+                });
+            }
 
             return Ok(new
             {
-                fechaValor = tasa.FechaValor.ToString("yyyy-MM-dd"),
-                valor = tasa.Valor,
-                fuente = tasa.Fuente
+                fechaValor = (string?)null,
+                valor = (decimal?)null,
+                fuente = "N/A",
+                detalleError = errorBcvDirecto
             });
         }
 

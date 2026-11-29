@@ -18,20 +18,38 @@ const TasaDeCambio = () => {
     const [consultandoBCV, setConsultandoBCV] = useState(false);
     // Flag para la importación masiva del histórico trimestral
     const [importandoHistorico, setImportandoHistorico] = useState(false);
+    // Aviso visible al usuario (ok/error) tras consultar la tasa BCV
+    const [avisoBCV, setAvisoBCV] = useState(null); // { tipo: 'ok' | 'error', mensaje: string }
 
     // Consulta la tasa oficial BCV vigente desde el backend (esquiva CORS/SSL del BCV)
     const consultarTasaOficialBCV = async () => {
         setConsultandoBCV(true);
+        setAvisoBCV(null);
         try {
             const res = await fetch(`${API_URL}/TasaDeCambio/bcv-vigente`, { headers: getAuthHeaders() });
-            if (!res.ok) throw new Error("No se pudo conectar con el servicio BCV");
+            if (!res.ok) throw new Error(`HTTP ${res.status} al consultar servicio BCV`);
             const data = await res.json();
-            if (data && data.valor) {
-                setTasaBCV(data.valor.toString());
+
+            const valorNum = Number(data?.valor ?? 0);
+            if (valorNum > 0) {
+                setTasaBCV(valorNum.toFixed(4));
                 setFechaValorBCV(data.fechaValor || "");
+                setAvisoBCV({
+                    tipo: 'ok',
+                    mensaje: `Tasa obtenida (${data.fuente || 'BCV'}): Bs. ${valorNum.toFixed(4)}. Pulse «ACTUALIZAR SISTEMA» para guardarla.`
+                });
+            } else {
+                setAvisoBCV({
+                    tipo: 'error',
+                    mensaje: `No se pudo obtener la tasa automática (Fuente: ${data?.fuente || 'N/A'}${data?.detalleError ? ` — ${data.detalleError}` : ''}). Ingrésela manualmente.`
+                });
             }
         } catch (err) {
             console.warn("No se pudo obtener la tasa BCV automáticamente:", err);
+            setAvisoBCV({
+                tipo: 'error',
+                mensaje: `Error de conexión al consultar BCV: ${err.message}`
+            });
         } finally {
             setConsultandoBCV(false);
         }
@@ -99,7 +117,10 @@ const TasaDeCambio = () => {
                 });
             }
 
-            if (base) setTasa(base);
+            // La tasa global del menú lateral se actualiza con la base USDT o, si ésta
+            // no existe (contador que solo usa BCV), con la BCV/efectivo.
+            const tasaActivaGlobal = base || valBCV || valEfectivo;
+            if (tasaActivaGlobal) setTasa(tasaActivaGlobal);
 
             const resumen = tasas
                 .map(t => `${t.nombre}: ${t.valor}${base ? ` (factor ${(t.valor / base).toFixed(4)})` : ''}`)
@@ -120,6 +141,17 @@ const TasaDeCambio = () => {
             <p className="text-xs text-gray-500 text-center mb-6">Ingrese el valor actual en VES para cada tipo de cambio</p>
             
             <div className="space-y-4">
+                {/* Aviso de retroalimentación de la consulta BCV */}
+                {avisoBCV && (
+                    <div className={`p-3 rounded-lg text-sm font-medium border ${
+                        avisoBCV.tipo === 'ok'
+                            ? 'bg-green-50 border-green-200 text-green-700'
+                            : 'bg-red-50 border-red-200 text-red-700'
+                    }`}>
+                        {avisoBCV.tipo === 'ok' ? '✅ ' : '⚠️ '}{avisoBCV.mensaje}
+                    </div>
+                )}
+
                 {/* Entrada USDT */}
                 <div className="p-3 bg-blue-50 rounded-lg border border-blue-200">
                     <label className="block text-[10px] font-black text-blue-600 uppercase">Tasa USDT (Base)</label>
