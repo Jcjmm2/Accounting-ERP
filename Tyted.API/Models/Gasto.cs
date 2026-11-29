@@ -91,5 +91,12 @@ namespace Tyted.API.Models
 
         [StringLength(100)]
         public string? Usuario { get; set; }
+
+        // --- DESACOPLE EMISIÓN / IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071) ---
+        /// <summary>Periodo contable de IMPUTACIÓN fiscal (define el Libro de Compras, la Forma 30 y el asiento contable).</summary>
+        public int? PeriodoFiscalId { get; set; }
+
+        /// <summary>Fecha de registro/imputación (dentro del periodo fiscal de imputación); Fecha es la de EMISIÓN del documento soporte.</summary>
+        public DateTime? FechaRegistroFiscal { get; set; }
     }
 }

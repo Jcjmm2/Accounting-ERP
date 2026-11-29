@@ -359,6 +359,9 @@ namespace Tyted.API.Migrations
                     b.Property<DateTime?>("FechaPago")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<DateTime?>("FechaRegistroFiscal")
+                        .HasColumnType("timestamp without time zone");
+
                     b.Property<DateTime?>("FechaVencimiento")
                         .HasColumnType("timestamp without time zone");
 
@@ -382,6 +385,9 @@ namespace Tyted.API.Migrations
                     b.Property<string>("Origen")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
+
+                    b.Property<int?>("PeriodoFiscalId")
+                        .HasColumnType("integer");
 
                     b.Property<decimal>("SubtotalMonedaBase")
                         .HasColumnType("decimal(18, 4)");
@@ -410,6 +416,8 @@ namespace Tyted.API.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CodigoProv");
+
+                    b.HasIndex("PeriodoFiscalId");
 
                     b.ToTable("Compras");
                 });
@@ -787,6 +795,9 @@ namespace Tyted.API.Migrations
                     b.Property<DateTime>("Fecha")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<DateTime?>("FechaRegistroFiscal")
+                        .HasColumnType("timestamp without time zone");
+
                     b.Property<bool>("IsAnulada")
                         .HasColumnType("boolean");
 
@@ -811,6 +822,9 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<int?>("PeriodoFiscalId")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("TasaDeCambio")
                         .HasColumnType("decimal(18, 4)");
 
@@ -827,6 +841,8 @@ namespace Tyted.API.Migrations
                     b.HasIndex("CodigoProv");
 
                     b.HasIndex("ConceptoOperacionalId");
+
+                    b.HasIndex("PeriodoFiscalId");
 
                     b.ToTable("Gastos");
                 });

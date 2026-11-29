@@ -90,3 +90,42 @@ export const avisoPeriodoDistinto = (periodoDoc, periodoActivo) => {
   if (Number(periodoDoc.id) === Number(periodoActivo.id)) return null;
   return `Este documento afecta al periodo «${periodoDoc.nombre || etiquetaPeriodo(periodoDoc)}»; no aparecerá en el libro/reporte del periodo activo («${periodoActivo.nombre || '—'}») hasta que cambie el contexto del periodo.`;
 };
+
+// ---------------------------------------------------------------------------
+// DESACOPLE EMISIÓN / IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071): la fecha
+// de EMISIÓN del documento (columna «Fecha Documento») es independiente del
+// PERIODO DE IMPUTACIÓN (libro / Forma 30 / asiento). Reglas:
+//  - emisión ≤ cierre del periodo de imputación (no futura) → bloqueante.
+//  - advertencia no bloqueante si la emisión supera 12 meses de antigüedad.
+// ---------------------------------------------------------------------------
+export const mesesEntre = (desde, hasta) => {
+  const d = String(desde || '').slice(0, 7).split('-').map(Number);
+  const h = String(hasta || '').slice(0, 7).split('-').map(Number);
+  if (!d[0] || !h[0]) return 0;
+  return (h[0] - d[0]) * 12 + (h[1] - d[1]);
+};
+
+export const validarEmisionVsImputacion = ({ fechaEmision, periodoImputacion }) => {
+  if (!periodoImputacion) return { valida: false, error: 'Seleccione el periodo de imputación (Libro / Forma 30).' };
+  if (!fechaEmision) return { valida: false, error: 'Indique la fecha de emisión del documento.' };
+
+  const fin = diaIso(periodoImputacion.fechaFin);
+  if (fechaEmision > fin) {
+    return {
+      valida: false,
+      error: `La fecha de emisión ${fechaEmision} es posterior al cierre del periodo de imputación «${periodoImputacion.nombre || etiquetaPeriodo(periodoImputacion)}» (${fin}).`
+    };
+  }
+
+  const inicio = diaIso(periodoImputacion.fechaInicio);
+  const esAnterior = fechaEmision < inicio;
+  const antiguedadMeses = mesesEntre(fechaEmision, inicio);
+  return {
+    valida: true,
+    esAnterior,
+    antiguedadMeses,
+    aviso: antiguedadMeses > 12
+      ? `La fecha de emisión tiene más de 12 meses de antigüedad (${antiguedadMeses} meses) respecto al periodo de imputación.`
+      : null
+  };
+};

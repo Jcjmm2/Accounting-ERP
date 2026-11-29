@@ -51,4 +51,49 @@ public static class ValidacionPeriodoFiscal
             $"No hay un periodo contable ABIERTO de la empresa {empresaId} que contenga la fecha {fecha:dd/MM/yyyy} del {documento}. " +
             "Cree o abra el periodo contable que va a afectar este registro antes de guardarlo.");
     }
+
+    /// <summary>
+    /// Resuelve el periodo de IMPUTACIÓN de un documento fiscal (Art. 33/35 LIVA
+    /// y Art. 75 PA 0071): si viene PeriodoFiscalId (selector del formulario) se
+    /// valida que exista, pertenezca a la empresa y esté ABIERTO; si no viene
+    /// (registro legado), se cae en el periodo abierto que contiene la fecha de
+    /// EMISIÓN. La emisión y la imputación son dimensiones independientes: la
+    /// emisión imprime la columna «Fecha Documento» y la imputación define el
+    /// libro/Forma 30/asiento contable.
+    /// </summary>
+    public static async Task<PeriodoContable> ResolverPeriodoImputacionAsync(
+        this TytedContext contexto, int empresaId, int? periodoFiscalId, DateTime fechaEmision, string documento)
+    {
+        if (periodoFiscalId.HasValue)
+        {
+            var periodo = await contexto.PeriodosContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == periodoFiscalId.Value && p.EmpresaId == empresaId);
+
+            if (periodo == null)
+                throw new InvalidOperationException(
+                    $"El periodo de imputación {periodoFiscalId.Value} no existe o no pertenece a la empresa {empresaId}.");
+
+            if (periodo.Cerrado || String.Equals(periodo.Estado, "Cerrado", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"El periodo de imputación «{periodo.Nombre}» está CERRADO. Elija un periodo ABIERTO (o ábralo en Configuración).");
+
+            return periodo;
+        }
+
+        // Fallback legado: periodo abierto que contiene la fecha de emisión.
+        return await contexto.ValidarPeriodoAbiertoParaDocumentoAsync(empresaId, fechaEmision, documento);
+    }
+
+    /// <summary>
+    /// Fecha contable dentro de un periodo: devuelve la propia fecha si cae
+    /// dentro del rango; si no, el primer día del periodo (nunca una fecha
+    /// fuera del periodo de imputación).</summary>
+    public static DateTime FechaDentroDelPeriodo(DateTime fecha, PeriodoContable periodo)
+    {
+        var dia = fecha.Date;
+        return (dia >= periodo.FechaInicio.Date && dia <= periodo.FechaFin.Date)
+            ? dia
+            : periodo.FechaInicio.Date;
+    }
 }

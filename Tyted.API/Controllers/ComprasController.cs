@@ -53,11 +53,12 @@ namespace Tyted.API.Controllers
                 query = query.Where(c => c.Origen == origen);
 
             if (fechaInicio.HasValue)
-                query = query.Where(c => c.FechaCompra >= fechaInicio.Value);
+                query = query.Where(c => (c.FechaRegistroFiscal ?? c.FechaCompra) >= fechaInicio.Value);
 
             // fechaFin inclusiva por día: cubre documentos con hora del último día
+            // (filtra por FechaRegistroFiscal — imputación — con fallback a FechaCompra legado).
             if (fechaFin.HasValue)
-                query = query.Where(c => c.FechaCompra < fechaFin.Value.Date.AddDays(1));
+                query = query.Where(c => (c.FechaRegistroFiscal ?? c.FechaCompra) < fechaFin.Value.Date.AddDays(1));
 
             return await query
                 .OrderByDescending(c => c.FechaCompra)

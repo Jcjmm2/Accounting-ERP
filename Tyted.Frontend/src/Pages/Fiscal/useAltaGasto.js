@@ -5,11 +5,11 @@ import { guiaCuentasBase } from './libroComprasHelpers';
 import {
   fechaHoy,
   periodoDefecto,
-  periodoPorFecha,
   fechaAjustadaAlPeriodo,
-  validarFechaPeriodo,
   avisoPeriodoDistinto,
-  etiquetaPeriodo
+  etiquetaPeriodo,
+  esPeriodoCerrado,
+  validarEmisionVsImputacion
 } from './periodoDocHelper';
 
 // ---------------------------------------------------------------------------
@@ -72,20 +72,29 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     setIslrEnGasto(false);
   };
 
-  // --- PERIODO AL QUE AFECTA (regla «fecha ∈ periodo») ---
+  // --- PERIODO DE IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071) ---
   const periodoDocGasto = periodos.find((p) => Number(p.id) === Number(formGasto.periodoId)) || null;
 
-  // Cambio de FECHA: recalcula el periodo que la contiene (mensual > anual).
+  // Cambio de FECHA DE EMISIÓN: sólo actualiza la fecha (no reasigna el periodo).
   const cambiarFechaGasto = (fecha) => {
-    const periodo = periodoPorFecha(periodos, fecha);
-    setFormGasto((prev) => ({ ...prev, fecha, periodoId: periodo?.id ?? prev.periodoId }));
+    setFormGasto((prev) => ({ ...prev, fecha }));
   };
 
-  // Cambio de PERIODO: la fecha se acota al rango del periodo elegido.
+  // Cambio del PERIODO DE IMPUTACIÓN: sólo actualiza el periodo (no toca la fecha).
   const cambiarPeriodoGasto = (periodoId) => {
-    const periodo = periodos.find((p) => Number(p.id) === Number(periodoId)) || null;
-    setFormGasto((prev) => ({ ...prev, periodoId, fecha: fechaAjustadaAlPeriodo(periodo, prev.fecha) }));
+    setFormGasto((prev) => ({ ...prev, periodoId }));
   };
+
+  // Validación / aviso de emisión vs imputación.
+  const emisionGasto = validarEmisionVsImputacion({
+    fechaEmision: formGasto.fecha,
+    periodoImputacion: periodoDocGasto
+  });
+  const esEmisionAnterior = Boolean(emisionGasto.esAnterior);
+  const avisoEmision = esEmisionAnterior
+    ? `Documento de fecha anterior al período: se mostrará con su fecha real de emisión en el Libro de Compras y su crédito fiscal y asiento contable se imputarán en «${periodoDocGasto?.nombre || etiquetaPeriodo(periodoDocGasto)}».`
+      + (emisionGasto.aviso ? ` ${emisionGasto.aviso}` : '')
+    : (emisionGasto.aviso || null);
 
   // Gasto en curso: base en Bs. digitada por el usuario + IVA derivado de la
   // alícuota seleccionada (la base es la verdad fiscal; el IVA va aparte).
@@ -94,11 +103,12 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
   const ivaGastoBs = Number((baseGastoBs * alicuotaGasto / 100).toFixed(2));
 
   const guardarGasto = async () => {
-    // PERIODO AL QUE AFECTA: la fecha debe caer dentro del periodo elegido y
-    // el periodo debe estar ABIERTO (el backend vuelve a validar la regla
-    // «fecha ∈ periodo» al crear el gasto).
-    const errorPeriodo = validarFechaPeriodo({ periodo: periodoDocGasto, fecha: formGasto.fecha, empresaId });
-    if (errorPeriodo) { alert(`⚠️ ${errorPeriodo}`); return; }
+    // PERIODO DE IMPUTACIÓN ABIERTO + emisión ≤ cierre del periodo (el backend
+    // vuelve a validar ambas reglas al crear el gasto).
+    if (!periodoDocGasto) { alert('⚠️ Seleccione el periodo de imputación (Libro / Forma 30).'); return; }
+    if (esPeriodoCerrado(periodoDocGasto)) { alert(`⚠️ El periodo de imputación «${periodoDocGasto.nombre || etiquetaPeriodo(periodoDocGasto)}» está CERRADO.`); return; }
+    const emision = validarEmisionVsImputacion({ fechaEmision: formGasto.fecha, periodoImputacion: periodoDocGasto });
+    if (!emision.valida) { alert(`⚠️ ${emision.error}`); return; }
     if (!formGasto.concepto.trim()) { alert('⚠️ Indique el concepto del gasto.'); return; }
     if (!formGasto.conceptoId) { alert('⚠️ Seleccione el concepto contable (GASTO).'); return; }
     if (!formGasto.numeroFactura?.trim()) { alert('⚠️ Indique el N° de factura/documento del gasto (dato obligatorio del Libro de Compras).'); return; }
@@ -130,9 +140,10 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
 
     const confirmado = window.confirm(
       `Registrar el gasto «${formGasto.concepto}» por Bs. ${baseGastoBs.toFixed(2)} — ${etiquetaIva}.\n\n` +
-      `Periodo contable: ${etiquetaPeriodo(periodoDocGasto)}\n` +
+      `Periodo de imputación: ${etiquetaPeriodo(periodoDocGasto)}\n` +
+      `Fecha de emisión (documento): ${formGasto.fecha || '—'}\n` +
       'El monto es la BASE sin IVA; el gasto es un documento fiscal propio: NO toca inventario ni compras.' +
-      (contabilizarGastoAuto ? ' Se generará su comprobante contable (Debe Gastos + IVA Crédito / Haber Caja o Proveedores).' : '')
+      (contabilizarGastoAuto ? ' Se generará su comprobante contable en el periodo de imputación (Debe Gastos + IVA Crédito / Haber Caja o Proveedores).' : '')
     );
     if (!confirmado) return;
 
@@ -140,6 +151,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     try {
       const creado = await fiscalApi.crearGasto({
         empresaId,
+        periodoFiscalId: formGasto.periodoId ? Number(formGasto.periodoId) : null,
         fecha: `${formGasto.fecha}T12:00:00`,
         concepto: formGasto.concepto.trim(),
         // Concepto operacional (puente con el plan de cuentas): su CuentaContable
@@ -205,6 +217,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     // elegido, cambio cruzado fecha ↔ periodo y aviso si difiere del activo.
     periodoDocGasto,
     cambiarFechaGasto, cambiarPeriodoGasto,
+    avisoEmision, esEmisionAnterior,
     avisoPeriodo: avisoPeriodoDistinto(periodoDocGasto, periodoActivo)
   };
 }

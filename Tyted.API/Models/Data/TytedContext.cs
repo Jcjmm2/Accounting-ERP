@@ -254,6 +254,10 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<CuentaPorCobrar>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<CuentaPorPagar>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<InventarioMovimiento>().HasIndex(m => m.EmpresaId);
+            // Desacople emisión / imputación: consultas del Libro de Compras y
+            // Forma 30 filtran por el periodo fiscal de imputación (Art. 75 PA 0071).
+            modelBuilder.Entity<Compra>().HasIndex(c => c.PeriodoFiscalId);
+            modelBuilder.Entity<Gasto>().HasIndex(g => g.PeriodoFiscalId);
 
             modelBuilder.Entity<ResumenVentaFiscal>()
                 .HasIndex(r => new { r.EmpresaId, r.Fecha });

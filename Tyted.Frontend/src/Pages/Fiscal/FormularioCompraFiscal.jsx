@@ -19,18 +19,18 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onCanc
     agregarLineaCompra, modificarLineaCompra, quitarLineaCompra,
     totalesFormCompra, contabilizarAuto, setContabilizarAuto,
     guardandoCompra, guardarCompraFiscal,
-    cambiarFechaCompra, cambiarPeriodoCompra, avisoPeriodo
+    cambiarFechaCompra, cambiarPeriodoCompra, avisoPeriodo,
+    avisoEmision, esEmisionAnterior
   } = alta;
 
   return (
     <>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: '14px' }}>
         <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha</label>
+          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha Emisión (Factura)</label>
           <input
             type="date"
             value={formCompra.fecha}
-            min={diaIso(alta.periodoDocCompra?.fechaInicio)}
             max={diaIso(alta.periodoDocCompra?.fechaFin)}
             onChange={(e) => cambiarFechaCompra(e.target.value)}
             style={inputChico}
@@ -38,6 +38,7 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onCanc
         </div>
         <div>
           <SelectorPeriodoDoc
+            label="Período Imputación (Libro / F.30)"
             periodos={periodos}
             periodoId={formCompra.periodoId}
             onChange={cambiarPeriodoCompra}
@@ -68,7 +69,14 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onCanc
         </div>
       </div>
 
-      {/* Aviso: el documento afecta a un periodo distinto del contexto */}
+      {/* Aviso: factura emitida en fecha anterior al periodo de imputación */}
+      {esEmisionAnterior && (
+        <div style={{ background: '#172554', border: '1px solid #3b82f6', color: '#93c5fd', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '14px' }}>
+          ℹ️ {avisoEmision}
+        </div>
+      )}
+
+      {/* Aviso: el documento se imputa a un periodo distinto del contexto */}
       {avisoPeriodo && (
         <div style={{ background: '#3a2f05', border: '1px solid #f59e0b', color: '#fcd34d', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '14px' }}>
           ⚠️ {avisoPeriodo}

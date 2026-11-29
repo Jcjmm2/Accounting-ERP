@@ -5,11 +5,11 @@ import { guiaCuentasBase } from './libroComprasHelpers';
 import {
   fechaHoy,
   periodoDefecto,
-  periodoPorFecha,
   fechaAjustadaAlPeriodo,
-  validarFechaPeriodo,
   avisoPeriodoDistinto,
-  etiquetaPeriodo
+  etiquetaPeriodo,
+  esPeriodoCerrado,
+  validarEmisionVsImputacion
 } from './periodoDocHelper';
 
 // ---------------------------------------------------------------------------
@@ -51,20 +51,31 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
     setResultadosProd([]);
   };
 
-  // --- PERIODO AL QUE AFECTA (regla «fecha ∈ periodo») ---
+  // --- PERIODO DE IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071) ---
+  // El periodo elegido es el que recibe el crédito fiscal y el asiento; la
+  // FECHA DE EMISIÓN (formCompra.fecha) es independiente.
   const periodoDocCompra = periodos.find((p) => Number(p.id) === Number(formCompra.periodoId)) || null;
 
-  // Cambio de FECHA: recalcula el periodo que la contiene (mensual > anual).
+  // Cambio de FECHA DE EMISIÓN: sólo actualiza la fecha (no reasigna el periodo).
   const cambiarFechaCompra = (fecha) => {
-    const periodo = periodoPorFecha(periodos, fecha);
-    setFormCompra((prev) => ({ ...prev, fecha, periodoId: periodo?.id ?? prev.periodoId }));
+    setFormCompra((prev) => ({ ...prev, fecha }));
   };
 
-  // Cambio de PERIODO: la fecha se acota a su rango del periodo elegido.
+  // Cambio del PERIODO DE IMPUTACIÓN: sólo actualiza el periodo (no toca la fecha).
   const cambiarPeriodoCompra = (periodoId) => {
-    const periodo = periodos.find((p) => Number(p.id) === Number(periodoId)) || null;
-    setFormCompra((prev) => ({ ...prev, periodoId, fecha: fechaAjustadaAlPeriodo(periodo, prev.fecha) }));
+    setFormCompra((prev) => ({ ...prev, periodoId }));
   };
+
+  // Validación / aviso de emisión vs imputación.
+  const emisionCompra = validarEmisionVsImputacion({
+    fechaEmision: formCompra.fecha,
+    periodoImputacion: periodoDocCompra
+  });
+  const esEmisionAnterior = Boolean(emisionCompra.esAnterior);
+  const avisoEmision = esEmisionAnterior
+    ? `Factura de fecha anterior al período: se mostrará con su fecha real de emisión en el Libro de Compras y su crédito fiscal y asiento contable se imputarán en «${periodoDocCompra?.nombre || etiquetaPeriodo(periodoDocCompra)}».`
+      + (emisionCompra.aviso ? ` ${emisionCompra.aviso}` : '')
+    : (emisionCompra.aviso || null);
 
   // Totales del formulario en Bs. con desglose por alícuota (Providencia 0049):
   // exento, base reducida 8%, base general 16% y total con IVA.
@@ -124,11 +135,12 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
 
   const guardarCompraFiscal = async () => {
     if (lineasCompra.length === 0) { alert('⚠️ Agregue al menos una línea a la compra fiscal.'); return; }
-    // PERIODO AL QUE AFECTA: la fecha debe caer dentro del periodo elegido y
-    // el periodo debe estar ABIERTO (el backend vuelve a validar la regla
-    // «fecha ∈ periodo» al crear el documento).
-    const errorPeriodo = validarFechaPeriodo({ periodo: periodoDocCompra, fecha: formCompra.fecha, empresaId });
-    if (errorPeriodo) { alert(`⚠️ ${errorPeriodo}`); return; }
+    // PERIODO DE IMPUTACIÓN ABIERTO + emisión ≤ cierre del periodo (el backend
+    // vuelve a validar ambas reglas al crear el documento).
+    if (!periodoDocCompra) { alert('⚠️ Seleccione el periodo de imputación (Libro / Forma 30).'); return; }
+    if (esPeriodoCerrado(periodoDocCompra)) { alert(`⚠️ El periodo de imputación «${periodoDocCompra.nombre || etiquetaPeriodo(periodoDocCompra)}» está CERRADO.`); return; }
+    const emision = validarEmisionVsImputacion({ fechaEmision: formCompra.fecha, periodoImputacion: periodoDocCompra });
+    if (!emision.valida) { alert(`⚠️ ${emision.error}`); return; }
     if (!formCompra.codigoProv) { alert('⚠️ Seleccione el proveedor (su RIF alimenta el Libro de Compras).'); return; }
     if (!formCompra.numeroFactura?.trim()) { alert('⚠️ Indique el N° de factura (dato obligatorio del Libro de Compras).'); return; }
     if (formCompra.tipoTransaccion === '01' && !formCompra.numeroControl?.trim()) {
@@ -138,9 +150,10 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
 
     const confirmado = window.confirm(
       'Registrar la compra fiscal (documento declarativo).\n\n' +
-      `Periodo contable: ${etiquetaPeriodo(periodoDocCompra)}\n` +
+      `Periodo de imputación: ${etiquetaPeriodo(periodoDocCompra)}\n` +
+      `Fecha de emisión (factura): ${formCompra.fecha || '—'}\n` +
       'NO afecta el inventario: sin aumento de stock, sin actualización de costos y sin kardex.' +
-      (contabilizarAuto ? '\nSe generará además su comprobante contable.' : '')
+      (contabilizarAuto ? '\nSe generará además su comprobante contable en el periodo de imputación.' : '')
     );
     if (!confirmado) return;
 
@@ -149,6 +162,7 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
       const creada = await fiscalApi.crearCompraFiscal({
         empresaId,
         codigoProv: Number(formCompra.codigoProv),
+        periodoFiscalId: formCompra.periodoId ? Number(formCompra.periodoId) : null,
         fechaCompra: `${formCompra.fecha}T12:00:00`,
         numeroFactura: formCompra.numeroFactura,
         numeroControl: formCompra.numeroControl || null,
@@ -205,6 +219,7 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
     // elegido, cambio cruzado fecha ↔ periodo y aviso si difiere del activo.
     periodoDocCompra,
     cambiarFechaCompra, cambiarPeriodoCompra,
+    avisoEmision, esEmisionAnterior,
     avisoPeriodo: avisoPeriodoDistinto(periodoDocCompra, periodoActivo)
   };
 }

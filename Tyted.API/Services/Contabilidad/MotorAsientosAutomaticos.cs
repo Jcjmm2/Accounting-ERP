@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 
 namespace Tyted.API.Services;
@@ -555,7 +556,8 @@ public class MotorAsientosAutomaticos
             };
         }
 
-        var periodo = await BuscarPeriodoAbiertoAsync(compra.EmpresaId, compra.FechaCompra);
+        var (periodo, fechaContable) = await ResolverPeriodoImputacionMotorAsync(
+            compra.EmpresaId, compra.PeriodoFiscalId, compra.FechaCompra);
 
         var lineas = new List<AsientoDetalle>();
         if (!esNotaCredito)
@@ -579,13 +581,14 @@ public class MotorAsientosAutomaticos
 
         var numero = string.IsNullOrWhiteSpace(compra.NumeroFactura) ? "(s/n)" : compra.NumeroFactura;
         var etiquetaCompra = esNotaCredito ? "NOTA DE CRÉDITO/ANULACIÓN COMPRA" : "COMPRA";
-        var concepto = $"{etiquetaCompra} {numero} control {compra.NumeroControl ?? "-"} total {montoTotal:0.00} Bs.";
+        var concepto = $"{etiquetaCompra} {numero} control {compra.NumeroControl ?? "-"} total {montoTotal:0.00} Bs." +
+            (compra.PeriodoFiscalId.HasValue ? $" (Emisión: {compra.FechaCompra:dd/MM/yyyy})" : "");
         var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
         {
             EmpresaId = compra.EmpresaId,
             PeriodoContableId = periodo.Id,
             NumeroComprobante = string.Empty,
-            FechaComprobante = compra.FechaCompra,
+            FechaComprobante = fechaContable,
             Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
             TipoComprobante = "Diario",
             OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
@@ -702,15 +705,17 @@ public class MotorAsientosAutomaticos
             };
         }
 
-        var periodo = await BuscarPeriodoAbiertoAsync(gasto.EmpresaId, gasto.Fecha);
+        var (periodo, fechaContable) = await ResolverPeriodoImputacionMotorAsync(
+            gasto.EmpresaId, gasto.PeriodoFiscalId, gasto.Fecha);
 
-        var concepto = $"GASTO [{gasto.TipoTransaccion}] {gasto.Categoria ?? "S/CAT"} {gasto.Concepto} total {monto:0.00} Bs.";
+        var concepto = $"GASTO [{gasto.TipoTransaccion}] {gasto.Categoria ?? "S/CAT"} {gasto.Concepto} total {monto:0.00} Bs." +
+            (gasto.PeriodoFiscalId.HasValue ? $" (Emisión: {gasto.Fecha:dd/MM/yyyy})" : "");
         var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
         {
             EmpresaId = gasto.EmpresaId,
             PeriodoContableId = periodo.Id,
             NumeroComprobante = string.Empty,
-            FechaComprobante = gasto.Fecha,
+            FechaComprobante = fechaContable,
             Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
             TipoComprobante = "Diario",
             OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
@@ -1387,5 +1392,22 @@ public class MotorAsientosAutomaticos
         var periodo = await _context.BuscarPeriodoAbiertoAsync(empresaId, fecha);
         return periodo ?? throw new InvalidOperationException(
             $"No hay un periodo contable ABIERTO de la empresa {empresaId} que contenga la fecha {fecha:dd/MM/yyyy}. Cree o abra el periodo antes de contabilizar.");
+    }
+
+    /// <summary>
+    /// Periodo de IMPUTACIÓN del asiento (Art. 33/35 LIVA, Art. 75 PA 0071):
+    /// usa PeriodoFiscalId si viene informado (selector del formulario); si no
+    /// (legado) el periodo abierto que contiene la fecha de EMISIÓN. Devuelve
+    /// también la fecha contable dentro de ese periodo (hoy si cae dentro, si no
+    /// el primer día del periodo de imputación).
+    /// </summary>
+    private async Task<(PeriodoContable Periodo, DateTime FechaContable)> ResolverPeriodoImputacionMotorAsync(
+        int empresaId, int? periodoFiscalId, DateTime fechaEmision)
+    {
+        var periodo = await _context.ResolverPeriodoImputacionAsync(empresaId, periodoFiscalId, fechaEmision, "documento");
+        var fecha = periodoFiscalId.HasValue
+            ? ValidacionPeriodoFiscal.FechaDentroDelPeriodo(DateHelper.GetVenezuelaTime(), periodo)
+            : fechaEmision;
+        return (periodo, fecha);
     }
 }

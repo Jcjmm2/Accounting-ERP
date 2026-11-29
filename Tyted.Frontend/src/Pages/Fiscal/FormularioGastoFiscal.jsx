@@ -19,18 +19,18 @@ export default function FormularioGastoFiscal({ alta, proveedores, onCancelar })
     alicuotaGasto, baseGastoBs, ivaGastoBs,
     contabilizarGastoAuto, setContabilizarGastoAuto,
     guardandoGasto, guardarGasto,
-    cambiarFechaGasto, cambiarPeriodoGasto, avisoPeriodo
+    cambiarFechaGasto, cambiarPeriodoGasto, avisoPeriodo,
+    avisoEmision, esEmisionAnterior
   } = alta;
 
   return (
     <>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
         <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha</label>
+          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha Emisión (Documento)</label>
           <input
             type="date"
             value={formGasto.fecha}
-            min={diaIso(alta.periodoDocGasto?.fechaInicio)}
             max={diaIso(alta.periodoDocGasto?.fechaFin)}
             onChange={(e) => cambiarFechaGasto(e.target.value)}
             style={inputChico}
@@ -38,6 +38,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onCancelar })
         </div>
         <div>
           <SelectorPeriodoDoc
+            label="Período Imputación (Libro / F.30)"
             periodos={periodos}
             periodoId={formGasto.periodoId}
             onChange={cambiarPeriodoGasto}
@@ -85,7 +86,14 @@ export default function FormularioGastoFiscal({ alta, proveedores, onCancelar })
         </div>
       </div>
 
-      {/* Aviso: el documento afecta a un periodo distinto del contexto */}
+      {/* Aviso: documento emitido en fecha anterior al periodo de imputación */}
+      {esEmisionAnterior && (
+        <div style={{ background: '#172554', border: '1px solid #3b82f6', color: '#93c5fd', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '14px' }}>
+          ℹ️ {avisoEmision}
+        </div>
+      )}
+
+      {/* Aviso: el documento se imputa a un periodo distinto del contexto */}
       {avisoPeriodo && (
         <div style={{ background: '#3a2f05', border: '1px solid #f59e0b', color: '#fcd34d', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '14px' }}>
           ⚠️ {avisoPeriodo}

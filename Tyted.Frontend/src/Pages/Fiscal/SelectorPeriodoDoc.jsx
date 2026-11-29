@@ -7,10 +7,10 @@ import { inputChico } from './libroComprasHelpers';
 // (regla «fecha ∈ periodo»). Muestra nombre · rango · estado y bloquea los
 // periodos CERRADOS. Presentacional: el estado viven en cada formulario.
 // ---------------------------------------------------------------------------
-export default function SelectorPeriodoDoc({ periodos, periodoId, onChange }) {
+export default function SelectorPeriodoDoc({ periodos, periodoId, onChange, label = 'Periodo al que afecta *' }) {
   return (
     <div>
-      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Periodo al que afecta *</label>
+      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{label}</label>
       <select
         value={periodoId ?? ''}
         onChange={(e) => onChange(e.target.value ? Number(e.target.value) : '')}

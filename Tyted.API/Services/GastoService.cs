@@ -32,11 +32,12 @@ public class GastoService
             query = query.Where(g => g.EmpresaId == empresaId.Value);
 
         if (fechaInicio.HasValue)
-            query = query.Where(g => g.Fecha >= fechaInicio.Value);
+            query = query.Where(g => (g.FechaRegistroFiscal ?? g.Fecha) >= fechaInicio.Value);
 
-        // fechaFin inclusiva por día (mismo criterio que los libros de IVA)
+        // fechaFin inclusiva por día (mismo criterio que los libros de IVA; filtra
+        // por FechaRegistroFiscal — imputación — con fallback a Fecha legado).
         if (fechaFin.HasValue)
-            query = query.Where(g => g.Fecha < fechaFin.Value.Date.AddDays(1));
+            query = query.Where(g => (g.FechaRegistroFiscal ?? g.Fecha) < fechaFin.Value.Date.AddDays(1));
 
         return await query.OrderByDescending(g => g.Fecha).ThenByDescending(g => g.Id).ToListAsync();
     }
@@ -108,10 +109,20 @@ public class GastoService
         if (gasto.IvaMonedaExt < 0)
             gasto.IvaMonedaExt = 0m;
 
-        // Integridad contable: la fecha debe caer en un periodo ABIERTO de la
-        // empresa (el periodo al que afecta el gasto lo define su fecha; el
-        // backend es la fuente de verdad de la regla «fecha ∈ periodo»).
-        await _context.ValidarPeriodoAbiertoParaDocumentoAsync(gasto.EmpresaId, gasto.Fecha, "gasto");
+        // DESACOPLE EMISIÓN / IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071): la
+        // FECHA DE EMISIÓN (Fecha) puede ser anterior al PERIODO DE IMPUTACIÓN
+        // elegido (PeriodoFiscalId). El asiento y el Libro de Compras se anclan
+        // al periodo de imputación.
+        var periodoImputacion = await _context.ResolverPeriodoImputacionAsync(
+            gasto.EmpresaId, gasto.PeriodoFiscalId, gasto.Fecha, "gasto");
+
+        if (gasto.Fecha.Date > periodoImputacion.FechaFin.Date)
+            throw new InvalidOperationException(
+                $"La fecha de emisión {gasto.Fecha:dd/MM/yyyy} es posterior al cierre del periodo de imputación «{periodoImputacion.Nombre}».");
+
+        gasto.PeriodoFiscalId = periodoImputacion.Id;
+        gasto.FechaRegistroFiscal = ValidacionPeriodoFiscal.FechaDentroDelPeriodo(
+            DateHelper.GetVenezuelaTime(), periodoImputacion);
 
         gasto.Origen = "Fiscal";
         gasto.IsAnulada = false;

@@ -216,11 +216,22 @@ namespace Tyted.API.Services
                 if (compra.FechaCompra == default) compra.FechaCompra = DateHelper.GetVenezuelaTime();
                 compra.IsAnulada = false;
 
-                // Integridad contable: la compra fiscal sólo puede nacer dentro
-                // de un periodo ABIERTO de la empresa (el periodo al que
-                // afecta lo define la FECHA del documento; regla «fecha ∈
-                // periodo», igual que los Libros/Reportes por rango de fechas).
-                await _context.ValidarPeriodoAbiertoParaDocumentoAsync(compra.EmpresaId, compra.FechaCompra, "la compra fiscal");
+                // DESACOPLE EMISIÓN / IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071):
+                // la FECHA DE EMISIÓN (FechaCompra) puede ser de un periodo anterior al
+                // PERIODO DE IMPUTACIÓN elegido (PeriodoFiscalId ← formCompra.periodoId).
+                // El asiento y el Libro de Compras se anclan al periodo de imputación.
+                var periodoImputacion = await _context.ResolverPeriodoImputacionAsync(
+                    compra.EmpresaId, compra.PeriodoFiscalId, compra.FechaCompra, "la compra fiscal");
+
+                // La emisión no puede ser posterior al cierre del periodo de imputación.
+                if (compra.FechaCompra.Date > periodoImputacion.FechaFin.Date)
+                    throw new InvalidOperationException(
+                        $"La fecha de emisión {compra.FechaCompra:dd/MM/yyyy} es posterior al cierre del periodo de imputación «{periodoImputacion.Nombre}». " +
+                        "La fecha de emisión debe ser menor o igual al cierre del periodo de imputación.");
+
+                compra.PeriodoFiscalId = periodoImputacion.Id;
+                compra.FechaRegistroFiscal = ValidacionPeriodoFiscal.FechaDentroDelPeriodo(
+                    DateHelper.GetVenezuelaTime(), periodoImputacion);
 
                 if (string.IsNullOrWhiteSpace(compra.TipoMoneda)) compra.TipoMoneda = "USD";
                 var tasa = compra.TasaDeCambio > 0 ? compra.TasaDeCambio : 1m;
