@@ -204,6 +204,7 @@ namespace Tyted.API.Services
             // Cuentas base de retenciones (ISLR/IVA) y pagos: sin ellas el
             // motor respondería «plan de cuentas incompleto».
             AsegurarCuentasRetenciones(context);
+            AsegurarCuentaInventario(context);
 
             context.SaveChanges();
         }
@@ -290,6 +291,61 @@ namespace Tyted.API.Services
         /// no existe en el plan de la empresa, el motor contable responde con una
         /// advertencia (no bloquea el registro).
         /// </summary>
+        // -------------------------------------------------------------------------
+        // CUENTA DE INVENTARIO (idempotente por empresa)
+        // -------------------------------------------------------------------------
+        /// <summary>
+        /// Crea en el plan de cada empresa, si falta, la cuenta de INVENTARIO
+        /// (1.1.2.01, Activo) que usa el asiento de COMPRA DE INSUMO (Debe
+        /// Inventario + IVA Credito | Haber Proveedores/Caja).
+        /// </summary>
+        private static void AsegurarCuentaInventario(TytedContext context)
+        {
+            foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
+            {
+                if (context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == "1.1.2.01"))
+                    continue;
+
+                if (!context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == "1.1.2"))
+                {
+                    context.CuentasContables.Add(new CuentaContable
+                    {
+                        EmpresaId = empresaId,
+                        CodigoCuenta = "1.1.2",
+                        NombreCuenta = "INVENTARIO",
+                        TipoCuenta = "Activo",
+                        Naturaleza = "D",
+                        EsMovimiento = false,
+                        Nivel = 4,
+                        Activa = true
+                    });
+                }
+
+                context.CuentasContables.Add(new CuentaContable
+                {
+                    EmpresaId = empresaId,
+                    CodigoCuenta = "1.1.2.01",
+                    NombreCuenta = "Inventario de mercancias",
+                    TipoCuenta = "Activo",
+                    Naturaleza = "D",
+                    EsMovimiento = true,
+                    Nivel = 5,
+                    Activa = true
+                });
+            }
+            context.SaveChanges();
+
+            foreach (var cuenta in context.CuentasContables.Where(c => c.CodigoCuenta == "1.1.2.01").ToList())
+            {
+                if (cuenta.PadreCuentaId != null) continue;
+                var padre = context.CuentasContables
+                    .FirstOrDefault(c => c.EmpresaId == cuenta.EmpresaId && c.CodigoCuenta == "1.1.2");
+                if (padre != null && padre.Id != cuenta.Id)
+                    cuenta.PadreCuentaId = padre.Id;
+            }
+            context.SaveChanges();
+        }
+
         private static void SembrarConceptosOperacionales(TytedContext context)
         {
             var semilla = new (string Nombre, string Tipo, string Cuenta)[]
@@ -318,6 +374,7 @@ namespace Tyted.API.Services
                 ("IVA_CREDITO", "SISTEMA", "1.1.5.02"),
                 ("INGRESOS_VENTAS", "SISTEMA", "4.1.1"),
                 ("COMPRAS", "SISTEMA", "5.1.1"),
+                ("INVENTARIO", "SISTEMA", "1.1.2.01"),
                 ("GASTOS", "SISTEMA", "5.1.2"),
                 ("PROVEEDORES", "SISTEMA", "2.1.1.01"),
                 // Retenciones (ISLR e IVA): pasivos que el motor usa en los

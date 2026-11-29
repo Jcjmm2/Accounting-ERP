@@ -11,6 +11,9 @@ namespace Tyted.API.Models
         public decimal BDVDeclarado { get; set; }
         public decimal BancamigaDeclarado { get; set; }
         public decimal MetalDeclarado { get; set; }
+
+        // Cuenta de caja/banco (1.1.1.*) seleccionada para el cierre (opcional).
+        public int? CuentaContableId { get; set; }
         
         // Observaciones (por si hay algún billete roto, etc.)
         public string? Observaciones { get; set; }

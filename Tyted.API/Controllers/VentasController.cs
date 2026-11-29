@@ -267,6 +267,7 @@ namespace Tyted.API.Controllers
             caja.MontoCierreEfectivoUSD = arqueo.EfectivoUSDDeclarado;
             caja.MontoCierrePagoMovilUSD = arqueo.PagoMovilDeclarado;
             caja.ObservacionesCierre = arqueo.Observaciones;
+            caja.CuentaContableId = arqueo.CuentaContableId;
             caja.IsAbierta = false; 
 
             await _context.SaveChangesAsync();

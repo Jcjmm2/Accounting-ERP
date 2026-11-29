@@ -14,6 +14,11 @@ namespace Tyted.API.Models
         public decimal? MontoCierrePagoMovilUSD { get; set; }
         public string? ObservacionesCierre { get; set; }
         public string Usuario { get; set; }
+
+    // Fase: seleccion de cuenta caja/banco (1.1.1.*) para el cierre POS y
+    // comprobante contable del resumen de cierre (idempotencia).
+    public int? CuentaContableId { get; set; }
+    public int? AsientoCierreId { get; set; }
         public bool IsAbierta { get; set; } // El "candado" del sistema
     }
 }

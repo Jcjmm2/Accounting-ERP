@@ -73,7 +73,7 @@ public class RetencionesContabilizacionTests
             ("2.1.1.01", "Proveedores", "Pasivo", "C"),
             ("2.1.1.02", "ISLR retenido por pagar", "Pasivo", "C"),
             ("2.1.5.01", "IVA Retenido por Entregar", "Pasivo", "C"),
-            ("5.1.1", "Compras", "Gasto", "D")
+            ("1.1.2.01", "Inventario", "Activo", "D")
         };
         foreach (var (codigo, nombre, tipo, naturaleza) in cuentas)
         {

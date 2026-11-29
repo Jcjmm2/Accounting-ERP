@@ -45,7 +45,7 @@ public class MotorAsientosAutomaticosTests
             ("1.1.5.01", "IVA Débito Fiscal", "Activo", "D"),
             ("1.1.5.02", "IVA Crédito Fiscal", "Activo", "D"),
             ("4.1.1", "Ingresos por Ventas", "Ingreso", "C"),
-            ("5.1.1", "Compras", "Gasto", "D"),
+            ("1.1.2.01", "Inventario", "Activo", "D"),
             ("5.1.2", "Gastos", "Gasto", "D"),
             ("2.1.1.01", "Proveedores", "Pasivo", "C")
         };
@@ -246,11 +246,11 @@ public class MotorAsientosAutomaticosTests
             .SingleAsync(a => a.Id == r.AsientoId);
         Assert.Equal(asiento.Detalles.Sum(d => d.Debe), asiento.Detalles.Sum(d => d.Haber));
 
-        // Estructura BE-TAX-402: Debe Compras + IVA Crédito | Haber Proveedores
-        var compras = await context.CuentasContables.SingleAsync(c => c.CodigoCuenta == "5.1.1");
+        // Estructura BE-TAX-402: Debe Inventario + IVA Crédito | Haber Proveedores
+        var inventario = await context.CuentasContables.SingleAsync(c => c.CodigoCuenta == "1.1.2.01");
         var ivaCredito = await context.CuentasContables.SingleAsync(c => c.CodigoCuenta == "1.1.5.02");
         var proveedores = await context.CuentasContables.SingleAsync(c => c.CodigoCuenta == "2.1.1.01");
-        Assert.Equal(200m, Assert.Single(asiento.Detalles, d => d.CuentaContableId == compras.Id).Debe);
+        Assert.Equal(200m, Assert.Single(asiento.Detalles, d => d.CuentaContableId == inventario.Id).Debe);
         Assert.Equal(32m, Assert.Single(asiento.Detalles, d => d.CuentaContableId == ivaCredito.Id).Debe);
         Assert.Equal(232m, Assert.Single(asiento.Detalles, d => d.CuentaContableId == proveedores.Id).Haber);
 
@@ -346,11 +346,11 @@ public class MotorAsientosAutomaticosTests
         Assert.Equal(asiento.Detalles.Sum(d => d.Debe), asiento.Detalles.Sum(d => d.Haber));
         Assert.Contains("NOTA DE CRÉDITO", asiento.Concepto);
 
-        // Lados invertidos: Haber Compras + IVA Crédito | Debe Proveedores (total)
-        var compras = await context.CuentasContables.SingleAsync(c => c.CodigoCuenta == "5.1.1");
+        // Lados invertidos: Haber Inventario + IVA Crédito | Debe Proveedores (total)
+        var inventario = await context.CuentasContables.SingleAsync(c => c.CodigoCuenta == "1.1.2.01");
         var ivaCredito = await context.CuentasContables.SingleAsync(c => c.CodigoCuenta == "1.1.5.02");
         var proveedores = await context.CuentasContables.SingleAsync(c => c.CodigoCuenta == "2.1.1.01");
-        Assert.Equal(200m, Assert.Single(asiento.Detalles, d => d.CuentaContableId == compras.Id).Haber);
+        Assert.Equal(200m, Assert.Single(asiento.Detalles, d => d.CuentaContableId == inventario.Id).Haber);
         Assert.Equal(32m, Assert.Single(asiento.Detalles, d => d.CuentaContableId == ivaCredito.Id).Haber);
         Assert.Equal(232m, Assert.Single(asiento.Detalles, d => d.CuentaContableId == proveedores.Id).Debe);
     }

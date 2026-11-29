@@ -19,6 +19,8 @@ public class MappingContable
     public string IngresosVentas { get; set; } = "4.1.1";
     public string Compras { get; set; } = "5.1.1";
     public string Gastos { get; set; } = "5.1.2";
+    /// <summary>Activo Inventario para compras de insumo (no servicio): Debe Inventario en el asiento.</summary>
+    public string Inventario { get; set; } = "1.1.2.01";
     public string Proveedores { get; set; } = "2.1.1.01";
     /// <summary>Pasivo "ISLR retenido por pagar": cuenta por defecto que se asigna
     /// a los conceptos ISLR al sembrar el catálogo del Decreto 1.808.</summary>
@@ -462,7 +464,7 @@ public class MotorAsientosAutomaticos
 
         var codigoDebe = compra.EsGastoServicio
             ? await ResolverCodigoCuentaAsync(compra.EmpresaId, "GASTOS", _mapping.Gastos)
-            : await ResolverCodigoCuentaAsync(compra.EmpresaId, "COMPRAS", _mapping.Compras);
+            : await ResolverCodigoCuentaAsync(compra.EmpresaId, "INVENTARIO", _mapping.Inventario);
         var codigoHaber = compra.EsCredito
             ? await ResolverCodigoCuentaAsync(compra.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
             : await ResolverCodigoCuentaAsync(compra.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);

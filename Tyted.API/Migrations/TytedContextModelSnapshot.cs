@@ -207,6 +207,12 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("AsientoCierreId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CuentaContableId")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime>("FechaApertura")
                         .HasColumnType("timestamp without time zone");
 

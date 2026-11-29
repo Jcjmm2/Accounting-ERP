@@ -29,7 +29,7 @@ const FilaComparacion = ({ titulo, esperado, campo, color, declarado, setDeclara
 );
 
 const ModalArqueo = ({ isOpen, onClose, API_URL }) => {
-    const { tasa } = useContext(ConfigContext);
+    const { tasa, empresaActiva } = useContext(ConfigContext);
     const userString = localStorage.getItem("user");
     const user = userString ? JSON.parse(userString) : { username: "Desconocido" };
     
@@ -48,6 +48,21 @@ const ModalArqueo = ({ isOpen, onClose, API_URL }) => {
     const [resultado, setResultado] = useState(null);
     const [cargando, setCargando] = useState(false);
     const [cierreRealizado, setCierreRealizado] = useState(false);
+    const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
+    const [cuentaContableId, setCuentaContableId] = useState(null);
+
+    const cargarCuentasCajaBanco = async () => {
+        try {
+            const res = await fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaActiva?.id ?? 1}`, {
+                headers: { 'Authorization': `Bearer ${localStorage.getItem("token")}` }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                const lista = Array.isArray(data) ? data : (data?.$values || []);
+                setCuentasCajaBanco(lista.filter(a => String(a.codigoCuenta || '').startsWith('1.1.1')));
+            }
+        } catch (e) { console.error('No se pudieron cargar cuentas de caja/banco', e); }
+    };
 
 const getAuthHeaders = () => ({
         'Content-Type': 'application/json',
@@ -57,6 +72,7 @@ const getAuthHeaders = () => ({
     useEffect(() => {
         if (isOpen) {
             obtenerTotalesSistema();
+            cargarCuentasCajaBanco();
             setResultado(null);
             setCierreRealizado(false);
             setObservaciones("");
@@ -127,6 +143,7 @@ const getAuthHeaders = () => ({
                 montoCierrePuntoBancamiga: parseFloat(declarado.puntoBancamiga) || 0,
                 montoCierreMetal: parseFloat(declarado.Metal) || 0,
                 observacionesCierre: observaciones || "Cierre de turno estándar",
+                cuentaContableId: cuentaContableId ? Number(cuentaContableId) : null,
             };
             const res = await fetch(`${API_URL}/Ventas/cerrar-caja`, {
                 method: 'POST',
@@ -287,6 +304,15 @@ const getAuthHeaders = () => ({
                                     <span>Dif. Metal: <b className={resultado.diferenciaMetal < 0 ? 'text-red-600' : 'text-green-600'}>{(resultado.diferenciaMetal|| 0).toFixed(2)} $</b></span>
                                 </div>
                                 <textarea className="w-full p-3 border-2 border-gray-100 rounded-xl text-sm outline-none focus:border-blue-200" placeholder="Notas..." value={observaciones} onChange={e => setObservaciones(e.target.value)} />
+                                <div className="border-2 border-dashed border-gray-200 rounded-xl p-3 mb-2">
+                                    <label className="block text-[10px] font-black text-gray-500 mb-1 uppercase">Cuenta Caja/Banco (opcional):</label>
+                                    <select value={cuentaContableId || ''} onChange={(e) => setCuentaContableId(e.target.value)} className="w-full p-3 border-2 border-gray-200 rounded-xl text-sm outline-none focus:border-blue-500">
+                                        <option value=''>Cuenta por defecto (Caja)</option>
+                                        {cuentasCajaBanco.map(a => (
+                                            <option key={a.id} value={a.id}>{a.codigoCuenta} {a.nombreCuenta}</option>
+                                        ))}
+                                    </select>
+                                </div>
                                 <button onClick={finalizarCierreDefinitivo} disabled={cargando} className="w-full bg-red-600 text-white font-black py-4 rounded-xl shadow-xl hover:bg-red-700">
                                     {cargando ? "CERRANDO..." : "🔒 FINALIZAR Y CERRAR TURNO"}
                                 </button>
