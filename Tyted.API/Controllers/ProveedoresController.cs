@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Services;
 
 [Route("api/[controller]")]
 [ApiController]
@@ -10,10 +11,12 @@ using Tyted.API.Models;
 public class ProveedoresController : ControllerBase
 {
     private readonly TytedContext _context;
+    private readonly EmpresaAccessService _access;
 
-    public ProveedoresController(TytedContext context)
+    public ProveedoresController(TytedContext context, EmpresaAccessService access)
     {
         _context = context;
+        _access = access;
     }
 
     // ====================================================================
@@ -23,10 +26,17 @@ public class ProveedoresController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<IEnumerable<Proveedor>>> GetProveedores(
         [FromQuery] string? rif,     
-        [FromQuery] string? razonsocial) 
+        [FromQuery] string? razonsocial,
+        [FromQuery] int? empresaId) 
     {
         // 1. Iniciar la consulta base (IQueryable permite construir la consulta sin ejecutarla)
+        if (empresaId.HasValue)
+            await _access.ValidarAccesoAsync(User, empresaId.Value);
+
         IQueryable<Proveedor> query = _context.Proveedores;
+
+        if (empresaId.HasValue)
+            query = query.Where(p => p.EmpresaId == empresaId.Value);
 
         // 2. Aplicar filtro Razón Social (Búsqueda parcial, insensible a mayúsculas)
         if (!string.IsNullOrEmpty(razonsocial))

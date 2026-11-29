@@ -17,6 +17,10 @@ namespace Tyted.API.Models
 
         public DateTime FechaRegistro { get; set; } = DateTime.Now;
         public DateTime FechaVencimiento { get; set; }
+
+        // --- MULTIEMPRESA (Fase 2) ---
+        [Required]
+        public int EmpresaId { get; set; } = 1;
         public string Estado { get; set; } = "Pendiente";
     }
 }

@@ -17,6 +17,10 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(5, 2)")]
         public decimal PorcentajeMargen { get; set; }
 
+        // --- MULTIEMPRESA (Fase 2) ---
+        [Required]
+        public int EmpresaId { get; set; } = 1;
+
         // --- NAVEGACIÓN ---
         // Permite acceder a los productos de esta categoría desde C#
         //public virtual ICollection<Producto>? Productos { get; set; }

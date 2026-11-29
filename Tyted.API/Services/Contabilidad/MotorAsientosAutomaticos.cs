@@ -1180,6 +1180,78 @@ public class MotorAsientosAutomaticos
     /// *MonedaExt; si el documento es legado sin dualidad fiscal, lo deriva de
     /// la moneda base × tasa del documento (redondeo comercial a 2 decimales).
     /// </summary>
+    /// <summary>
+    /// Comprobante del ABONO a una cuenta por cobrar: SOLO asiento financiero
+    /// Debe Banco/Caja | Haber CXC_CLIENTES. No toca cuentas de ingreso ni el
+    /// Libro de Ventas (el ingreso ya quedo al contabilizar la venta).
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoAbonoCxcAsync(
+        CuentaPorCobrar cuenta, decimal montoBs, int? cuentaBancoCajaId, DateTime fecha, int usuarioId = 1)
+    {
+        montoBs = Math.Abs(montoBs);
+        if (montoBs <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Sin monto que contabilizar." };
+
+        var faltantes = new List<string>();
+
+        var codigoCxc = await ResolverCodigoCuentaAsync(cuenta.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar);
+        var cuentaCxc = await BuscarCuentaActivaAsync(cuenta.EmpresaId, codigoCxc, faltantes);
+
+        CuentaContable? cuentaDebe = null;
+        if (cuentaBancoCajaId.HasValue)
+        {
+            cuentaDebe = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == cuentaBancoCajaId.Value && c.EmpresaId == cuenta.EmpresaId);
+            if (cuentaDebe != null && (!cuentaDebe.Activa || !cuentaDebe.EsMovimiento))
+            {
+                faltantes.Add(cuentaDebe.CodigoCuenta + " - no es una cuenta de movimiento");
+                cuentaDebe = null;
+            }
+        }
+        if (cuentaDebe == null)
+            cuentaDebe = await BuscarCuentaActivaAsync(cuenta.EmpresaId,
+                await ResolverCodigoCuentaAsync(cuenta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
+
+        if (cuentaCxc == null || cuentaDebe == null)
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto.",
+                Advertencia = "No se encontro la cuenta CXC_CLIENTES o la cuenta de caja/banco activa: " + string.Join(", ", faltantes)
+            };
+
+        var periodo = await BuscarPeriodoAbiertoAsync(cuenta.EmpresaId, fecha);
+
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = cuenta.EmpresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fecha,
+            Concepto = "ABONO CXC #" + cuenta.Id + " monto " + Math.Round(montoBs, 2).ToString() + " Bs.",
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = new List<AsientoDetalle>
+            {
+                new() { CuentaContableId = cuentaDebe.Id, Debe = montoBs, Haber = 0m },
+                new() { CuentaContableId = cuentaCxc.Id, Debe = 0m, Haber = montoBs }
+            }
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = montoBs,
+            TotalHaber = montoBs,
+            Mensaje = "Comprobante contable del abono CXC generado."
+        };
+    }
+
     private static decimal MontoBs(decimal montoExt, decimal montoBase, decimal tasa)
         => montoExt != 0m
             ? montoExt

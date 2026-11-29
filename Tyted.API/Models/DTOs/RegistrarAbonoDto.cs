@@ -6,5 +6,7 @@ namespace Tyted.API.DTOs
         public decimal MontoAbonadoMonedaBase { get; set; } // El monto en $
         public string MetodoPago { get; set; } // Efectivo, Transferencia, etc.
         public string Notas { get; set; }
+        // Cuenta de Caja/Banco (1.1.1.*) que recibe el abono; null => CAJA_PRINCIPAL.
+        public int? CuentaContableId { get; set; }
     }
 }

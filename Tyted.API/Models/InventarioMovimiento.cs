@@ -39,5 +39,9 @@ namespace Tyted.API.Models
 
         [ForeignKey("CompraId")]
         public virtual Compra? Compra { get; set; }
+
+        // --- MULTIEMPRESA (Fase 2) ---
+        [Required]
+        public int EmpresaId { get; set; } = 1;
     }
 }

@@ -2,8 +2,10 @@ import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
 const CuentasPorCobrar = () => {
-    const { API_URL, tasa } = useContext(ConfigContext);
+    const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
     const [cuentas, setCuentas] = useState([]);
+    const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
+    const [cuentaContableId, setCuentaContableId] = useState(null);
     const [loading, setLoading] = useState(true);
     
     // Estado para el modal de abono
@@ -24,6 +26,27 @@ const CuentasPorCobrar = () => {
     useEffect(() => {
         cargarCuentas();
     }, []);
+
+    const cargarCuentasCajaBanco = async () => {
+        try {
+            const res = await fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaActiva?.id ?? 1}`, {
+                headers: getAuthHeaders(false)
+            });
+            if (res.ok) {
+                const data = await res.json();
+                const lista = Array.isArray(data) ? data : (data?.$values || []);
+                setCuentasCajaBanco(lista.filter(a => String(a.codigoCuenta || '').startsWith('1.1.1')));
+            }
+        } catch (e) {
+            console.error('No se pudieron cargar las cuentas de caja/banco', e);
+        }
+    };
+
+    useEffect(() => {
+        if (seleccionada) {
+            cargarCuentasCajaBanco();
+        }
+    }, [seleccionada]);
 
 const cargarCuentas = async () => {
         try {
@@ -54,6 +77,8 @@ const cargarCuentas = async () => {
 
         const abonoDto = {
             idCuenta: seleccionada.id,
+            // Cuenta de caja/banco (1.1.1.*); null = cuenta por defecto.
+            cuentaContableId: cuentaContableId ? Number(cuentaContableId) : null,
             montoAbonadoMonedaBase: parseFloat(montoAbono) // El backend espera USD
         };
 
@@ -154,6 +179,20 @@ const cargarCuentas = async () => {
                                 style={{ marginBottom: '15px' }}
                             />
                             
+                            <div style={{ marginBottom: '12px' }}>
+                                <label>Cuenta Caja/Banco (opcional):</label>
+                                <select
+                                    value={cuentaContableId || ''}
+                                    onChange={(e) => setCuentaContableId(e.target.value)}
+                                    style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                >
+                                    <option value=''>Cuenta por defecto (Caja)</option>
+                                    {cuentasCajaBanco.map(a => (
+                                        <option key={a.id} value={a.id}>{a.codigoCuenta} {a.nombreCuenta}</option>
+                                    ))}
+                                </select>
+                            </div>
+
                             <div style={{ display: 'flex', gap: '10px' }}>
                                 <button type="submit" className="btn-primary" style={{ flex: 1 }}>Confirmar Pago</button>
                                 <button 

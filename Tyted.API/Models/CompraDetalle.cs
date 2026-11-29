@@ -14,6 +14,16 @@ namespace Tyted.API.Models
         [Required]
         public int CompraId { get; set; } // FK a la cabecera Compra
 
+        // --- LINEA POR CONCEPTO DE GASTO (modulo fiscal) ---
+        public int? ConceptoOperacionalId { get; set; }
+
+        [ForeignKey(nameof(ConceptoOperacionalId))]
+        public ConceptoOperacional? ConceptoOperacional { get; set; }
+
+        // --- MULTIEMPRESA (Fase 2) ---
+        [Required]
+        public int EmpresaId { get; set; } = 1;
+
         [Required]
         public string? UnidadCompra { get; set; } // <--- AGREGAR ESTA LÍNEA
 

@@ -48,6 +48,10 @@ namespace Tyted.API.Models
         [ForeignKey("ClienteId")]
         public Cliente? Cliente { get; set; }
         public string? MetodoPago { get; set; }
+
+        // --- SECTOR SALUD (Fase 2): paciente del POS, independiente del cliente fiscal ---
+        [StringLength(200)]
+        public string? Paciente { get; set; }
         
         [StringLength(100)]
         public string? Usuario { get; set; }

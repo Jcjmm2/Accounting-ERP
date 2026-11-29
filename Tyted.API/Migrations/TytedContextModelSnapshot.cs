@@ -244,6 +244,9 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("IdCategoria"));
 
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Nombre")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -253,6 +256,8 @@ namespace Tyted.API.Migrations
                         .HasColumnType("decimal(5, 2)");
 
                     b.HasKey("IdCategoria");
+
+                    b.HasIndex("EmpresaId");
 
                     b.ToTable("Categorias");
                 });
@@ -270,6 +275,9 @@ namespace Tyted.API.Migrations
 
                     b.Property<string>("Email")
                         .HasColumnType("text");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
 
                     b.Property<decimal>("LimiteCreditoUSD")
                         .HasColumnType("decimal(18, 4)");
@@ -291,6 +299,8 @@ namespace Tyted.API.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId");
 
                     b.HasIndex("Rif")
                         .IsUnique();
@@ -407,11 +417,17 @@ namespace Tyted.API.Migrations
                     b.Property<int>("CompraId")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("ConceptoOperacionalId")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("CostoUnitarioMonedaBase")
                         .HasColumnType("decimal(18, 4)");
 
                     b.Property<decimal>("CostoUnitarioMonedaExt")
                         .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
 
                     b.Property<int>("IdProductoUnidad")
                         .HasColumnType("integer");
@@ -443,6 +459,8 @@ namespace Tyted.API.Migrations
                     b.HasIndex("CodigoProd");
 
                     b.HasIndex("CompraId");
+
+                    b.HasIndex("ConceptoOperacionalId");
 
                     b.ToTable("ComprasDetalle");
                 });
@@ -573,6 +591,9 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Estado")
                         .HasColumnType("text");
 
@@ -593,6 +614,8 @@ namespace Tyted.API.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("EmpresaId");
+
                     b.HasIndex("VentaId");
 
                     b.ToTable("CuentasPorCobrar");
@@ -607,6 +630,9 @@ namespace Tyted.API.Migrations
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
                     b.Property<int>("CompraId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
                     b.Property<string>("Estado")
@@ -627,6 +653,8 @@ namespace Tyted.API.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CompraId");
+
+                    b.HasIndex("EmpresaId");
 
                     b.ToTable("CuentasPorPagar");
                 });
@@ -814,6 +842,9 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("CostoUnitarioUSD")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime>("Fecha")
                         .HasColumnType("timestamp without time zone");
 
@@ -827,6 +858,8 @@ namespace Tyted.API.Migrations
                     b.HasIndex("CodigoProd");
 
                     b.HasIndex("CompraId");
+
+                    b.HasIndex("EmpresaId");
 
                     b.ToTable("InventarioMovimientos");
                 });
@@ -1104,6 +1137,9 @@ namespace Tyted.API.Migrations
                     b.Property<int>("CodigoProv")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("ConceptoOperacionalId")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("CostoUnitarioBase")
                         .HasColumnType("decimal(18, 4)");
 
@@ -1111,6 +1147,12 @@ namespace Tyted.API.Migrations
                         .IsRequired()
                         .HasMaxLength(510)
                         .HasColumnType("character varying(510)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("EsServicio")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTime>("FechaAdquisicion")
                         .HasColumnType("timestamp without time zone");
@@ -1147,6 +1189,10 @@ namespace Tyted.API.Migrations
                     b.HasKey("CodigoProd");
 
                     b.HasIndex("CodigoProv");
+
+                    b.HasIndex("ConceptoOperacionalId");
+
+                    b.HasIndex("EmpresaId");
 
                     b.HasIndex("IdCategoria");
 
@@ -1245,6 +1291,9 @@ namespace Tyted.API.Migrations
                     b.Property<string>("Email")
                         .HasColumnType("text");
 
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("PersonaISLR")
                         .HasColumnType("text");
 
@@ -1260,6 +1309,8 @@ namespace Tyted.API.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("CodigoProv");
+
+                    b.HasIndex("EmpresaId");
 
                     b.ToTable("Proveedores");
                 });
@@ -1746,6 +1797,10 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("Paciente")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<int?>("PedidoId")
                         .HasColumnType("integer");
 
@@ -1964,7 +2019,14 @@ namespace Tyted.API.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("Tyted.API.Models.ConceptoOperacional", "ConceptoOperacional")
+                        .WithMany()
+                        .HasForeignKey("ConceptoOperacionalId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Compra");
+
+                    b.Navigation("ConceptoOperacional");
 
                     b.Navigation("Producto");
                 });
@@ -2109,6 +2171,11 @@ namespace Tyted.API.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("Tyted.API.Models.ConceptoOperacional", "ConceptoOperacional")
+                        .WithMany()
+                        .HasForeignKey("ConceptoOperacionalId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("Tyted.API.Models.Categoria", "Categoria")
                         .WithMany()
                         .HasForeignKey("IdCategoria")
@@ -2122,6 +2189,8 @@ namespace Tyted.API.Migrations
                         .IsRequired();
 
                     b.Navigation("Categoria");
+
+                    b.Navigation("ConceptoOperacional");
 
                     b.Navigation("Proveedor");
 

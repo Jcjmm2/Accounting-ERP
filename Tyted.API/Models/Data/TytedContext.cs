@@ -229,6 +229,29 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .OnDelete(DeleteBehavior.SetNull);
 
             // Resumen de ventas de la máquina fiscal (índice de consulta del libro)
+            // Producto (maestro) -> concepto de ingreso (Fase 2)
+            modelBuilder.Entity<Producto>()
+                .HasOne(p => p.ConceptoOperacional)
+                .WithMany()
+                .HasForeignKey(p => p.ConceptoOperacionalId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            // Linea de compra -> concepto de gasto (Fase 2)
+            modelBuilder.Entity<CompraDetalle>()
+                .HasOne(d => d.ConceptoOperacional)
+                .WithMany()
+                .HasForeignKey(d => d.ConceptoOperacionalId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            // Indices multi-empresa (Fase 2)
+            modelBuilder.Entity<Producto>().HasIndex(p => p.EmpresaId);
+            modelBuilder.Entity<Cliente>().HasIndex(c => c.EmpresaId);
+            modelBuilder.Entity<Proveedor>().HasIndex(p => p.EmpresaId);
+            modelBuilder.Entity<Categoria>().HasIndex(c => c.EmpresaId);
+            modelBuilder.Entity<CuentaPorCobrar>().HasIndex(c => c.EmpresaId);
+            modelBuilder.Entity<CuentaPorPagar>().HasIndex(c => c.EmpresaId);
+            modelBuilder.Entity<InventarioMovimiento>().HasIndex(m => m.EmpresaId);
+
             modelBuilder.Entity<ResumenVentaFiscal>()
                 .HasIndex(r => new { r.EmpresaId, r.Fecha });
 

@@ -20,5 +20,9 @@ namespace Tyted.API.Models
         // Configuración para el POS
         public bool PermitirCredito { get; set; } = false;
         public decimal LimiteCreditoUSD { get; set; } = 0;
+
+        // --- MULTIEMPRESA (Fase 2) ---
+        [Required]
+        public int EmpresaId { get; set; } = 1;
     }
 }

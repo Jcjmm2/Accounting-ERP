@@ -30,6 +30,10 @@ namespace Tyted.API.Models
         // --- NAVEGACIÓN ---
         // Relación con compras y productos para facilitar consultas
         public virtual ICollection<Compra>? Compras { get; set; }
+
+        // --- MULTIEMPRESA (Fase 2) ---
+        [Required]
+        public int EmpresaId { get; set; } = 1;
         //public virtual ICollection<Producto>? Productos { get; set; }
     }
 }

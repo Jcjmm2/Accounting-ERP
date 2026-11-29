@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Services;
 
 namespace Tyted.API.Controllers
 {
@@ -12,10 +13,12 @@ namespace Tyted.API.Controllers
     public class CategoriasController : ControllerBase
     {
         private readonly TytedContext _context;
+        private readonly EmpresaAccessService _access;
 
-        public CategoriasController(TytedContext context)
+        public CategoriasController(TytedContext context, EmpresaAccessService access)
         {
             _context = context;
+            _access = access;
         }
 
         // GET: api/Categorias

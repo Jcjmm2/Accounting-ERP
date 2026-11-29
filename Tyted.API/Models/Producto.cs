@@ -69,6 +69,19 @@ namespace Tyted.API.Models
         [Required]
         public bool PermiteDesglose { get; set; }
 
+        // --- MULTIEMPRESA (Fase 2) ---
+        [Required]
+        public int EmpresaId { get; set; } = 1;
+
+        // --- SECTOR SALUD (Fase 2): servicio medico no descuenta stock ni kardex ---
+        public bool EsServicio { get; set; } = false;
+
+        // Concepto operacional (tipo VENTA) que genera el Haber del asiento.
+        public int? ConceptoOperacionalId { get; set; }
+
+        [ForeignKey(nameof(ConceptoOperacionalId))]
+        public ConceptoOperacional? ConceptoOperacional { get; set; }
+
         // Relación con las unidades de venta
         public virtual ICollection<ProductosUnidad> UnidadesDeVenta { get; set; } = new List<ProductosUnidad>();
     }

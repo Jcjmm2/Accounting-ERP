@@ -37,6 +37,7 @@ const POS = () => {
   const [mostrarArqueo, setMostrarArqueo] = useState(false);
   const [mostrarHistorial, setMostrarHistorial] = useState(false);
   const [esCredito, setEsCredito] = useState(false);
+  const [paciente, setPaciente] = useState(null);
   const [errorBusqueda, setErrorBusqueda] = useState(null);
   const [pagos, setPagos] = useState({
     efectivoUSD: 0,
@@ -528,6 +529,8 @@ const finalizarVenta = async (tipoVenta = null) => {
   // 3. Construcción del objeto Venta
   const ventaData = {
     clienteId: cliente.id || 1,
+    // Paciente (Fase 2): opcional, independiente del cliente fiscal
+    paciente: paciente || null,
     // Multiempresa: la venta pertenece a la empresa activa del selector global
     empresaId: Number(empresaActiva?.id ?? 1),
     usuario: user.username,
@@ -963,6 +966,20 @@ return (
 
           {/* SECCIÓN DERECHA: TOTALES Y BÚSQUEDA */}
           <div className="w-96 p-4 bg-white border-l shadow-2xl flex flex-col gap-4 overflow-y-auto">
+
+            {/* Paciente (Fase 2): opcional, independiente del cliente fiscal */}
+            <div className="mb-3">
+              <label className="block text-[10px] font-black mb-1 text-gray-400 uppercase">
+                Paciente (opcional)
+              </label>
+              <input
+                type="text"
+                value={paciente || ""}
+                onChange={(e) => setPaciente(e.target.value)}
+                placeholder="Nombre del paciente"
+                className="w-full p-3 border-2 border-gray-200 rounded-lg outline-none text-sm focus:border-blue-500"
+              />
+            </div>
 
             {/* 1. Buscador de Productos */}
             <div className="relative" style={{ zIndex: 50 }}>

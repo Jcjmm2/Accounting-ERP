@@ -64,6 +64,9 @@ namespace Tyted.API.Services
                     producto.CostoUnitarioBase = costoUnitarioRealUSD; 
                     unidadProducto.CostoUnitarioMonedaBase = detalle.CostoUnitarioMonedaBase;
 
+                    // SERVICIO/FASE 2: solo los INSUMOS (EsServicio == false) mueven stock y kardex.
+                    if (!producto.EsServicio)
+                    {
                     // 4. Aumento de Stock Real
                     // Convertimos bultos/empaques a unidades mínimas (StockActual siempre en unidades)
                     decimal cantidadRealEntrada = detalle.Cantidad * factor;
@@ -83,6 +86,7 @@ namespace Tyted.API.Services
                         Compra = compra 
                     };
                     _context.InventarioMovimientos.Add(movimiento);
+                    }
                 }
 
                 // 6. Persistencia de datos en una sola operación atómica

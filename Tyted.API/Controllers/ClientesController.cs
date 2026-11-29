@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Services;
 
 namespace Tyted.API.Controllers
 {
@@ -12,8 +13,13 @@ namespace Tyted.API.Controllers
     public class ClientesController : ControllerBase
     {
         private readonly TytedContext _context;
+        private readonly EmpresaAccessService _access;
 
-        public ClientesController(TytedContext context) => _context = context;
+        public ClientesController(TytedContext context, EmpresaAccessService access)
+        {
+            _context = context;
+            _access = access;
+        }
 
         [HttpGet("buscar/{termino}")]
         public async Task<IActionResult> Buscar(string termino)

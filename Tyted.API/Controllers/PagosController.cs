@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
 using Tyted.API.Models;
 using Tyted.API.DTOs;
+using Tyted.API.Services;
 
 namespace Tyted.API.Controllers
 {
@@ -13,10 +14,12 @@ namespace Tyted.API.Controllers
     public class PagosController : ControllerBase
     {
         private readonly TytedContext _context;
+        private readonly MotorAsientosAutomaticos _motor;
 
-        public PagosController(TytedContext context)
+        public PagosController(TytedContext context, MotorAsientosAutomaticos motor)
         {
             _context = context;
+            _motor = motor;
         }
 
         // ==========================================
@@ -53,6 +56,16 @@ namespace Tyted.API.Controllers
                 FechaAbono = DateTime.Now
             };
             _context.AbonosCXC.Add(historial);
+
+            // Asiento financiero (Fase 2): Debe Banco/Caja | Haber CXC_CLIENTES.
+            var tasaBcv = await _context.TasaDeCambio
+                .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES")
+                .OrderByDescending(t => t.FechaVigencia)
+                .Select(t => t.Tasa)
+                .FirstOrDefaultAsync();
+            var montoBs = Math.Round(dto.MontoAbonadoMonedaBase * (tasaBcv > 0 ? tasaBcv : 1m), 2);
+            var usuarioId = await ObtenerUsuarioIdAsync();
+            await _motor.GenerarAsientoAbonoCxcAsync(cuenta, montoBs, dto.CuentaContableId, DateTime.Now, usuarioId);
 
             await _context.SaveChangesAsync();
 
@@ -116,6 +129,15 @@ namespace Tyted.API.Controllers
                 .ToListAsync();
 
             return Ok(pendientes);
+        }
+
+        /// <summary>Id real del usuario autenticado (auditoria).</summary>
+        private async Task<int> ObtenerUsuarioIdAsync()
+        {
+            var nombre = User.Identity?.Name;
+            if (string.IsNullOrEmpty(nombre)) return 1;
+            var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
+            return usuario?.Id ?? 1;
         }
     }
 }

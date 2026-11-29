@@ -52,6 +52,10 @@ namespace Tyted.API.Services
                         throw new Exception($"Unidad de medida no encontrada para el producto {codigoABuscar}.");
 
                     // Asignamos el nombre de la unidad al detalle para la factura
+
+                    // Concepto de ingreso del producto (Fase 2): servicio medico o insumo.
+                    if (!detalle.ConceptoOperacionalId.HasValue)
+                        detalle.ConceptoOperacionalId = producto.ConceptoOperacionalId;
                     detalle.NombreUnidad = unidad.NombreUnidad;
 
                     // 3. Cálculo de cantidad real basada en la equivalencia
@@ -59,6 +63,9 @@ namespace Tyted.API.Services
                     decimal factor = unidad.CantidadEquivalente;
                     decimal cantidadRealARestar = detalle.Cantidad * factor;
 
+                    // SERVICIO (Fase 2): no descuenta stock ni genera kardex.
+                    if (!producto.EsServicio)
+                    {
                     // 4. Validación de Stock contra la cantidad real
                     if (producto.StockActual < cantidadRealARestar)
                         throw new Exception($"Stock insuficiente para {producto.Descripcion}. Disponible: {producto.StockActual} (Requerido: {cantidadRealARestar})");
@@ -77,6 +84,7 @@ namespace Tyted.API.Services
                         Fecha = DateHelper.GetVenezuelaTime()
                     };
                     _context.InventarioMovimientos.Add(movimiento);
+                    }
 
                     // 7. CÁLCULOS FINANCIEROS DE LA LÍNEA (Basados en la cantidad facturada, no la real)
                     // Nota: El precio ya viene por la unidad seleccionada (Bulto, Gramo, etc.)
@@ -131,6 +139,7 @@ namespace Tyted.API.Services
                             var cxc = new CuentaPorCobrar
                             {
                                 VentaId = venta.VentaId,
+                                EmpresaId = venta.EmpresaId,
                                 MontoTotalUSD = venta.TotalMonedaBase,
                                 SaldoPendienteUSD = venta.TotalMonedaBase - (venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0),
                                 FechaVencimiento = venta.FechaVencimiento ?? DateHelper.GetVenezuelaTime().AddDays(15),
