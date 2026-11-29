@@ -2,7 +2,7 @@ import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
 const Productos = () => {
-    const { API_URL, tasa } = useContext(ConfigContext);
+    const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
     const getAuthHeaders = () => ({
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${localStorage.getItem("token")}`
@@ -10,7 +10,7 @@ const Productos = () => {
     const [productos, setProductos] = useState([]);
     const [loading, setLoading] = useState(true);
     const [busqueda, setBusqueda] = useState("");
-    const [tasasIva, setTasasIva] = useState([]);
+    const [, setTasasIva] = useState([]);
     const [guardando, setGuardando] = useState(false);
     const [modalAbierto, setModalAbierto] = useState(false);
     const [categorias, setCategorias] = useState([]);
@@ -35,8 +35,14 @@ const Productos = () => {
         impuestoLicorPorcentaje: 0,
         permiteDesglose: false,
         unidades: [], // Para enviar al backend
-        isNew: true
+        isNew: true,
+        naturalezaItem: 'PRODUCTO',
+        controlaInventario: true,
+        conceptoOperacionalId: '',
+        costoServicioBase: 0,
+        porcentajeMargenDefecto: 0,
     });
+    const [conceptosOperacionales, setConceptosOperacionales] = useState([]);
 
     // Asegúrate de llamarlo en el useEffect inicial
     useEffect(() => {
@@ -45,7 +51,8 @@ const Productos = () => {
                 cargarProductos(),
                 cargarTasasIva(),
                 cargarUnidadesMedida(),
-                cargarCategorias()
+                cargarCategorias(),
+                cargarConceptosOperacionales()
             ]);
         };
         cargarTodo();
@@ -55,7 +62,8 @@ const Productos = () => {
     const cargarProductos = async () => {
         try {
             setLoading(true);
-            const res = await fetch(`${API_URL}/Productos`, { headers: getAuthHeaders() });
+            const empresaId = Number(empresaActiva?.id ?? 1);
+            const res = await fetch(`${API_URL}/Productos?empresaId=${empresaId}`, { headers: getAuthHeaders() });
             if (res.ok) {
                 const data = await res.json();
                 setProductos(data);
@@ -239,6 +247,10 @@ const Productos = () => {
             alert("❌ Debe seleccionar una categoría válida");
             return;
         }
+        if (!productoForm.conceptoOperacionalId) {
+            alert("❌ Debe seleccionar un Concepto Operacional válido");
+            return;
+        }
 
         try {
             setGuardando(true);
@@ -255,6 +267,12 @@ const Productos = () => {
                 manejaImpuestoLicor: !!productoForm.manejaImpuestoLicor,
                 impuestoLicorPorcentaje: parseFloat(productoForm.impuestoLicorPorcentaje || 0),
                 permiteDesglose: !!productoForm.permiteDesglose,
+                empresaId: Number(empresaActiva?.id ?? 1),
+                naturalezaItem: productoForm.naturalezaItem || 'PRODUCTO',
+                controlaInventario: (productoForm.naturalezaItem || 'PRODUCTO') === 'PRODUCTO',
+                conceptoOperacionalId: productoForm.conceptoOperacionalId ? parseInt(productoForm.conceptoOperacionalId) : null,
+                costoServicioBase: parseFloat(productoForm.costoServicioBase || 0),
+                porcentajeMargenDefecto: parseFloat(productoForm.porcentajeMargenDefecto || 0),
                 // Importante: El backend necesita el ID de la unidad para saber QUÉ fila actualizar
                 unidades: productoForm.unidades.map(u => ({
                     idProductoUnidad: parseInt(u.idProductoUnidad || 0),
@@ -306,7 +324,8 @@ const Productos = () => {
         try {
             setLoading(true);
             const res = await fetch(`${API_URL}/Productos/${codigoProd}`, {
-                method: 'DELETE'
+                method: 'DELETE',
+                headers: getAuthHeaders(),
             });
 
             if (res.ok) {
@@ -408,6 +427,16 @@ const Productos = () => {
             idCategoria: cat.idCategoria,
             nombreCategoria: cat.nombreCategoria || cat.nombre
         });
+    };
+
+    const cargarConceptosOperacionales = async () => {
+        try {
+            const empresaId = Number(empresaActiva?.id ?? 1);
+            const res = await fetch(`${API_URL}/conceptos-operacionales?empresaId=${empresaId}&tipo=VENTA`, { headers: getAuthHeaders() });
+            if (res.ok) setConceptosOperacionales(await res.json());
+        } catch (error) {
+            console.error('Error cargando conceptos operacionales', error);
+        }
     };
 
     return (
@@ -734,35 +763,47 @@ const Productos = () => {
                                 </select>
                             </div>
 
-                            {/* TIPO DE ARTÍCULO */}
+                            {/* NATURALEZA CLÍNICA */}
                             <div className="form-group">
-                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Tipo</label>
-                                <select 
-                                    value={productoForm.tipoArt} 
-                                    onChange={e => setProductoForm({...productoForm, tipoArt: e.target.value})} 
+                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Naturaleza</label>
+                                <select
+                                    value={productoForm.naturalezaItem || 'PRODUCTO'}
+                                    onChange={e => {
+                                        const naturaleza = e.target.value;
+                                        setProductoForm(prev => ({
+                                            ...prev,
+                                            naturalezaItem: naturaleza,
+                                            controlaInventario: naturaleza === 'PRODUCTO',
+                                            tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio'
+                                        }));
+                                    }}
                                     className="form-input"
                                     style={{ width: '100%' }}
                                 >
-                                    <option value="Bien">Bien (Inventario)</option>
-                                    <option value="Servicio">Servicio</option>
+                                    <option value="PRODUCTO">Producto / Farmacia</option>
+                                    <option value="SERVICIO">Servicio</option>
+                                    <option value="HONORARIO">Honorario médico</option>
+                                    <option value="HOSPEDAJE">Hospitalización</option>
+                                    <option value="COMIDA">Alimentación tercerizada</option>
                                 </select>
                             </div>
 
-                            {/* IMPUESTO (IVA) */}
+                            {/* CONCEPTO OPERACIONAL */}
                             <div className="form-group">
-                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Impuesto</label>
-                                <select 
-                                    value={productoForm.idTasaIVA} 
-                                    onChange={e => setProductoForm({...productoForm, idTasaIVA: e.target.value})} 
+                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Concepto ingreso/costo</label>
+                                <select
+                                    value={productoForm.conceptoOperacionalId || ''}
+                                    onChange={e => setProductoForm(prev => ({ ...prev, conceptoOperacionalId: e.target.value }))
+                                    }
                                     className="form-input"
                                     style={{ width: '100%' }}
                                 >
-                                    <option value="">IVA...</option>
-                                    {tasasIva.map(t => (
-                                        <option key={t.idTasaIVA} value={t.idTasaIVA}>
-                                            {t.porcentaje}%
-                                        </option>
-                                    ))}
+                                    <option value="">Seleccione...</option>
+                                    {conceptosOperacionales
+                                        .filter(c => (productoForm.naturalezaItem === 'HONORARIO'
+                                            ? String(c.cuentaContable || '').startsWith('2.1')
+                                            : String(c.cuentaContable || '').startsWith('4.1')))
+                                        .map(c => <option key={c.id} value={c.id}>{c.nombre} ({c.cuentaContable})</option>)}
                                 </select>
                             </div>
 

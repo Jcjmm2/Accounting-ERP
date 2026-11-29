@@ -19,6 +19,20 @@ namespace Tyted.API.Models
         public string Estado { get; set; } = "Pendiente";
         public List<PedidoDetalle>? Detalles { get; set; } = new();
         
+        public int EmpresaId { get; set; } = 1;
+
+        [StringLength(30)]
+        public string TipoFolio { get; set; } = "CONSULTA";
+
+        [StringLength(100)]
+        public string? HabitacionCama { get; set; }
+
+        public int? BeneficiarioId { get; set; }
+
+        [ForeignKey("BeneficiarioId")]
+        public Cliente? Beneficiario { get; set; }
+
+        public DateTime? FechaIngreso { get; set; }
     }
 
     public class PedidoDetalle

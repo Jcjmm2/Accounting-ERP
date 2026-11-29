@@ -84,5 +84,19 @@ namespace Tyted.API.Models
 
         // Relación con las unidades de venta
         public virtual ICollection<ProductosUnidad> UnidadesDeVenta { get; set; } = new List<ProductosUnidad>();
+
+        // --- SECTOR SALUD / CLÍNICA ---
+        [StringLength(30)]
+        public string NaturalezaItem { get; set; } = "PRODUCTO";
+
+        public bool ControlaInventario { get; set; } = true;
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal CostoServicioBase { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal PorcentajeMargenDefecto { get; set; } = 0m;
+
+        // Alias técnico existente conservado por compatibilidad con POS antiguo.
     }
 }

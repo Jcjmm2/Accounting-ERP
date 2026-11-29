@@ -78,6 +78,16 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18,4)")]
         public decimal PorcentajeComisionClinica { get; set; } = 0m;
 
+        // NUEVAS PROPIEDADES PARA COSTO Y MARGEN
+        [StringLength(30)]
+        public string NaturalezaItem { get; set; } = "PRODUCTO";
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal CostoUnitarioMonedaBase { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal PorcentajeMargenAplicado { get; set; } = 0m;
+
         // RELACIONES
         [ForeignKey("VentaId")]
         public virtual Venta? Venta { get; set; }

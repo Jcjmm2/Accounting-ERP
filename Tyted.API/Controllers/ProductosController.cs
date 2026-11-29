@@ -25,13 +25,21 @@ namespace Tyted.API.Controllers
 
         // GET: api/Productos
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<Producto>>> GetProductos()
+        public async Task<ActionResult<IEnumerable<Producto>>> GetProductos([FromQuery] int? empresaId, [FromQuery] bool soloInventariables = false)
         {
-            return await _context.Productos
+            var query = _context.Productos
                 .Include(p => p.Categoria)
                 .Include(p => p.TasaIVA)
-                .Include(p => p.UnidadesDeVenta) // Trae las unidades (Bulto, Detalle, etc.)
-                .ToListAsync();
+                .Include(p => p.UnidadesDeVenta)
+                .AsQueryable();
+
+            if (empresaId.HasValue)
+                query = query.Where(p => p.EmpresaId == empresaId.Value);
+
+            if (soloInventariables)
+                query = query.Where(p => p.ControlaInventario && p.NaturalezaItem == "PRODUCTO");
+
+            return await query.ToListAsync();
         }
 
         // GET: api/Productos/5
@@ -57,6 +65,18 @@ namespace Tyted.API.Controllers
             {
                 return BadRequest("El formato del producto no es válido o faltan campos obligatorios.");
             }
+
+            var naturaleza = (producto.NaturalezaItem ?? "PRODUCTO").Trim().ToUpperInvariant();
+            if (!new[] { "PRODUCTO", "SERVICIO", "HONORARIO", "HOSPEDAJE", "COMIDA" }.Contains(naturaleza))
+                return BadRequest("NaturalezaItem no válida.");
+
+            producto.NaturalezaItem = naturaleza;
+            producto.ControlaInventario = naturaleza == "PRODUCTO";
+            producto.EsServicio = naturaleza != "PRODUCTO";
+            if (producto.EmpresaId <= 0)
+                return BadRequest("EmpresaId es obligatorio.");
+            if (!producto.ConceptoOperacionalId.HasValue)
+                return BadRequest("ConceptoOperacionalId es obligatorio.");
 
             // Si tu línea 51 era algo como _context.Productos.Add(producto), 
             // ahora no fallará porque verificamos el nulo antes.
@@ -362,6 +382,20 @@ namespace Tyted.API.Controllers
                     producto.ImpuestoLicorPorcentaje = dto.ImpuestoLicorPorcentaje;
                 producto.PermiteDesglose = dto.PermiteDesglose;
 
+                var naturaleza = (dto.NaturalezaItem ?? dto.TipoArt ?? "PRODUCTO").Trim().ToUpperInvariant();
+                if (naturaleza == "BIEN") naturaleza = "PRODUCTO";
+                if (naturaleza == "SERVICIO") naturaleza = "SERVICIO";
+                if (!new[] { "PRODUCTO", "SERVICIO", "HONORARIO", "HOSPEDAJE", "COMIDA" }.Contains(naturaleza))
+                    return BadRequest(new { message = "NaturalezaItem no válida." });
+
+                producto.EmpresaId = dto.EmpresaId > 0 ? dto.EmpresaId : producto.EmpresaId;
+                producto.NaturalezaItem = naturaleza;
+                producto.ControlaInventario = naturaleza == "PRODUCTO";
+                producto.EsServicio = naturaleza != "PRODUCTO";
+                producto.ConceptoOperacionalId = dto.ConceptoOperacionalId;
+                producto.CostoServicioBase = dto.CostoServicioBase;
+                producto.PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto;
+
                 _context.Entry(producto).State = EntityState.Modified;
 
                 // 3. Tasa para precios
@@ -457,6 +491,12 @@ namespace Tyted.API.Controllers
             public decimal? ImpuestoLicorPorcentaje { get; set; }
             public bool PermiteDesglose { get; set; }
             public List<UnidadPrecioDto> Unidades { get; set; }
+
+            public int EmpresaId { get; set; }
+            public string NaturalezaItem { get; set; }
+            public int? ConceptoOperacionalId { get; set; }
+            public decimal CostoServicioBase { get; set; }
+            public decimal PorcentajeMargenDefecto { get; set; }
         }
 
         public class UnidadPrecioDto

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
 const Inventario = () => {
-    const { API_URL } = useContext(ConfigContext);
+    const { API_URL, empresaActiva } = useContext(ConfigContext);
     const getAuthHeaders = () => {
         const token = localStorage.getItem("token");
         return {
@@ -33,7 +33,8 @@ const Inventario = () => {
 const cargarInventario = async () => {
         try {
             setLoading(true);
-            const res = await fetch(`${API_URL}/Productos`, { 
+            const empresaId = Number(empresaActiva?.id ?? 1);
+            const res = await fetch(`${API_URL}/Productos?empresaId=${empresaId}&soloInventariables=true`, { 
                 method: 'GET', // Opcional pero recomendado
                 headers: getAuthHeaders() 
             });

@@ -35,7 +35,9 @@ const PESTANAS = [
   { id: 'todos', label: 'Todos' },
   { id: 'servicios', label: '🩺 Servicios' },
   { id: 'honorarios', label: '👨‍⚕️ Honorarios' },
-  { id: 'farmacia', label: '💊 Farmacia/Insumos' }
+  { id: 'farmacia', label: '💊 Farmacia/Insumos' },
+  { id: 'hospedaje', label: '🏥 Hospitalización' },
+  { id: 'comida', label: '🍽️ Alimentación' }
 ];
 
 export default function FacturacionClinica() {
@@ -61,6 +63,8 @@ export default function FacturacionClinica() {
   const [cedulaHistoria, setCedulaHistoria] = useState('');
   const [medicoTratanteId, setMedicoTratanteId] = useState('');
   const [cartaAval, setCartaAval] = useState('');
+  const [tipoFolio, setTipoFolio] = useState('CONSULTA');
+  const [habitacionCama, setHabitacionCama] = useState('');
 
   // --- alta de cliente (pagador/aseguradora) ---
   const [modalCliente, setModalCliente] = useState(false);
@@ -88,11 +92,10 @@ export default function FacturacionClinica() {
   const [busquedaItems, setBusquedaItems] = useState('');
   const [indiceSel, setIndiceSel] = useState(-1);
 
-  // --- pedidos en espera e impresión ---
+  // Estado de cuentas en espera e impresión
   const [pedidosEspera, setPedidosEspera] = useState([]);
   const [mostrarEspera, setMostrarEspera] = useState(false);
   const [enviando, setEnviando] = useState(false);
-  const [factura, setFactura] = useState(null);
 
   const inpRef = useRef(null);
   // =========================================================================
@@ -142,6 +145,9 @@ export default function FacturacionClinica() {
       const iva = num(p.tasaIVA?.porcentaje ?? p.porcentajeIva ?? 0);
       const units = p.unidadesDeVenta?.$values || p.unidadesDeVenta || [];
       for (const u of units) {
+        const naturaleza = p.naturalezaItem || (p.esServicio ? 'SERVICIO' : 'PRODUCTO');
+        const costoComida = num(p.costoServicioBase ?? 0);
+        const margenComida = num(p.porcentajeMargenDefecto ?? 0);
         res.push({
           idProductoUnidad: Number(u.idProductoUnidad),
           codigoProd: p.codigoProd,
@@ -149,9 +155,14 @@ export default function FacturacionClinica() {
           unidad: u.nombreUnidad,
           esServicio: Boolean(p.esServicio),
           conceptoOperacionalId: p.conceptoOperacionalId ?? null,
-          precioMonedaBase: num(u.precioMonedaBase ?? 0),
+          precioMonedaBase: naturaleza === 'COMIDA'
+            ? round2(costoComida * (1 + margenComida / 100))
+            : num(u.precioMonedaBase ?? 0),
           porcentajeIva: iva,
-          stockActual: num(p.stockActual ?? 0)
+          stockActual: num(p.stockActual ?? 0),
+          naturalezaItem: naturaleza,
+          costoServicioBase: costoComida,
+          porcentajeMargen: margenComida
         });
       }
     }
@@ -165,10 +176,16 @@ export default function FacturacionClinica() {
   };
 
   const categoriaDe = (linea) => {
-    if (!linea.esServicio) return 'farmacia';
-    const cta = cuentaDeConcepto(linea.conceptoOperacionalId);
-    if (cta.startsWith('2.1')) return 'honorario';
-    return 'servicio';
+    const naturaleza = String(linea.naturalezaItem || '').toUpperCase();
+    if (naturaleza === 'COMIDA') return 'comida';
+    if (naturaleza === 'HOSPEDAJE') return 'hospedaje';
+    if (naturaleza === 'HONORARIO') return 'honorario';
+    if (naturaleza === 'SERVICIO' || linea.esServicio) {
+      const cta = cuentaDeConcepto(linea.conceptoOperacionalId);
+      if (cta.startsWith('2.1')) return 'honorario';
+      return 'servicio';
+    }
+    return 'farmacia';
   };
 
   const esCuentaDeTerceros = (l) => categoriaDe(l) === 'honorario';
@@ -193,6 +210,8 @@ export default function FacturacionClinica() {
     if (pestana === 'servicios' && cat !== 'servicio') return false;
     if (pestana === 'honorarios' && cat !== 'honorario') return false;
     if (pestana === 'farmacia' && cat !== 'farmacia') return false;
+    if (pestana === 'hospedaje' && cat !== 'hospedaje') return false;
+    if (pestana === 'comida' && cat !== 'comida') return false;
     if (termino) {
       const t = (p.descripcion + ' ' + p.codigoProd + ' ' + p.unidad).toLowerCase();
       if (!t.includes(termino)) return false;
@@ -201,7 +220,6 @@ export default function FacturacionClinica() {
   }).slice(0, 25);
 
   const serviciosRapidos = productos.filter((p) => p.esServicio && categoriaDe(p) === 'servicio').slice(0, 9);
-  const honorariosRapidos = productos.filter((p) => p.esServicio && categoriaDe(p) === 'honorario').slice(0, 6);
 
   const agregarLinea = (prod) => {
     setCarrito((prev) => {
@@ -238,6 +256,16 @@ export default function FacturacionClinica() {
     if (x.uid !== uid) return x;
     const m = medicos.find((mm) => Number(mm.id) === Number(medicoId));
     return { ...x, medicoId: medicoId || '', medicoNombre: m?.nombreCompleto || '', medicoRif: m?.rif || '', porcentajeComisionClinica: num(m?.porcentajeComisionClinica) };
+  }));
+  const cambiarCostoComida = (uid, v) => setCarrito((prev) => prev.map((x) => {
+    if (x.uid !== uid) return x;
+    const costo = num(v);
+    return { ...x, costoServicioBase: costo, precioMonedaBase: round2(costo * (1 + num(x.porcentajeMargen) / 100)) };
+  }));
+  const cambiarMargenComida = (uid, v) => setCarrito((prev) => prev.map((x) => {
+    if (x.uid !== uid) return x;
+    const margen = num(v);
+    return { ...x, porcentajeMargen: margen, precioMonedaBase: round2(num(x.costoServicioBase) * (1 + margen / 100)) };
   }));
 
   const lineaSubtotalBase = (l) => round2(l.precioMonedaBase * l.cantidad);
@@ -286,7 +314,7 @@ export default function FacturacionClinica() {
       setClienteFiscal({ id: nuevo.id, rif: nuevo.rif, nombre: nuevo.nombre });
       setModalCliente(false);
       setClienteNuevo({ nombre: '', rif: '' });
-    } catch (e) { alert('Error de conexión al crear el cliente.'); }
+    } catch { alert('Error de conexión al crear el cliente.'); }
     finally { setGuardandoCliente(false); }
   };
 
@@ -324,7 +352,7 @@ export default function FacturacionClinica() {
       seleccionarPaciente(nuevo.id);
       setModalPaciente(false);
       setPacienteNuevo({ nombre: '', rif: '', numeroHistoriaClinica: '' });
-    } catch (e) { alert('Error de conexión al crear el paciente.'); }
+    } catch { alert('Error de conexión al crear el paciente.'); }
     finally { setGuardandoPaciente(false); }
   };
 
@@ -405,11 +433,16 @@ export default function FacturacionClinica() {
         porcentajeIva: prod?.porcentajeIva ?? 0,
         stockActual: prod?.stockActual ?? 0,
         cantidad: num(d.cantidad ?? 1),
+        naturalezaItem: prod?.naturalezaItem || (prod?.esServicio ? 'SERVICIO' : 'PRODUCTO'),
+        costoServicioBase: num(prod?.costoServicioBase ?? 0),
+        porcentajeMargen: num(prod?.porcentajeMargenDefecto ?? 0),
         ...defecto
       };
     });
     setCarrito((prev) => [...prev, ...nuevas]);
     if (ped.cliente) setClienteFiscal({ id: ped.cliente.id, rif: ped.cliente.rif, nombre: ped.cliente.nombre });
+    setTipoFolio(ped.tipoFolio || 'CONSULTA');
+    setHabitacionCama(ped.habitacionCama || '');
     setMostrarEspera(false);
   };
 
@@ -422,13 +455,18 @@ export default function FacturacionClinica() {
         codigoProd: l.codigoProd, idProductoUnidad: l.idProductoUnidad,
         cantidad: l.cantidad, precioUnitarioUSD: l.precioMonedaBase,
         subtotalUSD: round2(l.precioMonedaBase * l.cantidad)
-      }))
+      })),
+      empresaId,
+      tipoFolio,
+      habitacionCama: habitacionCama || null,
+      beneficiarioId: clienteFiscal?.id || null,
+      fechaIngreso: tipoFolio === 'HOSPITALIZACION' ? new Date().toISOString() : null,
     };
     try {
       const r = await fetch(API_URL + '/Pedidos', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
       alert('Factura guardada en espera correctamente.');
-    } catch (e) { alert('Error de conexión al guardar en espera.'); }
+    } catch { alert('Error de conexión al guardar en espera.'); }
   };
 
   // LIQUIDAR VENTA -> POST /api/Ventas
@@ -481,7 +519,10 @@ export default function FacturacionClinica() {
         medicoId: esTerceros && l.medicoId ? Number(l.medicoId) : null,
         medicoNombre: esTerceros ? (l.medicoNombre || null) : null,
         medicoRif: esTerceros ? (l.medicoRif || null) : null,
-        porcentajeComisionClinica: esTerceros ? num(l.porcentajeComisionClinica) : 0
+        porcentajeComisionClinica: esTerceros ? num(l.porcentajeComisionClinica) : 0,
+        naturalezaItem: l.naturalezaItem || categoriaDe(l).toUpperCase(),
+        costoUnitarioMonedaBase: esTerceros ? 0 : (categoriaDe(l) === 'comida' ? num(l.costoServicioBase) : 0),
+        porcentajeMargenAplicado: categoriaDe(l) === 'comida' ? num(l.porcentajeMargen) : 0,
       };
     });
 
@@ -516,7 +557,7 @@ export default function FacturacionClinica() {
       setPacienteId(''); setPaciente(''); setCedulaHistoria(''); setMedicoTratanteId(''); setCartaAval('');
       setPagos({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
       setCuentaCajaId(''); setCondicion('contado');
-    } catch (e) { alert('Error de conexión al registrar la venta.'); }
+    } catch { alert('Error de conexión al registrar la venta.'); }
     finally { setEnviando(false); }
   };
 
@@ -548,10 +589,12 @@ export default function FacturacionClinica() {
     const html = [
       '<html><head><title>Factura Clinica</title></head><body style=font-family:Arial;font-size:12px>',
       '<div style=text-align:center><b>' + (empresaActiva?.razonSocial || empresaActiva?.nombre || 'CLINICA') + '</b><br>RIF ' + (empresaActiva?.rif || '') + '<br>FACTURA ' + (venta.numeroFactura || '') + (hayTerceros ? ' — FORMA LIBRE' : '') + ' - ' + new Date().toLocaleString() + '</div>',
-      '<div><b>Paciente:</b> ' + (cab.paciente || '-') + ' | <b>Cedula/HC:</b> ' + (cab.cedulaHistoria || '-') + '<br><b>Medico:</b> ' + (cab.medicoTratanteNombre || '-') + ' | <b>Carta Aval:</b> ' + (cab.cartaAval || '-') + '<br><b>Pagador:</b> ' + (cab.cliente?.nombre || 'CLIENTE EVENTUAL') + ' (' + (cab.cliente?.rif || '') + ')</div>',
+      '<div><b>Paciente:</b> ' + (cab.paciente || '-') + ' | <b>Cedula/HC:</b> ' + (cab.cedulaHistoria || '-') + '<br><b>Medico:</b> ' + (cab.medicoTratanteNombre || '-') + ' | <b>Carta Aval:</b> ' + (cab.cliente?.nombre || '-') + ' (' + (cab.cliente?.rif || '') + ')</div>',
       seccion('SERVICIOS CLINICOS', agrupar('servicio')),
       seccion('HONORARIOS MEDICOS (CUENTA DE TERCEROS)', agrupar('honorario')),
       seccion('MEDICAMENTOS E INSUMOS', agrupar('farmacia')),
+      seccion('HOSPITALIZACION', agrupar('hospedaje')),
+      seccion('ALIMENTACION', agrupar('comida')),
       '<div style=border-top:1px solid #000;margin-top:8px>' +
         'Subtotal Exento: $' + fmt2(subtotalExento) + '<br>' +
         'Base Gravada 16%: $' + fmt2(baseGravada) + '<br>' +
@@ -640,6 +683,17 @@ export default function FacturacionClinica() {
             </div>
           </div>
           <div><label style={{ fontSize: '0.72rem', color: C.mute }}>N° Carta Aval / Póliza</label><input value={cartaAval} onChange={(e) => setCartaAval(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Opcional" /></div>
+          <div>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Tipo de Folio</label>
+            <select value={tipoFolio} onChange={(e) => setTipoFolio(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
+              <option value="CONSULTA">Consulta</option>
+              <option value="EMERGENCIA">Emergencia</option>
+              <option value="HOSPITALIZACION">Hospitalización</option>
+            </select>
+          </div>
+          {tipoFolio === 'HOSPITALIZACION' && (
+            <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Habitación / Cama</label><input value={habitacionCama} onChange={(e) => setHabitacionCama(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Ej: Hab. 204 / Cama B" /></div>
+          )}
         </div>
       </div>
 
@@ -705,6 +759,21 @@ export default function FacturacionClinica() {
                             <option value="">— Médico beneficiario —</option>
                             {medicos.map((m) => <option key={m.id} value={m.id}>{m.nombreCompleto} ({m.rif})</option>)}
                           </select>
+                        )}
+                        {cat === 'comida' && (
+                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px', fontSize: '0.72rem', color: C.mute }}>
+                            <span>Costo 3ro $:</span>
+                            <input type="number" step="0.01" min="0" value={l.costoServicioBase ?? 0}
+                              onChange={(e) => cambiarCostoComida(l.uid, e.target.value)}
+                              style={{ ...inputEstilo, width: '68px', padding: '3px 6px', fontSize: '0.72rem' }} />
+                            <span>Margen %:</span>
+                            <input type="number" step="0.5" min="0" value={l.porcentajeMargen ?? 0}
+                              onChange={(e) => cambiarMargenComida(l.uid, e.target.value)}
+                              style={{ ...inputEstilo, width: '54px', padding: '3px 6px', fontSize: '0.72rem' }} />
+                            <button type="button" onClick={() => cambiarMargenComida(l.uid, 0)}
+                              style={{ background: C.panel2, color: C.ambar, border: '1px solid ' + C.border, borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '0.68rem' }}
+                              title="Facturar al costo (0% ganancia)">0% Costo</button>
+                          </div>
                         )}
                       </td>
                       <td style={{ padding: '6px' }}><input type="number" value={l.cantidad} onChange={(e) => cambiarCantidad(l.uid, e.target.value)} style={{ ...inputEstilo, width: '60px' }} /></td>

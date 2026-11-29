@@ -75,7 +75,7 @@ const Compras = () => {
             // Usamos false en ambos porque son consultas GET directas
             const [resProv, resProd] = await Promise.all([
                 fetch(`${API_URL}/Proveedores`, { method: 'GET', headers: getAuthHeaders(false) }),
-                fetch(`${API_URL}/Productos`, { method: 'GET', headers: getAuthHeaders(false) })
+                fetch(`${API_URL}/Productos?empresaId=${Number(empresaActiva?.id ?? 1)}&soloInventariables=true`, { method: 'GET', headers: getAuthHeaders(false) })
             ]);
             
             if (resProv.ok) setProveedores(await resProv.json());

@@ -1085,7 +1085,13 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("BeneficiarioId")
+                        .HasColumnType("integer");
+
                     b.Property<int>("ClienteId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
                     b.Property<string>("Estado")
@@ -1094,10 +1100,23 @@ namespace Tyted.API.Migrations
                     b.Property<DateTime>("Fecha")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<DateTime?>("FechaIngreso")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("HabitacionCama")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<decimal>("MontoTotalUSD")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<string>("TipoFolio")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("BeneficiarioId");
 
                     b.HasIndex("ClienteId");
 
@@ -1217,6 +1236,12 @@ namespace Tyted.API.Migrations
                     b.Property<int?>("ConceptoOperacionalId")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("ControlaInventario")
+                        .HasColumnType("boolean");
+
+                    b.Property<decimal>("CostoServicioBase")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<decimal>("CostoUnitarioBase")
                         .HasColumnType("decimal(18, 4)");
 
@@ -1249,8 +1274,15 @@ namespace Tyted.API.Migrations
                     b.Property<bool?>("ManejaImpuestoLicor")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("NaturalezaItem")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<bool>("PermiteDesglose")
                         .HasColumnType("boolean");
+
+                    b.Property<decimal>("PorcentajeMargenDefecto")
+                        .HasColumnType("decimal(18, 4)");
 
                     b.Property<decimal>("StockActual")
                         .HasColumnType("decimal(18, 4)");
@@ -1967,6 +1999,9 @@ namespace Tyted.API.Migrations
                     b.Property<int?>("ConceptoOperacionalId")
                         .HasColumnType("integer");
 
+                    b.Property<decimal>("CostoUnitarioMonedaBase")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<string>("DescripcionFiscal")
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
@@ -1991,10 +2026,17 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("NaturalezaItem")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<string>("NombreUnidad")
                         .HasColumnType("text");
 
                     b.Property<decimal>("PorcentajeComisionClinica")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("PorcentajeMargenAplicado")
                         .HasColumnType("decimal(18, 4)");
 
                     b.Property<decimal>("PrecioUnitarioMonedaBase")
@@ -2242,11 +2284,17 @@ namespace Tyted.API.Migrations
 
             modelBuilder.Entity("Tyted.API.Models.Pedido", b =>
                 {
+                    b.HasOne("Tyted.API.Models.Cliente", "Beneficiario")
+                        .WithMany()
+                        .HasForeignKey("BeneficiarioId");
+
                     b.HasOne("Tyted.API.Models.Cliente", "Cliente")
                         .WithMany()
                         .HasForeignKey("ClienteId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Beneficiario");
 
                     b.Navigation("Cliente");
                 });

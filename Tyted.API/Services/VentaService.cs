@@ -63,27 +63,22 @@ namespace Tyted.API.Services
                     decimal factor = unidad.CantidadEquivalente;
                     decimal cantidadRealARestar = detalle.Cantidad * factor;
 
-                    // SERVICIO (Fase 2): no descuenta stock ni genera kardex.
-                    if (!producto.EsServicio)
+                    // Las líneas no inventariables no descuentan stock ni generan kardex.
+                    if (producto.ControlaInventario)
                     {
-                    // 4. Validación de Stock contra la cantidad real
-                    if (producto.StockActual < cantidadRealARestar)
-                        throw new Exception($"Stock insuficiente para {producto.Descripcion}. Disponible: {producto.StockActual} (Requerido: {cantidadRealARestar})");
+                        if (producto.StockActual < cantidadRealARestar)
+                            throw new Exception($"Stock insuficiente para {producto.Descripcion}. Disponible: {producto.StockActual} (Requerido: {cantidadRealARestar})");
 
-                    // 5. DESCUENTO DE INVENTARIO (Siempre en la unidad mínima/base)
-                    producto.StockActual -= cantidadRealARestar;
-
-                    // 6. REGISTRO EN KARDEX (InventarioMovimientos)
-                    var movimiento = new InventarioMovimiento
-                    {
-                        CodigoProd = codigoABuscar,
-                        Tipo = "SALIDA",
-                        Concepto = $"Venta POS - Factura {venta.NumeroFactura}",
-                        Cantidad = cantidadRealARestar, // Guardamos la salida real en unidades base
-                        CostoUnitarioUSD = producto.CostoUnitarioBase,
-                        Fecha = DateHelper.GetVenezuelaTime()
-                    };
-                    _context.InventarioMovimientos.Add(movimiento);
+                        producto.StockActual -= cantidadRealARestar;
+                        _context.InventarioMovimientos.Add(new InventarioMovimiento
+                        {
+                            CodigoProd = codigoABuscar,
+                            Tipo = "SALIDA",
+                            Concepto = $"Venta POS - Factura {venta.NumeroFactura}",
+                            Cantidad = cantidadRealARestar,
+                            CostoUnitarioUSD = producto.CostoUnitarioBase,
+                            Fecha = DateHelper.GetVenezuelaTime()
+                        });
                     }
 
                     // 7. CÁLCULOS FINANCIEROS DE LA LÍNEA (Basados en la cantidad facturada, no la real)
@@ -96,6 +91,14 @@ namespace Tyted.API.Services
                     detalle.IvaLineaMonedaExt = Math.Round(detalle.SubtotalLineaMonedaExt * factorIva, 2, MidpointRounding.AwayFromZero);
                     detalle.TotalLineaMonedaExt = detalle.SubtotalLineaMonedaExt + detalle.IvaLineaMonedaExt;
                     detalle.TotalLineaMonedaBase = Math.Round(detalle.SubtotalLineaMonedaBase * (1 + factorIva), 4, MidpointRounding.AwayFromZero);
+
+                    detalle.NaturalezaItem = producto.NaturalezaItem;
+                    detalle.CostoUnitarioMonedaBase = detalle.NaturalezaItem == "COMIDA"
+                        ? detalle.CostoUnitarioMonedaBase
+                        : producto.CostoUnitarioBase;
+
+                    if (detalle.NaturalezaItem == "COMIDA" && detalle.CostoUnitarioMonedaBase == 0m)
+                        detalle.CostoUnitarioMonedaBase = producto.CostoServicioBase;
                 }
 
                 // --- TOTALES DE CABECERA ---
