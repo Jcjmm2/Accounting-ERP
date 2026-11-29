@@ -16,14 +16,14 @@ const POS = () => {
   // Fase 3.3: Recuperar carrito al cargar
   const [carrito, setCarrito] = useState(() => {
     try {
-      const saved = localStorage.getItem("tyted_carrito_v1");
+      const saved = localStorage.getItem(`tyted_carrito_${empresaActiva?.id}`);
       return saved ? JSON.parse(saved) : [];
     } catch { return []; }
   });
 
   // Sincronizar carrito con LocalStorage automáticamente
   useEffect(() => {
-    localStorage.setItem("tyted_carrito_v1", JSON.stringify(carrito));
+    localStorage.setItem(`tyted_carrito_${empresaActiva?.id}`, JSON.stringify(carrito));
   }, [carrito]);
 
   const [busqueda, setBusqueda] = useState("");

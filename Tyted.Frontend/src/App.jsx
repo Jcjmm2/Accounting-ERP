@@ -1,6 +1,7 @@
 import React, { useState, useContext, useEffect, useMemo } from 'react';
 import Login from './components/Login';
 import POS from './components/POS';
+import FacturacionClinica from './components/FacturacionClinica';
 import TasaDeCambio from './components/TasaDeCambio';
 import { ConfigContext } from './Context/ConfigContext';
 import './App.css';
@@ -32,6 +33,7 @@ const GRUPOS_MENU = [
     items: [
       { id: 'dashboard', icono: '📊', label: 'Dashboard' },
       { id: 'pos', icono: '🛒', label: 'Punto de Venta' },
+      { id: 'facturacion-clinica', icono: '🏥', label: 'Facturación Clínica' },
       { id: 'cxc', icono: '📋', label: 'Cuentas por Cobrar' },
       { id: 'clientes', icono: '👩‍💼', label: 'Clientes' },
       { id: 'pedidos', icono: '🥫', label: 'Pedidos' },
@@ -97,7 +99,7 @@ const MODULOS_POR_PERFIL = {
     'reportes', 'tasa', 'usuarios', 'config'
   ],
   ERP_CLINICA: [
-    'dashboard', 'pos', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
+    'dashboard', 'facturacion-clinica', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
     'productos', 'categorias', 'inventario',
     'compras', 'proveedores',
     'contabilidad',
@@ -124,7 +126,7 @@ const VISTAS_POR_ROL = {
 
   // Gerente/administrador de la clínica: control total administrativo-contable.
   AdminEmpresa: [
-    'dashboard', 'pos', 'cxc', 'clientes',
+    'dashboard', 'facturacion-clinica', 'pos', 'cxc', 'clientes',
     'productos', 'categorias', 'inventario',
     'compras', 'proveedores',
     'contabilidad',
@@ -133,7 +135,7 @@ const VISTAS_POR_ROL = {
   ],
 
   // Recepción/facturación/caja de la clínica.
-  FacturacionCaja: ['pos', 'cxc', 'clientes', 'productos', 'tasa'],
+  FacturacionCaja: ['facturacion-clinica', 'pos', 'cxc', 'clientes', 'productos', 'tasa'],
 
   // Farmacia/depósito/compras.
   AlmacenCompras: ['productos', 'categorias', 'inventario', 'compras', 'proveedores'],
@@ -285,6 +287,7 @@ function App() {
     switch (vistaSegura) {
       case 'dashboard': return <Dashboard />;
       case 'pos': return <POS />;
+      case 'facturacion-clinica': return <FacturacionClinica />;
       case 'pedidos': return <Pedidos />;
       case 'productos': return <Productos />;
       case 'categorias': return <Categorias />;

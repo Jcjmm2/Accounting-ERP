@@ -1,0 +1,574 @@
+﻿import { useState, useEffect, useContext, useRef } from 'react';
+import { ConfigContext } from '../Context/ConfigContext';
+
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const round2 = (v) => Math.round(num(v) * 100) / 100;
+const fmt2 = (v) => num(v).toFixed(2);
+const fmtBs = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const C = {
+  bg: '#0b1220', panel: '#1e293b', panel2: '#0f172a', border: '#334155',
+  text: '#e2e8f0', mute: '#94a3b8', dim: '#64748b',
+  azul: '#60a5fa', verde: '#34d399', ambar: '#fbbf24', rojo: '#f87171', morado: '#a78bfa'
+};
+
+const inputEstilo = {
+  background: C.panel2, color: C.text, border: '1px solid ' + C.border,
+  borderRadius: '6px', padding: '7px 10px', fontSize: '0.85rem', outline: 'none'
+};
+
+const bEstilo = (bg) => ({
+  background: bg, color: '#0b1220', border: 'none', borderRadius: '6px',
+  padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem'
+});
+
+const METODOS = { efectivoUSD: 'EFECTIVO_USD', efectivoVES: 'EFECTIVO_VES', pagoMovil: 'PAGO_MOVIL', puntoVenta: 'PUNTO_VENTA', zelle: 'ZELLE' };
+const CLIENTE_EVENTUAL = 1;
+
+const PESTANAS = [
+  { id: 'todos', label: 'Todos' },
+  { id: 'servicios', label: '🩺 Servicios' },
+  { id: 'honorarios', label: '👨‍⚕️ Honorarios' },
+  { id: 'farmacia', label: '💊 Farmacia/Insumos' }
+];
+
+export default function FacturacionClinica() {
+  const { tasa, API_URL, empresaActiva, user } = useContext(ConfigContext);
+  const empresaId = Number(empresaActiva?.id ?? 0);
+
+  const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+  const headers = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token });
+
+  // --- catálogos ---
+  const [clientes, setClientes] = useState([]);
+  const [productos, setProductos] = useState([]);
+  const [conceptos, setConceptos] = useState([]);
+  const [cuentasCaja, setCuentasCaja] = useState([]);
+  const [cargando, setCargando] = useState(true);
+
+  // --- cabecera clínica ---
+  const [clienteFiscal, setClienteFiscal] = useState(null);
+  const [paciente, setPaciente] = useState('');
+  const [cedulaHistoria, setCedulaHistoria] = useState('');
+  const [medicoTratante, setMedicoTratante] = useState('');
+  const [cartaAval, setCartaAval] = useState('');
+
+  // --- alta de cliente (único modal de la pantalla) ---
+  const [modalCliente, setModalCliente] = useState(false);
+  const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '' });
+  const [guardandoCliente, setGuardandoCliente] = useState(false);
+
+  // --- carrito y liquidación ---
+  const [carrito, setCarrito] = useState([]);
+  const [condicion, setCondicion] = useState('contado');
+  const [pagos, setPagos] = useState({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
+  const [cuentaCajaId, setCuentaCajaId] = useState('');
+
+  // --- búsqueda ---
+  const [pestana, setPestana] = useState('todos');
+  const [busquedaItems, setBusquedaItems] = useState('');
+  const [indiceSel, setIndiceSel] = useState(-1);
+
+  // --- pedidos en espera e impresión ---
+  const [pedidosEspera, setPedidosEspera] = useState([]);
+  const [mostrarEspera, setMostrarEspera] = useState(false);
+  const [enviando, setEnviando] = useState(false);
+  const [factura, setFactura] = useState(null);
+
+  const inpRef = useRef(null);
+  // =========================================================================
+  // CARGAR CATÁLOGOS (una sola vez por empresa)
+  // =========================================================================
+  useEffect(() => {
+    let activo = true;
+    async function cargar() {
+      setCargando(true);
+      const get = async (u) => {
+        const r = await fetch(API_URL + u, { headers: headers() });
+        if (!r.ok) throw new Error('GET ' + u + ' -> ' + r.status);
+        return r.json();
+      };
+      try {
+        const [cli, prods, conc, ctas] = await Promise.all([
+          get('/Clientes?empresaId=' + empresaId),
+          get('/Productos?empresaId=' + empresaId),
+          get('/conceptos-operacionales?empresaId=' + empresaId + '&tipo=VENTA'),
+          get('/contabilidad/cuentas?empresaId=' + empresaId)
+        ]);
+        if (!activo) return;
+        setClientes(Array.isArray(cli) ? cli : (cli?.$values || []));
+        const concLista = Array.isArray(conc) ? conc : (conc?.$values || []);
+        setConceptos(concLista);
+        const ctasLista = Array.isArray(ctas) ? ctas : (ctas?.$values || []);
+        setCuentasCaja(ctasLista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1')));
+        const prodLista = Array.isArray(prods) ? prods : (prods?.$values || []);
+        setProductos(aplanar(prodLista));
+      } catch (e) {
+        console.error('Error cargando catálogo clínico', e);
+      } finally {
+        if (activo) setCargando(false);
+      }
+    }
+    if (empresaId) cargar();
+    return () => { activo = false; };
+  }, [empresaId]);
+
+  const aplanar = (lista) => {
+    const res = [];
+    for (const p of lista) {
+      const iva = num(p.tasaIVA?.porcentaje ?? p.porcentajeIva ?? 0);
+      const units = p.unidadesDeVenta?.$values || p.unidadesDeVenta || [];
+      for (const u of units) {
+        res.push({
+          idProductoUnidad: Number(u.idProductoUnidad),
+          codigoProd: p.codigoProd,
+          descripcion: p.descripcion,
+          unidad: u.nombreUnidad,
+          esServicio: Boolean(p.esServicio),
+          conceptoOperacionalId: p.conceptoOperacionalId ?? null,
+          precioMonedaBase: num(u.precioMonedaBase ?? 0),
+          porcentajeIva: iva,
+          stockActual: num(p.stockActual ?? 0)
+        });
+      }
+    }
+    return res;
+  };
+
+  const cuentaDeConcepto = (idConcepto) => {
+    if (!idConcepto) return '';
+    const c = conceptos.find((x) => Number(x.id) === Number(idConcepto));
+    return String(c?.cuentaContable || '').trim();
+  };
+
+  const categoriaDe = (linea) => {
+    if (!linea.esServicio) return 'farmacia';
+    const cta = cuentaDeConcepto(linea.conceptoOperacionalId);
+    if (cta.startsWith('2.1')) return 'honorario';
+    return 'servicio';
+  };
+
+  // =========================================================================
+  // RESULTADOS FILTRADOS + BOTONERA RÁPIDA (sin red, todo en memoria)
+  // =========================================================================
+  const termino = busquedaItems.trim().toLowerCase();
+  const resultados = productos.filter((p) => {
+    const cat = categoriaDe(p);
+    if (pestana === 'servicios' && cat !== 'servicio') return false;
+    if (pestana === 'honorarios' && cat !== 'honorario') return false;
+    if (pestana === 'farmacia' && cat !== 'farmacia') return false;
+    if (termino) {
+      const t = (p.descripcion + ' ' + p.codigoProd + ' ' + p.unidad).toLowerCase();
+      if (!t.includes(termino)) return false;
+    }
+    return true;
+  }).slice(0, 25);
+
+  const serviciosRapidos = productos.filter((p) => p.esServicio && categoriaDe(p) === 'servicio').slice(0, 9);
+  const honorariosRapidos = productos.filter((p) => p.esServicio && categoriaDe(p) === 'honorario').slice(0, 6);
+
+  const agregarLinea = (prod) => {
+    setCarrito((prev) => {
+      const existente = prev.find((x) => x.idProductoUnidad === prod.idProductoUnidad);
+      if (existente) return prev.map((x) => (x.idProductoUnidad === prod.idProductoUnidad ? { ...x, cantidad: x.cantidad + 1 } : x));
+      return [...prev, {
+        idProductoUnidad: prod.idProductoUnidad, codigoProd: prod.codigoProd,
+        descripcion: prod.descripcion, unidad: prod.unidad,
+        esServicio: prod.esServicio, conceptoOperacionalId: prod.conceptoOperacionalId,
+        precioMonedaBase: prod.precioMonedaBase, porcentajeIva: prod.porcentajeIva,
+        stockActual: prod.stockActual, cantidad: 1, medicoBeneficiario: ''
+      }];
+    });
+    setBusquedaItems('');
+    setIndiceSel(-1);
+    if (inpRef.current) inpRef.current.focus();
+  };
+
+  const quitarLinea = (id) => setCarrito((prev) => prev.filter((x) => x.idProductoUnidad !== id));
+  const cambiarCantidad = (id, v) => {
+    const n = num(v);
+    if (n <= 0) { quitarLinea(id); return; }
+    setCarrito((prev) => prev.map((x) => (x.idProductoUnidad === id ? { ...x, cantidad: n } : x)));
+  };
+  const cambiarPrecio = (id, v) => setCarrito((prev) => prev.map((x) => (x.idProductoUnidad === id ? { ...x, precioMonedaBase: num(v) } : x)));
+  const cambiarMedico = (id, v) => setCarrito((prev) => prev.map((x) => (x.idProductoUnidad === id ? { ...x, medicoBeneficiario: v } : x)));
+
+  const lineaSubtotalBase = (l) => round2(l.precioMonedaBase * l.cantidad);
+  const lineaIvaBase = (l) => round2(lineaSubtotalBase(l) * (l.porcentajeIva / 100));
+
+  const subtotalExento = round2(carrito.filter((l) => l.porcentajeIva <= 0).reduce((a, l) => a + lineaSubtotalBase(l), 0));
+  const baseGravada = round2(carrito.filter((l) => l.porcentajeIva > 0).reduce((a, l) => a + lineaSubtotalBase(l), 0));
+  const subtotalBase = round2(subtotalExento + baseGravada);
+  const ivaBase = round2(carrito.reduce((a, l) => a + lineaIvaBase(l), 0));
+  const totalBase = round2(subtotalBase + ivaBase);
+  const subtotalExt = round2(subtotalBase * num(tasa));
+  const ivaExt = round2(ivaBase * num(tasa));
+  const totalExt = round2(totalBase * num(tasa));
+
+  const metodosActivos = Object.entries(pagos).filter(([, v]) => num(v) > 0).map(([k, v]) => ({ clave: k, valor: num(v) }));
+  const totalPagadoBase = metodosActivos.reduce((a, m) => a + (m.clave === 'efectivoUSD' ? m.valor : (num(tasa) > 0 ? m.valor / num(tasa) : 0)), 0);
+  const pagosPayload = metodosActivos.map((m) => {
+    const esDolar = m.clave === 'efectivoUSD';
+    return {
+      metodoPago: METODOS[m.clave] || m.clave,
+      montoMonedaBase: esDolar ? round2(m.valor) : round2(m.valor / num(tasa)),
+      montoMonedaExt: esDolar ? round2(m.valor * num(tasa)) : m.valor,
+      tasaDeCambio: esDolar ? 1 : num(tasa)
+    };
+  });
+
+  // =========================================================================
+  // ALTA DE CLIENTE FISCAL (único modal)
+  // =========================================================================
+  const altaCliente = async () => {
+    const nombre = clienteNuevo.nombre.trim();
+    const rif = clienteNuevo.rif.trim();
+    if (!nombre || !rif) { alert('Indique nombre/razón social y RIF del cliente.'); return; }
+    setGuardandoCliente(true);
+    try {
+      const r = await fetch(API_URL + '/Clientes', { method: 'POST', headers: headers(), body: JSON.stringify({ nombre, rif, empresaId }) });
+      if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
+      const nuevo = await r.json();
+      setClientes((prev) => [...prev, nuevo]);
+      setClienteFiscal({ id: nuevo.id, rif: nuevo.rif, nombre: nuevo.nombre });
+      setModalCliente(false);
+      setClienteNuevo({ nombre: '', rif: '' });
+    } catch (e) { alert('Error de conexión al crear el cliente.'); }
+    finally { setGuardandoCliente(false); }
+  };
+
+  // =========================================================================
+  // CUENTAS EN ESPERA (F4) / GUARDAR EN ESPERA
+  // =========================================================================
+  const cargarPedidosEspera = async () => {
+    try {
+      const r = await fetch(API_URL + '/Pedidos', { headers: headers() });
+      if (!r.ok) return;
+      const data = await r.json();
+      setPedidosEspera(Array.isArray(data) ? data : (data?.$values || []));
+      setMostrarEspera(true);
+    } catch (e) { console.error('Error cargando pedidos en espera', e); }
+  };
+
+  const cargarPedido = (ped) => {
+    const detalles = ped.detalles?.$values || ped.detalles || [];
+    const nuevas = detalles.map((d) => {
+      const prod = productos.find((p) => p.idProductoUnidad === Number(d.idProductoUnidad));
+      return {
+        idProductoUnidad: Number(d.idProductoUnidad),
+        codigoProd: prod?.codigoProd || d.codigoProd,
+        descripcion: prod?.descripcion || d.codigoProd,
+        unidad: prod?.unidad || 'UND',
+        esServicio: prod?.esServicio ?? true,
+        conceptoOperacionalId: prod?.conceptoOperacionalId ?? null,
+        precioMonedaBase: num(d.precioUnitarioUSD ?? prod?.precioMonedaBase ?? 0),
+        porcentajeIva: prod?.porcentajeIva ?? 0,
+        stockActual: prod?.stockActual ?? 0,
+        cantidad: num(d.cantidad ?? 1),
+        medicoBeneficiario: ''
+      };
+    });
+    setCarrito((prev) => [...prev, ...nuevas]);
+    if (ped.cliente) setClienteFiscal({ id: ped.cliente.id, rif: ped.cliente.rif, nombre: ped.cliente.nombre });
+    setMostrarEspera(false);
+  };
+
+  const guardarEnEspera = async () => {
+    if (carrito.length === 0) { alert('El carrito está vacío.'); return; }
+    const payload = {
+      clienteId: clienteFiscal?.id || CLIENTE_EVENTUAL,
+      montoTotalUSD: totalBase,
+      detalles: carrito.map((l) => ({
+        codigoProd: l.codigoProd, idProductoUnidad: l.idProductoUnidad,
+        cantidad: l.cantidad, precioUnitarioUSD: l.precioMonedaBase,
+        subtotalUSD: round2(l.precioMonedaBase * l.cantidad)
+      }))
+    };
+    try {
+      const r = await fetch(API_URL + '/Pedidos', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
+      if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
+      alert('Factura guardada en espera correctamente.');
+    } catch (e) { alert('Error de conexión al guardar en espera.'); }
+  };
+
+  // LIQUIDAR VENTA -> POST /api/Ventas
+  const finalizarVenta = async () => {
+    if (carrito.length === 0) { alert('Agregue al menos un ítem.'); return; }
+    if (!(num(tasa) > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
+    const esCredito = condicion === 'credito';
+    if (esCredito && (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL)) { alert('No se puede otorgar crédito al Cliente Eventual.'); return; }
+    if (!esCredito && totalPagadoBase < totalBase - 0.005) { alert('Pago insuficiente.'); return; }
+
+    const detallesPayload = carrito.map((l) => ({
+      codigoProd: l.codigoProd, idProductoUnidad: l.idProductoUnidad, nombreUnidad: l.unidad,
+      cantidad: l.cantidad, precioUnitarioMonedaBase: round2(l.precioMonedaBase),
+      subtotalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad),
+      tasaIVA: l.porcentajeIva,
+      totalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad * (1 + l.porcentajeIva / 100)),
+      conceptoOperacionalId: l.conceptoOperacionalId ?? null
+    }));
+
+    const metodos = metodosActivos.map((m) => METODOS[m.clave] || m.clave);
+    const metodoPago = esCredito ? 'CREDITO' : (metodos.length === 0 ? 'EFECTIVO_USD' : (metodos.length === 1 ? metodos[0] : 'MIXTO'));
+
+    const payload = {
+      clienteId: clienteFiscal?.id || CLIENTE_EVENTUAL, empresaId, usuario: user?.username || 'CAJA',
+      esCredito, fechaVenta: new Date().toISOString(),
+      fechaVencimiento: esCredito ? new Date(Date.now() + 15 * 86400000).toISOString() : null,
+      tipoMoneda: 'USD', tasaDia: num(tasa), tasaDeCambio: num(tasa), metodoPago, isAnulada: false,
+      totalMonedaBase: totalBase, totalMonedaExt: totalExt, subtotalMonedaBase: subtotalBase,
+      ivaMonedaBase: ivaBase, subtotalMonedaExt: subtotalExt, ivaMonedaExt: ivaExt,
+      paciente: paciente || null, pagos: esCredito ? [] : pagosPayload, detalles: detallesPayload
+    };
+
+    setEnviando(true);
+    try {
+      const r = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
+      if (!r.ok) { const t = await r.text(); alert('Error al registrar la venta: ' + t); return; }
+      const venta = await r.json();
+      imprimir(venta, { paciente, cedulaHistoria, medicoTratante, cartaAval, cliente: clienteFiscal, esCredito });
+      setCarrito([]); setClienteFiscal(null);
+      setPaciente(''); setCedulaHistoria(''); setMedicoTratante(''); setCartaAval('');
+      setPagos({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
+      setCuentaCajaId(''); setCondicion('contado');
+    } catch (e) { alert('Error de conexión al registrar la venta.'); }
+    finally { setEnviando(false); }
+  };
+
+  // IMPRESION (Carta / Media Carta) agrupada por Servicios / Honorarios / Medicamentos
+  const imprimir = (venta, cab) => {
+    const agrupar = (cat) => carrito.filter((l) => categoriaDe(l) === cat);
+    const fila = (l) => {
+      const sub = round2(l.precioMonedaBase * l.cantidad);
+      const medico = (categoriaDe(l) === 'honorario' && l.medicoBeneficiario) ? ' <div>Medico: ' + l.medicoBeneficiario + '</div>' : '';
+      return '<tr><td>' + l.descripcion + ' ' + l.unidad + medico + '</td><td>' + l.cantidad + '</td><td>' + fmt2(l.precioMonedaBase) + '</td><td>' + fmt2(sub) + '</td></tr>';
+    };
+    const seccion = (titulo, arr) => {
+      if (arr.length === 0) return '';
+      return '<div style=font-weight:bold;margin-top:8px>' + titulo + '</div><table width=100% cellspacing=0 cellpadding=3>' + arr.map(fila).join('') + '</table>';
+    };
+
+    const html = [
+      '<html><head><title>Factura Clinica</title></head><body style=font-family:Arial;font-size:12px>',
+      '<div style=text-align:center><b>' + (empresaActiva?.razonSocial || empresaActiva?.nombre || 'CLINICA') + '</b><br>RIF ' + (empresaActiva?.rif || '') + '<br>FACTURA ' + (venta.numeroFactura || '') + ' - ' + new Date().toLocaleString() + '</div>',
+      '<div><b>Paciente:</b> ' + (cab.paciente || '-') + ' | <b>Cedula/HC:</b> ' + (cab.cedulaHistoria || '-') + '<br><b>Medico:</b> ' + (cab.medicoTratante || '-') + ' | <b>Carta Aval:</b> ' + (cab.cartaAval || '-') + '<br><b>Pagador:</b> ' + (cab.cliente?.nombre || 'CLIENTE EVENTUAL') + ' (' + (cab.cliente?.rif || '') + ')</div>',
+      seccion('SERVICIOS CLINICOS', agrupar('servicio')),
+      seccion('HONORARIOS MEDICOS', agrupar('honorario')),
+      seccion('MEDICAMENTOS E INSUMOS', agrupar('farmacia')),
+      '<div style=border-top:1px solid #000;margin-top:8px>' +
+        'Subtotal Exento: $' + fmt2(subtotalExento) + '<br>' +
+        'Base Gravada 16%: $' + fmt2(baseGravada) + '<br>' +
+        'IVA: $' + fmt2(ivaBase) + '<br>' +
+        '<b>Total USD: $' + fmt2(totalBase) + '</b><br>' +
+        '<b>Total Bs.: ' + fmtBs(totalExt) + '</b><br>' +
+        'Tasa BCV: ' + fmt2(tasa) + ' Bs/$<br>' +
+        'Condicion: ' + (cab.esCredito ? 'CREDITO / CARTA AVAL' : 'CONTADO') + '</div>',
+      '</body></html>'
+    ].join('');
+
+    const w = window.open('', '_blank');
+    if (!w) { alert('El navegador bloqueó la impresión. Permita los popups.'); return; }
+    w.document.write(html); w.document.close(); w.print();
+  };
+
+  // ATAJOS DE TECLADO
+  useEffect(() => {
+    const h = (e) => {
+      if (e.key === 'F2') { e.preventDefault(); inpRef.current?.focus(); }
+      else if (e.key === 'F4') { e.preventDefault(); cargarPedidosEspera(); }
+      else if (e.key === 'F10') { e.preventDefault(); finalizarVenta(); }
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  });
+
+  const onKeyBusqueda = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setIndiceSel((i) => (i < resultados.length - 1 ? i + 1 : i)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setIndiceSel((i) => (i > 0 ? i - 1 : 0)); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (indiceSel >= 0 && resultados[indiceSel]) agregarLinea(resultados[indiceSel]); }
+  };
+
+  if (cargando) {
+    return <div style={{ padding: '40px', color: C.mute, textAlign: 'center' }}>⏳ Cargando catálogo clínico…</div>;
+  }
+
+  return (
+    <div style={{ padding: '14px', color: C.text, background: C.bg, minHeight: '100vh', boxSizing: 'border-box' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+        <div>
+          <h2 style={{ margin: 0, color: C.rojo, fontSize: '1.15rem' }}>🏥 Facturación Clínica</h2>
+          <span style={{ color: C.mute, fontSize: '0.8rem' }}>{empresaActiva?.razonSocial || empresaActiva?.nombre || ''}</span>
+        </div>
+        <span style={{ color: C.azul, fontWeight: 'bold', fontSize: '0.85rem' }}>Tasa BCV: {fmtBs(num(tasa))} Bs/$</span>
+      </div>
+
+      {/* CABECERA CLINICA */}
+      <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '12px 16px', marginBottom: '14px' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' }}>
+          <label style={{ fontSize: '0.75rem', color: C.mute }}>Cliente Fiscal (Pagador/Aseguradora):</label>
+          <select
+            value={clienteFiscal?.id || ''}
+            onChange={(e) => { const id = Number(e.target.value); setClienteFiscal(clientes.find((c) => c.id === id) || null); }}
+            style={{ ...inputEstilo, minWidth: '260px' }}
+          >
+            <option value="">— Cliente Eventual —</option>
+            {clientes.map((c) => <option key={c.id} value={c.id}>{c.nombre} ({c.rif})</option>)}
+          </select>
+          <button onClick={() => setModalCliente(true)} style={bEstilo(C.azul)}>➕ Nuevo</button>
+          <button onClick={cargarPedidosEspera} style={bEstilo(C.verde)}>📋 Cuentas en Espera (F4)</button>
+          <button onClick={guardarEnEspera} style={{ ...bEstilo(C.ambar), marginLeft: 'auto' }}>⏸️ Guardar en Espera</button>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+          <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Paciente</label><input value={paciente} onChange={(e) => setPaciente(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Nombre del paciente" /></div>
+          <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Cédula / Historia</label><input value={cedulaHistoria} onChange={(e) => setCedulaHistoria(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="V-0000000 / HC-0001" /></div>
+          <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Médico Tratante Principal</label><input value={medicoTratante} onChange={(e) => setMedicoTratante(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Dr. …" /></div>
+          <div><label style={{ fontSize: '0.72rem', color: C.mute }}>N° Carta Aval / Póliza</label><input value={cartaAval} onChange={(e) => setCartaAval(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Opcional" /></div>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        {/* COLUMNA IZQUIERDA: items */}
+        <div style={{ flex: 1, minWidth: '440px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {serviciosRapidos.map((p) => (
+              <button key={p.idProductoUnidad} onClick={() => agregarLinea(p)} style={{ background: C.azul, color: '#062a4a', border: 'none', borderRadius: '20px', padding: '7px 13px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}>{p.descripcion} ${fmt2(p.precioMonedaBase)}</button>
+            ))}
+          </div>
+
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '10px' }}>
+            <div style={{ display: 'flex', gap: '6px', marginBottom: '8px', flexWrap: 'wrap' }}>
+              {PESTANAS.map((t) => {
+                const activo = pestana === t.id;
+                return <button key={t.id} onClick={() => { setPestana(t.id); setIndiceSel(-1); }} style={{ background: activo ? C.verde : C.panel2, color: activo ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '6px 10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}>{t.label}</button>;
+              })}
+            </div>
+            <input ref={inpRef} value={busquedaItems} onChange={(e) => { setBusquedaItems(e.target.value); setIndiceSel(-1); }} onKeyDown={onKeyBusqueda} placeholder="F2 — Buscar ítem…" style={{ ...inputEstilo, width: '100%' }} />
+            <div style={{ maxHeight: '220px', overflowY: 'auto', marginTop: '8px' }}>
+              {resultados.map((p, i) => {
+                const cat = categoriaDe(p);
+                const badge = cat === 'honorario' ? ['👨‍⚕️ Honorario', C.morado] : cat === 'servicio' ? ['🩺 Servicio', C.verde] : (p.porcentajeIva > 0 ? ['💊 IVA ' + p.porcentajeIva + '%', C.azul] : ['💊 Exento', C.ambar]);
+                return (
+                  <div key={p.idProductoUnidad} onClick={() => agregarLinea(p)} onMouseEnter={() => setIndiceSel(i)} style={{ display: 'flex', justifyContent: 'space-between', padding: '7px 8px', cursor: 'pointer', borderRadius: '6px', background: indiceSel === i ? '#1e293b' : 'transparent', borderBottom: '1px solid ' + C.border }}>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontWeight: 'bold', fontSize: '0.82rem' }}>{p.descripcion}</div>
+                      <div style={{ fontSize: '0.7rem', color: C.mute }}>{p.codigoProd} · {p.unidad}{!p.esServicio ? ' · Stock: ' + p.stockActual : ''}</div>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <div style={{ fontWeight: 'bold' }}>${fmt2(p.precioMonedaBase)} <span style={{ color: C.mute, fontSize: '0.72rem' }}>/ {fmtBs(p.precioMonedaBase * num(tasa))} Bs</span></div>
+                      <span style={{ fontSize: '0.68rem', background: badge[1] + '22', color: badge[1], padding: '1px 6px', borderRadius: '4px' }}>{badge[0]}</span>
+                    </div>
+                  </div>
+                );
+              })}
+              {resultados.length === 0 && <div style={{ padding: '14px', color: C.dim, textAlign: 'center' }}>Sin resultados.</div>}
+            </div>
+          </div>
+
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', overflow: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+              <thead><tr style={{ background: C.panel2, color: C.azul }}>
+                <th style={{ padding: '8px', textAlign: 'left' }}>Ítem</th>
+                <th style={{ padding: '8px', width: '70px' }}>Cant.</th>
+                <th style={{ padding: '8px', width: '90px' }}>Precio $</th>
+                <th style={{ padding: '8px', textAlign: 'right' }}>Total $</th>
+                <th style={{ width: '34px' }}></th>
+              </tr></thead>
+              <tbody>
+                {carrito.length === 0 ? (
+                  <tr><td colSpan={5} style={{ padding: '18px', textAlign: 'center', color: C.dim }}>Sin ítems. Use la botonera rápida o el buscador (F2).</td></tr>
+                ) : carrito.map((l) => {
+                  const cat = categoriaDe(l);
+                  const colorCat = cat === 'honorario' ? C.morado : cat === 'servicio' ? C.verde : C.ambar;
+                  return (
+                    <tr key={l.idProductoUnidad} style={{ borderTop: '1px solid ' + C.border }}>
+                      <td style={{ padding: '6px 8px' }}>
+                        <div style={{ fontWeight: 'bold' }}>{l.descripcion} <small style={{ color: colorCat }}>({cat})</small></div>
+                        {cat === 'honorario' && <input value={l.medicoBeneficiario} onChange={(e) => cambiarMedico(l.idProductoUnidad, e.target.value)} placeholder="Médico beneficiario" style={{ ...inputEstilo, marginTop: '4px', width: '100%', fontSize: '0.72rem' }} />}
+                      </td>
+                      <td style={{ padding: '6px' }}><input type="number" value={l.cantidad} onChange={(e) => cambiarCantidad(l.idProductoUnidad, e.target.value)} style={{ ...inputEstilo, width: '60px' }} /></td>
+                      <td style={{ padding: '6px' }}><input type="number" step="0.01" value={l.precioMonedaBase} onChange={(e) => cambiarPrecio(l.idProductoUnidad, e.target.value)} style={{ ...inputEstilo, width: '80px' }} /></td>
+                      <td style={{ padding: '6px', textAlign: 'right', fontWeight: 'bold' }}>${fmt2(l.precioMonedaBase * l.cantidad)}</td>
+                      <td style={{ padding: '6px', textAlign: 'center' }}><button onClick={() => quitarLinea(l.idProductoUnidad)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer', fontSize: '1rem' }}>✕</button></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* COLUMNA DERECHA: LIQUIDACIÓN Y TESORERÍA */}
+        <div style={{ width: '330px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
+            <h3 style={{ margin: '0 0 8px 0', fontSize: '0.85rem', color: C.azul }}>💵 Liquidación Multimoneda</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}><span style={{ color: C.mute }}>Subtotal Exento</span><span>${fmt2(subtotalExento)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}><span style={{ color: C.mute }}>Base Gravada 16%</span><span>${fmt2(baseGravada)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}><span style={{ color: C.mute }}>IVA</span><span>${fmt2(ivaBase)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '0.95rem', borderTop: '1px solid ' + C.border, paddingTop: '8px', marginTop: '4px' }}><span>Total USD</span><span>${fmt2(totalBase)}</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', color: C.verde, fontSize: '0.95rem' }}><span>Total Bs. (BCV)</span><span>{fmtBs(totalExt)}</span></div>
+          </div>
+
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+              <button onClick={() => setCondicion('contado')} style={{ flex: 1, background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}>Contado</button>
+              <button onClick={() => setCondicion('credito')} style={{ flex: 1, background: condicion === 'credito' ? C.ambar : C.panel2, color: condicion === 'credito' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}>Crédito / Carta Aval</button>
+            </div>
+
+            {condicion === 'contado' ? (
+              <>
+                {[['efectivoUSD', 'Efectivo USD ($)'], ['efectivoVES', 'Efectivo Bs.'], ['pagoMovil', 'Pago Móvil (Bs)'], ['puntoVenta', 'Punto de Venta (Bs)'], ['zelle', 'Zelle/Transferencia (Bs)']].map(([k, lbl]) => (
+                  <div key={k} style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
+                    <label style={{ flex: 1, fontSize: '0.72rem', color: C.mute }}>{lbl}</label>
+                    <input value={pagos[k]} onChange={(e) => setPagos((p) => ({ ...p, [k]: e.target.value }))} style={{ ...inputEstilo, width: '120px' }} />
+                  </div>
+                ))}
+                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Cuenta Caja/Banco (1.1.1.*)</label>
+                <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
+                  <option value="">— Caja por defecto —</option>
+                  {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
+                </select>
+              </>
+            ) : (
+              <div style={{ fontSize: '0.75rem', color: C.ambar, lineHeight: '1.5' }}>Crédito / Carta Aval: genera <b>Cuenta por Cobrar</b> con vencimiento a 15 días. No requiere desglose de pago.</div>
+            )}
+
+            <button onClick={finalizarVenta} disabled={enviando || carrito.length === 0} style={{ width: '100%', marginTop: '10px', background: C.rojo, color: '#fff', border: 'none', borderRadius: '8px', padding: '12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.9rem', opacity: (enviando || carrito.length === 0) ? 0.5 : 1 }}>{enviando ? 'PROCESANDO…' : '💳 Finalizar Venta (F10)'}</button>
+          </div>
+        </div>
+      </div>
+
+      {/* MODAL ALTA CLIENTE (único modal para agregar datos) */}
+      {modalCliente && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '360px' }}>
+            <h3 style={{ margin: '0 0 12px 0', color: C.azul }}>➕ Nuevo Cliente Fiscal</h3>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Nombre / Razón Social</label>
+            <input value={clienteNuevo.nombre} onChange={(e) => setClienteNuevo({ ...clienteNuevo, nombre: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="Clínica / Aseguradora" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>RIF</label>
+            <input value={clienteNuevo.rif} onChange={(e) => setClienteNuevo({ ...clienteNuevo, rif: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="J-00000000-0" />
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button onClick={() => setModalCliente(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
+              <button onClick={altaCliente} disabled={guardandoCliente} style={{ background: C.verde, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoCliente ? 'Guardando…' : 'Guardar'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CUENTAS EN ESPERA */}
+      {mostrarEspera && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '460px', maxHeight: '80vh', overflowY: 'auto' }}>
+            <h3 style={{ margin: '0 0 12px 0', color: C.azul }}>📋 Cuentas en Espera</h3>
+            {pedidosEspera.filter((p) => p.estado === 'Pendiente').map((p) => (
+              <button key={p.id} onClick={() => cargarPedido(p)} style={{ display: 'block', width: '100%', textAlign: 'left', background: C.panel2, color: C.text, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', marginBottom: '8px', cursor: 'pointer' }}>
+                <b>Pedido #{p.id}</b> · {p.cliente?.nombre || 'Cliente'} · ${fmt2(p.montoTotalUSD)}
+              </button>
+            ))}
+            {pedidosEspera.filter((p) => p.estado === 'Pendiente').length === 0 && <div style={{ color: C.dim, textAlign: 'center', padding: '20px' }}>No hay cuentas pendientes.</div>}
+            <button onClick={() => setMostrarEspera(false)} style={{ width: '100%', marginTop: '8px', background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer' }}>Cerrar</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
