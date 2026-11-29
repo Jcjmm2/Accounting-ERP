@@ -168,20 +168,34 @@ public class PeriodoContableService
         return periodo;
     }
 
-    // 2. Generar Ejercicio Fiscal Anual (Padre) con sus 12 Subperiodos Mensuales (Hijos)
-    public async Task<PeriodoContable> CrearEjercicioFiscalCompletoAsync(int empresaId, int anio)
+    // 2. Generar Ejercicio Fiscal Anual (Padre) con sus Subperiodos Mensuales (Hijos).
+    // Soporta ejercicios REGULARES (01/01 a 31/12) e IRREGULARES (p. ej. 01/10/2026
+    // a 30/09/2027): itera mes a mes desde FechaInicio hasta FechaFin asignando el
+    // AÑO REAL de cada mes (no un año fijo), de modo que un ejercicio que cruza
+    // dos años calendario produce sus 12 meses con Anio/Mes correctos.
+    public async Task<PeriodoContable> CrearEjercicioFiscalCompletoAsync(
+        int empresaId,
+        DateTime fechaInicio,
+        DateTime fechaFin,
+        string? nombre = null)
     {
-        var existeAnual = await _context.PeriodosContables
-            .AnyAsync(p => p.EmpresaId == empresaId && p.Anio == anio && p.TipoPeriodo == "Anual");
+        var inicio = fechaInicio.Date;
+        var fin = fechaFin.Date;
 
-        if (existeAnual)
-            throw new InvalidOperationException($"El Ejercicio Fiscal {anio} ya se encuentra registrado.");
+        if (fin <= inicio)
+            throw new InvalidOperationException("La fecha de fin del ejercicio debe ser posterior a la fecha de inicio.");
 
         // Seguridad financiera: fechas coherentes, sin periodos anteriores a la
-        // apertura de la empresa y sin solapamiento con otros ejercicios.
-        var fechaInicioEjercicio = new DateTime(anio, 1, 1);
-        var fechaFinEjercicio = new DateTime(anio, 12, 31, 23, 59, 59);
-        await ValidarFechasPeriodoAsync(empresaId, fechaInicioEjercicio, fechaFinEjercicio, "Anual");
+        // apertura de la empresa y sin solapamiento con otros ejercicios
+        // (la validación por fechas reales también cubre el duplicado exacto).
+        await ValidarFechasPeriodoAsync(empresaId, inicio, fin, "Anual");
+
+        var anio = inicio.Year;
+        var nombreEjercicio = string.IsNullOrWhiteSpace(nombre)
+            ? (inicio.Year != fin.Year
+                ? $"Ejercicio Fiscal {inicio.Year}-{fin.Year}"
+                : $"Ejercicio Fiscal {inicio.Year}")
+            : nombre;
 
         var periodoPadre = new PeriodoContable
         {
@@ -189,9 +203,9 @@ public class PeriodoContableService
             Anio = anio,
             Mes = null,
             TipoPeriodo = "Anual",
-            Nombre = $"Ejercicio Fiscal {anio}",
-            FechaInicio = fechaInicioEjercicio,
-            FechaFin = fechaFinEjercicio,
+            Nombre = nombreEjercicio,
+            FechaInicio = inicio,
+            FechaFin = fin.AddHours(23).AddMinutes(59).AddSeconds(59),
             Estado = "Abierto",
             Cerrado = false
         };
@@ -199,24 +213,36 @@ public class PeriodoContableService
         _context.PeriodosContables.Add(periodoPadre);
         await _context.SaveChangesAsync();
 
-        string[] nombresMeses = { "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre" };
+        var culturaEs = new System.Globalization.CultureInfo("es-VE");
 
-        for (int mes = 1; mes <= 12; mes++)
+        // Iterar mes a mes desde el inicio hasta el fin del ejercicio (soporta
+        // ejercicios que cruzan años). Cada hijo recibe el año real de su mes.
+        var cursor = new DateTime(inicio.Year, inicio.Month, 1);
+        var limite = new DateTime(fin.Year, fin.Month, 1);
+
+        while (cursor <= limite)
         {
-            var subperiodo = new PeriodoContable
+            var inicioMes = cursor < inicio ? inicio : cursor;
+            var ultimoDiaMes = new DateTime(cursor.Year, cursor.Month, DateTime.DaysInMonth(cursor.Year, cursor.Month));
+            var finMes = ultimoDiaMes > fin ? fin : ultimoDiaMes;
+
+            var nombreMes = culturaEs.TextInfo.ToTitleCase(cursor.ToString("MMMM yyyy", culturaEs));
+
+            _context.PeriodosContables.Add(new PeriodoContable
             {
                 EmpresaId = empresaId,
-                Anio = anio,
-                Mes = mes,
+                Anio = cursor.Year,
+                Mes = cursor.Month,
                 TipoPeriodo = "Mensual",
                 PeriodoPadreId = periodoPadre.Id,
-                Nombre = $"{nombresMeses[mes - 1]} {anio}",
-                FechaInicio = new DateTime(anio, mes, 1),
-                FechaFin = new DateTime(anio, mes, DateTime.DaysInMonth(anio, mes), 23, 59, 59),
+                Nombre = nombreMes,
+                FechaInicio = inicioMes,
+                FechaFin = finMes.AddHours(23).AddMinutes(59).AddSeconds(59),
                 Estado = "Abierto",
                 Cerrado = false
-            };
-            _context.PeriodosContables.Add(subperiodo);
+            });
+
+            cursor = cursor.AddMonths(1);
         }
 
         await _context.SaveChangesAsync();

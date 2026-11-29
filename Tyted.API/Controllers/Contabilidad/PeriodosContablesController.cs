@@ -47,7 +47,18 @@ public class PeriodosContablesController : ControllerBase
 
             if (periodo.TipoPeriodo == "Anual")
             {
-                creado = await _service.CrearEjercicioFiscalCompletoAsync(periodo.EmpresaId, periodo.Anio);
+                // Ejercicio REGULAR (01/01 a 31/12) si el frontend legacy sólo
+                // envía `anio` sin fechas; IRREGULAR si el frontend trae fechas
+                // propias (p. ej. 01/10/2026 al 30/09/2027).
+                var anioBase = periodo.Anio > 0 ? periodo.Anio : DateTime.Now.Year;
+                var inicio = periodo.FechaInicio == default
+                    ? new DateTime(anioBase, 1, 1)
+                    : periodo.FechaInicio;
+                var fin = periodo.FechaFin == default
+                    ? new DateTime(anioBase, 12, 31, 23, 59, 59)
+                    : periodo.FechaFin;
+
+                creado = await _service.CrearEjercicioFiscalCompletoAsync(periodo.EmpresaId, inicio, fin, periodo.Nombre);
             }
             else
             {

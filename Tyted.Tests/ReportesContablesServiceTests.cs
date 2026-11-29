@@ -41,7 +41,7 @@ public class ReportesContablesServiceTests
         await using var context = CreateContext();
         var service = new PeriodoContableService(context, new AsientoContableService(context));
 
-        var ejercicio = await service.CrearEjercicioFiscalCompletoAsync(1, 2026);
+        var ejercicio = await service.CrearEjercicioFiscalCompletoAsync(1, new DateTime(2026, 1, 1), new DateTime(2026, 12, 31, 23, 59, 59));
 
         Assert.Equal("Anual", ejercicio.TipoPeriodo);
         Assert.Equal(2026, ejercicio.Anio);
@@ -63,8 +63,8 @@ public class ReportesContablesServiceTests
         await using var context = CreateContext();
         var service = new PeriodoContableService(context, new AsientoContableService(context));
 
-        await service.CrearEjercicioFiscalCompletoAsync(1, 2026);
-        await service.CrearEjercicioFiscalCompletoAsync(2, 2027);
+        await service.CrearEjercicioFiscalCompletoAsync(1, new DateTime(2026, 1, 1), new DateTime(2026, 12, 31, 23, 59, 59));
+        await service.CrearEjercicioFiscalCompletoAsync(2, new DateTime(2027, 1, 1), new DateTime(2027, 12, 31, 23, 59, 59));
 
         var periodosEmpresa1 = await service.GetPeriodosAsync(1);
         var periodosEmpresa2 = await service.GetPeriodosAsync(2);

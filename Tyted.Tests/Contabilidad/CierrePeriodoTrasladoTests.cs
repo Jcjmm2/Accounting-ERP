@@ -456,7 +456,7 @@ public class CierrePeriodoTrasladoTests
         var e = await SembrarBaseAsync(context); // apertura: Octubre 2026
 
         var service = new PeriodoContableService(context, new AsientoContableService(context));
-        var anual2027 = await service.CrearEjercicioFiscalCompletoAsync(1, 2027);
+        var anual2027 = await service.CrearEjercicioFiscalCompletoAsync(1, new DateTime(2027, 1, 1), new DateTime(2027, 12, 31, 23, 59, 59));
         Assert.Equal(12, await context.PeriodosContables.CountAsync(p => p.Anio == 2027 && p.Mes != null));
 
         // Un asiento en Enero 2027 bloquea la eliminación del ejercicio completo
@@ -667,7 +667,7 @@ public class CierrePeriodoTrasladoTests
         var e = await SembrarBaseAsync(context, incluirNoviembre: false); // apertura: Octubre 2026
 
         var service = new PeriodoContableService(context, new AsientoContableService(context));
-        var anual = await service.CrearEjercicioFiscalCompletoAsync(1, 2027);
+        var anual = await service.CrearEjercicioFiscalCompletoAsync(1, new DateTime(2027, 1, 1), new DateTime(2027, 12, 31, 23, 59, 59));
         var enero2028 = await service.CrearPeriodoAsync(new PeriodoContable
         {
             EmpresaId = 1,
@@ -779,7 +779,7 @@ public class CierrePeriodoTrasladoTests
     {
         var e = await SembrarBaseAsync(context, incluirNoviembre: false);
         var service = new PeriodoContableService(context, new AsientoContableService(context));
-        var anual = await service.CrearEjercicioFiscalCompletoAsync(1, 2027);
+        var anual = await service.CrearEjercicioFiscalCompletoAsync(1, new DateTime(2027, 1, 1), new DateTime(2027, 12, 31, 23, 59, 59));
         var enero2028 = await service.CrearPeriodoAsync(new PeriodoContable
         {
             EmpresaId = 1,

@@ -2,6 +2,50 @@ import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import { contabilidadApi } from '../Services/Contabilidad/ContabilidadApi';
 
+// ---------------------------------------------------------------------------
+// HELPERS DE PERIODOS (fuera del componente)
+// ---------------------------------------------------------------------------
+const NOMBRES_MESES = [
+  '', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+];
+
+// Formatea una fecha ISO (con o sin hora) a dd/mm/aaaa sin sufrir el desfase
+// de zona horaria que introduce `new Date(...).toLocaleDateString()`.
+const formatearFechaIsoCorta = (iso) => {
+  if (!iso) return '—';
+  const [anio, mes, dia] = String(iso).split('T')[0].split('-');
+  return `${dia}/${mes}/${anio}`;
+};
+
+// Calcula el año real, inicio y fin exactos de un mes dentro de un ejercicio
+// padre (soporta ejercicios montados entre dos años calendario, como
+// 2026-10-01 al 2027-09-30). El año real de cada mes se deduce del rango:
+// los meses con número mayor o igual al mes de inicio pertenecen al año de
+// inicio; los anteriores (que ya son del "segundo tramo") al año de fin.
+const calcularRangoMesEnPadre = (padre, mesNumero) => {
+  const mes = Number(mesNumero);
+  if (!padre?.fechaInicio || !padre?.fechaFin || !mes) return null;
+
+  const [anioIni, mesIni] = String(padre.fechaInicio).split('T')[0].split('-').map(Number);
+  const [anioFin] = String(padre.fechaFin).split('T')[0].split('-').map(Number);
+
+  const anioReal = anioIni !== anioFin
+    ? (mes >= mesIni ? anioIni : anioFin)
+    : anioIni;
+
+  const ultimoDia = new Date(anioReal, mes, 0).getDate();
+  const mesPad = String(mes).padStart(2, '0');
+  const diaFinPad = String(ultimoDia).padStart(2, '0');
+
+  return {
+    anioReal,
+    nombreSugerido: `${NOMBRES_MESES[mes]} ${anioReal}`,
+    fechaInicio: `${anioReal}-${mesPad}-01`,
+    fechaFin: `${anioReal}-${mesPad}-${diaFinPad}`
+  };
+};
+
 const ConfiguracionEmpresa = () => {
     // 1. Extraemos el contexto global para gobernar toda la app
     const { 
@@ -44,6 +88,7 @@ const ConfiguracionEmpresa = () => {
 
     // Estados para Creación de Periodos (Padre / Hijo)
     const [tipoNuevoPeriodo, setTipoNuevoPeriodo] = useState('Anual'); // 'Anual' (Padre) o 'Mensual' (Hijo)
+    const [esEjercicioIrregular, setEsEjercicioIrregular] = useState(false);
     const [anioFiscal, setAnioFiscal] = useState(new Date().getFullYear());
     const [mesSubPeriodo, setMesSubPeriodo] = useState(1);
     const [periodoPadreIdSeleccionado, setPeriodoPadreIdSeleccionado] = useState('');
@@ -264,10 +309,12 @@ const ConfiguracionEmpresa = () => {
         }
     };
 
+    // Solo autocalcula 01-01 / 12-31 si el ejercicio NO es irregular (para
+    // ejercicios personalizados, cambiar el año no debe sobrescribir las fechas).
     const handleAnioChange = (e) => {
         const anio = e.target.value;
         setAnioFiscal(anio);
-        if (anio) {
+        if (anio && tipoNuevoPeriodo === 'Anual' && !esEjercicioIrregular) {
             setFechaInicio(`${anio}-01-01`);
             setFechaFin(`${anio}-12-31`);
         }
@@ -290,20 +337,75 @@ const ConfiguracionEmpresa = () => {
         return periodos.filter(p => p.tipoPeriodo === 'Anual' || !p.periodoPadreId);
     }, [periodos]);
 
-    // Jerarquía visual para el selector y listado de periodos
+    // Cuando se crea un subperiodo Mensual, recalcular fechas y año según el
+    // Padre elegido (deduce el año calendario real de cada mes del rango).
+    useEffect(() => {
+        if (tipoNuevoPeriodo !== 'Mensual') return;
+        const padre = periodosPadresDisponibles.find(
+            p => String(p.id) === String(periodoPadreIdSeleccionado)
+        );
+        const rango = calcularRangoMesEnPadre(padre, mesSubPeriodo);
+        if (rango) {
+            setAnioFiscal(rango.anioReal);
+            setFechaInicio(rango.fechaInicio);
+            setFechaFin(rango.fechaFin);
+        }
+    }, [tipoNuevoPeriodo, periodoPadreIdSeleccionado, mesSubPeriodo, periodosPadresDisponibles]);
+
+    // Agrupa cada periodo Anual (Padre) seguido de sus subperiodos Mensuales en
+    // orden cronológico (por fecha de inicio real, no por año calendario). Así
+    // los ejercicios irregulares (ej. Oct 2026 – Sep 2027) se ven en secuencia.
     const listaPeriodosJerarquia = useMemo(() => {
-        return periodos.map(p => ({
-            ...p,
-            label: p.tipoPeriodo === 'Anual' ? `📁 [AÑO COMPLETO] ${p.nombre || p.anio}` : `   └ 📄 ${p.nombre}`
-        }));
+        const ordenarPorInicio = (a, b) =>
+            String(a.fechaInicio || '').localeCompare(String(b.fechaInicio || ''));
+
+        const padres = periodos
+            .filter(p => p.tipoPeriodo === 'Anual' || !p.periodoPadreId)
+            .sort(ordenarPorInicio);
+
+        const resultado = [];
+        const idsAgregados = new Set();
+
+        padres.forEach(padre => {
+            resultado.push({
+                ...padre,
+                label: `📁 [AÑO COMPLETO] ${padre.nombre || padre.anio}`
+            });
+            idsAgregados.add(padre.id);
+
+            const hijos = periodos
+                .filter(h => Number(h.periodoPadreId) === Number(padre.id))
+                .sort(ordenarPorInicio);
+
+            hijos.forEach(hijo => {
+                resultado.push({
+                    ...hijo,
+                    label: `   └ 📄 ${hijo.nombre}`
+                });
+                idsAgregados.add(hijo.id);
+            });
+        });
+
+        // Respaldo por si existiera algún periodo suelto sin padre asignado
+        periodos
+            .filter(p => !idsAgregados.has(p.id))
+            .sort(ordenarPorInicio)
+            .forEach(p => resultado.push({ ...p, label: `   └ 📄 ${p.nombre}` }));
+
+        return resultado;
     }, [periodos]);
 
     // Año del PERIODO DE APERTURA de la empresa activa: el periodo más antiguo
     // (menor fecha de inicio). No se pueden crear periodos anteriores a ese
-    // año (el backend también lo valida como fuente de verdad).
+    // año (el backend también lo valida como fuente de verdad). Se extrae con
+    // split('T')[0].slice(0,4) para evitar el desfase de zona horaria que
+    // introduce `new Date(...).getFullYear()` cerca de medianoche UTC.
     const anioApertura = useMemo(() => {
-        const fechas = periodos.map(p => p.fechaInicio).filter(Boolean).sort();
-        return fechas.length ? new Date(fechas[0]).getFullYear() : null;
+        const fechas = periodos
+            .map(p => p.fechaInicio ? String(p.fechaInicio).split('T')[0] : null)
+            .filter(Boolean)
+            .sort();
+        return fechas.length ? Number(fechas[0].slice(0, 4)) : null;
     }, [periodos]);
 
     // Guardar modificaciones de la empresa activa
@@ -377,9 +479,9 @@ const ConfiguracionEmpresa = () => {
     const crearPeriodoFiscal = async (e) => {
         e.preventDefault();
 
-        // Seguridad financiera: sin periodos anteriores al periodo de apertura
-        if (anioApertura !== null && Number(anioFiscal) < anioApertura) {
-            alert(`⚠️ No se permiten periodos anteriores al periodo de apertura (${anioApertura}).\nLa contabilidad de la empresa arranca en ese periodo.`);
+        const anioInicioSeleccionado = Number(String(fechaInicio).slice(0, 4));
+        if (anioApertura !== null && anioInicioSeleccionado < anioApertura) {
+            alert(`⚠️ No se permiten periodos anteriores al inicio de operaciones (${anioApertura}).`);
             return;
         }
         // Coherencia de fechas (el backend vuelve a validar todo)
@@ -388,19 +490,52 @@ const ConfiguracionEmpresa = () => {
             return;
         }
 
+        // Validar que el subperiodo mensual caiga dentro del rango del padre
+        let anioFinalPayload = Number(anioFiscal);
+        let nombreFinalPayload = nombrePeriodoCustom.trim();
+
+        if (tipoNuevoPeriodo === 'Mensual') {
+            const padre = periodosPadresDisponibles.find(
+                p => String(p.id) === String(periodoPadreIdSeleccionado)
+            );
+            if (!padre) {
+                alert('⚠️ Seleccione el ejercicio anual padre.');
+                return;
+            }
+            const pIni = String(padre.fechaInicio).split('T')[0];
+            const pFin = String(padre.fechaFin).split('T')[0];
+            if (fechaInicio < pIni || fechaFin > pFin) {
+                alert(`⚠️ El subperiodo (${formatearFechaIsoCorta(fechaInicio)} al ${formatearFechaIsoCorta(fechaFin)}) debe estar dentro del rango del ejercicio padre (${formatearFechaIsoCorta(pIni)} al ${formatearFechaIsoCorta(pFin)}).`);
+                return;
+            }
+            const rango = calcularRangoMesEnPadre(padre, mesSubPeriodo);
+            if (rango) {
+                anioFinalPayload = rango.anioReal;
+                if (!nombreFinalPayload) nombreFinalPayload = rango.nombreSugerido;
+            }
+        } else if (!nombreFinalPayload) {
+            const iniAnio = String(fechaInicio).slice(0, 4);
+            const finAnio = String(fechaFin).slice(0, 4);
+            nombreFinalPayload = iniAnio !== finAnio
+                ? `Ejercicio Fiscal ${iniAnio}-${finAnio}`
+                : `Ejercicio Fiscal ${anioFiscal}`;
+        }
+
         try {
             setGuardandoPeriodo(true);
 
             const payload = {
                 empresaId: empresaActiva.id || 1,
-                anio: Number(anioFiscal),
-                nombre: nombrePeriodoCustom || (tipoNuevoPeriodo === 'Anual' ? `Ejercicio Fiscal ${anioFiscal}` : `Mes ${mesSubPeriodo}/${anioFiscal}`),
+                anio: anioFinalPayload,
+                nombre: nombreFinalPayload,
                 tipoPeriodo: tipoNuevoPeriodo,
                 periodoPadreId: tipoNuevoPeriodo === 'Mensual' ? Number(periodoPadreIdSeleccionado) : null,
                 mes: tipoNuevoPeriodo === 'Mensual' ? Number(mesSubPeriodo) : null,
                 fechaInicio: `${fechaInicio}T00:00:00`,
                 fechaFin: `${fechaFin}T23:59:59`,
-                estado: 'Abierto'
+                estado: 'Abierto',
+                // Backend genera los subperiodos mensuales al crear el ejercicio anual
+                generarSubperiodos: tipoNuevoPeriodo === 'Anual'
             };
 
             await contabilidadApi.crearPeriodo(payload);
@@ -794,6 +929,28 @@ const ConfiguracionEmpresa = () => {
                             </div>
                         </div>
 
+                        {/* Modalidad de cierre: elegir explícitamente entre año calendario y ejercicio irregular */}
+                        {tipoNuevoPeriodo === 'Anual' && (
+                            <div>
+                                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Modalidad de Cierre:</label>
+                                <select
+                                    value={esEjercicioIrregular ? 'IRREGULAR' : 'CALENDARIO'}
+                                    onChange={(e) => {
+                                        const irregular = e.target.value === 'IRREGULAR';
+                                        setEsEjercicioIrregular(irregular);
+                                        if (!irregular && anioFiscal) {
+                                            setFechaInicio(`${anioFiscal}-01-01`);
+                                            setFechaFin(`${anioFiscal}-12-31`);
+                                        }
+                                    }}
+                                    style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #38bdf8', color: '#fff', fontSize: '0.85rem' }}
+                                >
+                                    <option value="CALENDARIO">📆 Año Calendario Tradicional (01/01 al 31/12)</option>
+                                    <option value="IRREGULAR">🗓️ Ejercicio Irregular / Personalizado (ej. 01/10 al 30/09)</option>
+                                </select>
+                            </div>
+                        )}
+
                         {/* Si es Mensual (Hijo), solicitar selección de Periodo Padre y Mes */}
                         {tipoNuevoPeriodo === 'Mensual' && (
                             <div style={{ display: 'flex', gap: '10px' }}>
@@ -879,7 +1036,7 @@ const ConfiguracionEmpresa = () => {
                                             {p.label}
                                         </strong>
                                         <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>
-                                            {new Date(p.fechaInicio).toLocaleDateString()} al {new Date(p.fechaFin).toLocaleDateString()}
+                                            {formatearFechaIsoCorta(p.fechaInicio)} al {formatearFechaIsoCorta(p.fechaFin)}
                                         </div>
                                     </div>
                                     <button 
