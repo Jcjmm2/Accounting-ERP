@@ -4,6 +4,8 @@ using Tyted.API.Data;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Models;
 using System.Text.Json.Serialization;
+using System.Globalization;
+using Tyted.API.Services;
 
 namespace Tyted.API.Controllers
 {
@@ -14,10 +16,12 @@ namespace Tyted.API.Controllers
     public class TasaDeCambioController : ControllerBase
     {
         private readonly TytedContext _context;
+        private readonly BcvTasaService _bcv;
 
-        public TasaDeCambioController(TytedContext context)
+        public TasaDeCambioController(TytedContext context, BcvTasaService bcvService)
         {
             _context = context;
+            _bcv = bcvService;
         }
 
         private DateTime GetVenezuelaTime()
@@ -46,13 +50,17 @@ namespace Tyted.API.Controllers
             var nuevaTasa = new TasaDeCambio
             {
                 Tasa = modelo.ValorTasa,
-                FactorSugerido = modelo.ValorTasa,
+                // Factor de conversión: valor explícito del frontend nuevo o, en su
+                // defecto, la propia tasa (compatibilidad). Ya NO se guarda el factor
+                // en MonedaOrigen.
+                FactorSugerido = modelo.FactorSugerido ?? modelo.ValorTasa,
                 FechaVigencia = GetVenezuelaTime(),
                 NombreTasa = modelo.NombreTasa ?? "General",
-                // DINÁMICO: Ahora guarda "1.00", "0.78" o "0.63" según el frontend
-                MonedaOrigen = modelo.MonedaOrigen ?? "USD", 
+                MonedaOrigen = "USD",
                 MonedaDestino = modelo.MonedaDestino ?? "VES",
-                UsuarioRegistro = modelo.Usuario ?? "Admin_POS"
+                UsuarioRegistro = modelo.Usuario ?? "Admin_POS",
+                FechaRegistro = DateTime.UtcNow,
+                EmpresaId = null
             };
 
             _context.TasaDeCambio.Add(nuevaTasa);
@@ -83,6 +91,46 @@ namespace Tyted.API.Controllers
             if (tasaActual == null) return Ok(new { valor = 1.0m });
 
             return Ok(new { valor = tasaActual.Tasa, fecha = tasaActual.FechaVigencia });
+        }
+
+        [HttpGet("bcv-vigente")]
+        [AllowAnonymous]
+        public async Task<IActionResult> GetTasaBcvVigente()
+        {
+            var tasa = await _bcv.ObtenerTasaVigenteAsync();
+            if (tasa == null)
+                return Ok(new { fechaValor = (string?)null, valor = (decimal?)null, fuente = "N/A" });
+
+            return Ok(new
+            {
+                fechaValor = tasa.FechaValor.ToString("yyyy-MM-dd"),
+                valor = tasa.Valor,
+                fuente = tasa.Fuente
+            });
+        }
+
+        [HttpPost("importar-historico-bcv")]
+        [Authorize(Roles = "AdministradorSistema,Administrador,Analista")]
+        public async Task<IActionResult> ImportarHistoricoBcv()
+        {
+            try
+            {
+                var tasas = await _bcv.ObtenerTasasTrimestreActualAsync();
+                if (tasas.Count == 0)
+                    return BadRequest("No se pudieron obtener tasas del BCV para el trimestre actual.");
+
+                int guardadas = await _bcv.GuardarTasasAsync(tasas);
+                return Ok(new
+                {
+                    guardadas,
+                    desde = tasas.Last().FechaValor.ToString("yyyy-MM-dd"),
+                    hasta = tasas.First().FechaValor.ToString("yyyy-MM-dd")
+                });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
         }
 
         [HttpGet("comparativa-compras")]
@@ -143,6 +191,9 @@ namespace Tyted.API.Controllers
 
     [JsonPropertyName("monedaDestino")]
     public string? MonedaDestino { get; set; }
+
+    [JsonPropertyName("factorSugerido")]
+    public decimal? FactorSugerido { get; set; }
 
     [JsonPropertyName("usuario")]
     public string? Usuario { get; set; }

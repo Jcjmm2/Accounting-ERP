@@ -142,6 +142,9 @@ builder.Services.AddScoped<RetencionIslrService>();
 builder.Services.AddScoped<EmpresaAccessService>();
 // Fiscal: gastos declarativos (sin inventario) con contabilización automática
 builder.Services.AddScoped<GastoService>();
+// Captura automática de tasas oficiales del BCV (leer en backend, no en el navegador)
+builder.Services.AddScoped<BcvTasaService>();
+builder.Services.AddHostedService<BcvTasaBackgroundService>();
 
 // =========================================================================
 // 4. CONFIGURACIÓN CORS (Actualizada)

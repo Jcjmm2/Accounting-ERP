@@ -1554,19 +1554,28 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("IdTasa"));
 
+                    b.Property<int?>("EmpresaId")
+                        .HasColumnType("integer");
+
                     b.Property<decimal?>("FactorSugerido")
                         .HasColumnType("decimal(18, 6)");
+
+                    b.Property<DateTime>("FechaRegistro")
+                        .HasColumnType("timestamp without time zone");
 
                     b.Property<DateTime>("FechaVigencia")
                         .HasColumnType("timestamp without time zone");
 
                     b.Property<string>("MonedaDestino")
-                        .HasColumnType("text");
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
                     b.Property<string>("MonedaOrigen")
-                        .HasColumnType("text");
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
                     b.Property<string>("NombreTasa")
+                        .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
@@ -1578,6 +1587,13 @@ namespace Tyted.API.Migrations
                         .HasColumnType("character varying(100)");
 
                     b.HasKey("IdTasa");
+
+                    b.HasIndex("NombreTasa", "FechaVigencia")
+                        .IsUnique()
+                        .HasFilter("\"EmpresaId\" IS NULL");
+
+                    b.HasIndex("NombreTasa", "FechaVigencia", "EmpresaId")
+                        .IsUnique();
 
                     b.ToTable("TasaDeCambio");
                 });

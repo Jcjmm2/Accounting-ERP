@@ -119,9 +119,20 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             }
 
             // 2. EXCEPCIONES DE PRECISIÓN (Tasa de cambio requiere 6 decimales)
+            //    e índice único anti-duplicados (NombreTasa + FechaVigencia + EmpresaId).
             modelBuilder.Entity<TasaDeCambio>(entity => {
                 entity.Property(e => e.Tasa).HasColumnType("decimal(18, 6)");
                 entity.Property(e => e.FactorSugerido).HasColumnType("decimal(18, 6)");
+
+                // Índice único compuesto para tasas con alcance por empresa.
+                entity.HasIndex(t => new { t.NombreTasa, t.FechaVigencia, t.EmpresaId }).IsUnique();
+
+                // PostgreSQL: NULL != NULL, por lo que el índice de arriba NO impide
+                // duplicar tasas GLOBALES (EmpresaId = null). Un índice único parcial
+                // resuelve ese caso (la tasa BCV es única a nivel nacional).
+                entity.HasIndex(t => new { t.NombreTasa, t.FechaVigencia })
+                      .IsUnique()
+                      .HasFilter("\"EmpresaId\" IS NULL");
             });
 
             modelBuilder.Entity<Categoria>()
