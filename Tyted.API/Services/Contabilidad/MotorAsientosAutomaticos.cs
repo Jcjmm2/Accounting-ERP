@@ -28,6 +28,11 @@ public class MappingContable
     /// <summary>Pasivo "IVA Retenido por Entregar (SENIAT)": cuenta por defecto
     /// de la retención de IVA (clave SISTEMA IVA_RETENCION).</summary>
     public string IvaRetenidoPorEntregar { get; set; } = "2.1.5.01";
+    /// <summary>Pasivo "Honorarios Médicos por Pagar" (2.1.x.xx): cuenta por
+    /// defecto de los honorarios por cuenta de terceros (Esquema A, Art. 10
+    /// LIVA / Art. 4 Reglamento). Cada médico puede sobrescribirla con su
+    /// CuentaContablePasivo.</summary>
+    public string HonorariosMedicosPorPagar { get; set; } = "2.1.1.03";
 }
 
 /// <summary>Respuesta del motor de asientos automáticos.</summary>
@@ -122,12 +127,33 @@ public class MotorAsientosAutomaticos
         var montoBase = Math.Abs(subtotal);
         var montoIva = Math.Abs(iva);
 
-        var codigoDebe = venta.EsCredito
-            ? await ResolverCodigoCuentaAsync(venta.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar)
-            : await ResolverCodigoCuentaAsync(venta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
         var codigoIngresos = await ResolverCodigoCuentaAsync(venta.EmpresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas);
         var faltantes = new List<string>();
-        var cuentaDebe = await BuscarCuentaActivaAsync(venta.EmpresaId, codigoDebe, faltantes);
+
+        // Debe: Caja (contado) o CxC (crédito). Si la venta del módulo clínico
+        // trae CuentaCajaId informada, se usa ESA caja/banco específica en los
+        // pagos de contado (en lugar de la caja por defecto del mapping).
+        CuentaContable? cuentaDebe;
+        if (!venta.EsCredito && venta.CuentaCajaId.HasValue)
+        {
+            cuentaDebe = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == venta.CuentaCajaId.Value && c.EmpresaId == venta.EmpresaId);
+            if (cuentaDebe == null || !cuentaDebe.Activa || !cuentaDebe.EsMovimiento)
+            {
+                if (cuentaDebe != null)
+                    faltantes.Add(cuentaDebe.CodigoCuenta + " - no es una cuenta de movimiento");
+                cuentaDebe = await BuscarCuentaActivaAsync(venta.EmpresaId,
+                    await ResolverCodigoCuentaAsync(venta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
+            }
+        }
+        else
+        {
+            var codigoDebe = venta.EsCredito
+                ? await ResolverCodigoCuentaAsync(venta.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar)
+                : await ResolverCodigoCuentaAsync(venta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
+            cuentaDebe = await BuscarCuentaActivaAsync(venta.EmpresaId, codigoDebe, faltantes);
+        }
         var cuentaIngresos = await BuscarCuentaActivaAsync(venta.EmpresaId, codigoIngresos, faltantes);
         var cuentaIva = montoIva > 0m
             ? await BuscarCuentaActivaAsync(venta.EmpresaId,
@@ -145,7 +171,7 @@ public class MotorAsientosAutomaticos
             .Select(d => d.ConceptoOperacionalId.Value)
             .Distinct()
             .ToList();
-        if (idsConceptos.Count > 0)
+        if (idsConceptos.Count > 0 || venta.Detalles.Any(d => d.EsCuentaDeTerceros))
         {
             var cuentasPorConcepto = await _context.ConceptosOperacionales
                 .AsNoTracking()
@@ -160,7 +186,23 @@ public class MotorAsientosAutomaticos
                 // Fallback: la cuenta global de ingresos YA resuelta (concepto
                 // SISTEMA o mapping), nunca el mapping en crudo.
                 var codigoCuenta = codigoIngresos;
-                if (detalle.ConceptoOperacionalId.HasValue
+
+                // Honorarios por cuenta de terceros (Esquema A, Art. 10 LIVA):
+                // se abonan al pasivo del médico (2.1.x.xx), NO a ingresos 4.1.*.
+                if (detalle.EsCuentaDeTerceros)
+                {
+                    codigoCuenta = await ResolverCodigoCuentaAsync(venta.EmpresaId,
+                        "HONORARIOS_MEDICOS_POR_PAGAR", _mapping.HonorariosMedicosPorPagar);
+                    if (detalle.MedicoId.HasValue)
+                    {
+                        var medico = await _context.Medicos
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(m => m.Id == detalle.MedicoId.Value && m.EmpresaId == venta.EmpresaId);
+                        if (medico != null && !string.IsNullOrWhiteSpace(medico.CuentaContablePasivo))
+                            codigoCuenta = medico.CuentaContablePasivo.Trim();
+                    }
+                }
+                else if (detalle.ConceptoOperacionalId.HasValue
                     && cuentasPorConcepto.TryGetValue(detalle.ConceptoOperacionalId.Value, out var ctaConcepto)
                     && !string.IsNullOrWhiteSpace(ctaConcepto))
                 {
@@ -250,7 +292,20 @@ public class MotorAsientosAutomaticos
         {
             // Nota de crédito / anulación: lados invertidos (partida doble)
             if (montoBase > 0m)
-                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIngresos!.Id, Debe = montoBase, Haber = 0m });
+            {
+                if (cuentasIngresoResueltas.Count == 0)
+                {
+                    lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIngresos!.Id, Debe = montoBase, Haber = 0m });
+                }
+                else
+                {
+                    foreach (var (cuentaConcepto, montoConcepto) in cuentasIngresoResueltas)
+                    {
+                        if (montoConcepto > 0m)
+                            lineas.Add(new AsientoDetalle { CuentaContableId = cuentaConcepto.Id, Debe = montoConcepto, Haber = 0m });
+                    }
+                }
+            }
             if (montoIva > 0m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = montoIva, Haber = 0m });
             lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = 0m, Haber = montoTotal });

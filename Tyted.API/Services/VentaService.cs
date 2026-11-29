@@ -110,6 +110,12 @@ namespace Tyted.API.Services
                 venta.TotalVES = venta.TotalMonedaExt;
                 venta.TasaDia = venta.TasaDeCambio;
                 
+// Facturación por Cuenta de Terceros (Esquema A, Art. 10 LIVA / Art. 4
+                // Reglamento): si la venta trae honorarios por cuenta de terceros se
+                // marca el documento y se fuerza Forma Libre (prohibida máquina fiscal).
+                venta.ContieneTerceros = venta.ContieneTerceros || venta.Detalles.Any(d => d.EsCuentaDeTerceros);
+                if (venta.ContieneTerceros)
+                    venta.FormatoEmision = "FORMA_LIBRE";
                 _context.Ventas.Add(venta);
                 await _context.SaveChangesAsync();
                 // ============================================================

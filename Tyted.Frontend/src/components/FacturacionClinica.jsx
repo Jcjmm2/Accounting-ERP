@@ -14,7 +14,8 @@ const C = {
 
 const inputEstilo = {
   background: C.panel2, color: C.text, border: '1px solid ' + C.border,
-  borderRadius: '6px', padding: '7px 10px', fontSize: '0.85rem', outline: 'none'
+  borderRadius: '6px', padding: '7px 10px', fontSize: '0.85rem', outline: 'none',
+  boxSizing: 'border-box'
 };
 
 const bEstilo = (bg) => ({
@@ -24,6 +25,11 @@ const bEstilo = (bg) => ({
 
 const METODOS = { efectivoUSD: 'EFECTIVO_USD', efectivoVES: 'EFECTIVO_VES', pagoMovil: 'PAGO_MOVIL', puntoVenta: 'PUNTO_VENTA', zelle: 'ZELLE' };
 const CLIENTE_EVENTUAL = 1;
+
+// RIF de persona JURÍDICA (J-/G-) vs persona natural (V-/E-/P-).
+const esJuridico = (rif) => /^[JG]/.test(String(rif || '').trim().toUpperCase());
+
+const nuevoUid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 
 const PESTANAS = [
   { id: 'todos', label: 'Todos' },
@@ -41,6 +47,8 @@ export default function FacturacionClinica() {
 
   // --- catálogos ---
   const [clientes, setClientes] = useState([]);
+  const [pacientes, setPacientes] = useState([]);
+  const [medicos, setMedicos] = useState([]);
   const [productos, setProductos] = useState([]);
   const [conceptos, setConceptos] = useState([]);
   const [cuentasCaja, setCuentasCaja] = useState([]);
@@ -48,15 +56,21 @@ export default function FacturacionClinica() {
 
   // --- cabecera clínica ---
   const [clienteFiscal, setClienteFiscal] = useState(null);
+  const [pacienteId, setPacienteId] = useState('');
   const [paciente, setPaciente] = useState('');
   const [cedulaHistoria, setCedulaHistoria] = useState('');
-  const [medicoTratante, setMedicoTratante] = useState('');
+  const [medicoTratanteId, setMedicoTratanteId] = useState('');
   const [cartaAval, setCartaAval] = useState('');
 
-  // --- alta de cliente (único modal de la pantalla) ---
+  // --- alta de cliente (pagador/aseguradora) ---
   const [modalCliente, setModalCliente] = useState(false);
   const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '' });
   const [guardandoCliente, setGuardandoCliente] = useState(false);
+
+  // --- alta de paciente (módulo clínico) ---
+  const [modalPaciente, setModalPaciente] = useState(false);
+  const [pacienteNuevo, setPacienteNuevo] = useState({ nombre: '', rif: '', numeroHistoriaClinica: '' });
+  const [guardandoPaciente, setGuardandoPaciente] = useState(false);
 
   // --- carrito y liquidación ---
   const [carrito, setCarrito] = useState([]);
@@ -89,14 +103,18 @@ export default function FacturacionClinica() {
         return r.json();
       };
       try {
-        const [cli, prods, conc, ctas] = await Promise.all([
+        const [cli, pacs, meds, prods, conc, ctas] = await Promise.all([
           get('/Clientes?empresaId=' + empresaId),
+          get('/Clientes?empresaId=' + empresaId + '&soloPacientes=true'),
+          get('/Medicos?empresaId=' + empresaId),
           get('/Productos?empresaId=' + empresaId),
           get('/conceptos-operacionales?empresaId=' + empresaId + '&tipo=VENTA'),
           get('/contabilidad/cuentas?empresaId=' + empresaId)
         ]);
         if (!activo) return;
         setClientes(Array.isArray(cli) ? cli : (cli?.$values || []));
+        setPacientes(Array.isArray(pacs) ? pacs : (pacs?.$values || []));
+        setMedicos((Array.isArray(meds) ? meds : (meds?.$values || [])).filter((m) => m.activo !== false));
         const concLista = Array.isArray(conc) ? conc : (conc?.$values || []);
         setConceptos(concLista);
         const ctasLista = Array.isArray(ctas) ? ctas : (ctas?.$values || []);
@@ -148,6 +166,19 @@ export default function FacturacionClinica() {
     return 'servicio';
   };
 
+  const esCuentaDeTerceros = (l) => categoriaDe(l) === 'honorario';
+  const contieneTerceros = carrito.some((l) => esCuentaDeTerceros(l));
+  const medicoTratanteNombre = medicos.find((m) => Number(m.id) === Number(medicoTratanteId))?.nombreCompleto || '';
+  const medicoDefecto = () => {
+    const m = medicos.find((mm) => Number(mm.id) === Number(medicoTratanteId));
+    return {
+      medicoId: m ? m.id : '',
+      medicoNombre: m?.nombreCompleto || '',
+      medicoRif: m?.rif || '',
+      porcentajeComisionClinica: num(m?.porcentajeComisionClinica)
+    };
+  };
+
   // =========================================================================
   // RESULTADOS FILTRADOS + BOTONERA RÁPIDA (sin red, todo en memoria)
   // =========================================================================
@@ -169,14 +200,21 @@ export default function FacturacionClinica() {
 
   const agregarLinea = (prod) => {
     setCarrito((prev) => {
-      const existente = prev.find((x) => x.idProductoUnidad === prod.idProductoUnidad);
-      if (existente) return prev.map((x) => (x.idProductoUnidad === prod.idProductoUnidad ? { ...x, cantidad: x.cantidad + 1 } : x));
+      const esHonorario = categoriaDe(prod) === 'honorario';
+      if (!esHonorario) {
+        const existente = prev.find((x) => x.idProductoUnidad === prod.idProductoUnidad);
+        if (existente) return prev.map((x) => (x.idProductoUnidad === prod.idProductoUnidad ? { ...x, cantidad: x.cantidad + 1 } : x));
+      }
+      // Honorarios: uid único por fila (varios médicos en la misma factura).
+      const defecto = medicoDefecto();
       return [...prev, {
+        uid: nuevoUid(),
         idProductoUnidad: prod.idProductoUnidad, codigoProd: prod.codigoProd,
         descripcion: prod.descripcion, unidad: prod.unidad,
         esServicio: prod.esServicio, conceptoOperacionalId: prod.conceptoOperacionalId,
         precioMonedaBase: prod.precioMonedaBase, porcentajeIva: prod.porcentajeIva,
-        stockActual: prod.stockActual, cantidad: 1, medicoBeneficiario: ''
+        stockActual: prod.stockActual, cantidad: 1,
+        ...defecto
       }];
     });
     setBusquedaItems('');
@@ -184,14 +222,18 @@ export default function FacturacionClinica() {
     if (inpRef.current) inpRef.current.focus();
   };
 
-  const quitarLinea = (id) => setCarrito((prev) => prev.filter((x) => x.idProductoUnidad !== id));
-  const cambiarCantidad = (id, v) => {
+  const quitarLinea = (uid) => setCarrito((prev) => prev.filter((x) => x.uid !== uid));
+  const cambiarCantidad = (uid, v) => {
     const n = num(v);
-    if (n <= 0) { quitarLinea(id); return; }
-    setCarrito((prev) => prev.map((x) => (x.idProductoUnidad === id ? { ...x, cantidad: n } : x)));
+    if (n <= 0) { quitarLinea(uid); return; }
+    setCarrito((prev) => prev.map((x) => (x.uid === uid ? { ...x, cantidad: n } : x)));
   };
-  const cambiarPrecio = (id, v) => setCarrito((prev) => prev.map((x) => (x.idProductoUnidad === id ? { ...x, precioMonedaBase: num(v) } : x)));
-  const cambiarMedico = (id, v) => setCarrito((prev) => prev.map((x) => (x.idProductoUnidad === id ? { ...x, medicoBeneficiario: v } : x)));
+  const cambiarPrecio = (uid, v) => setCarrito((prev) => prev.map((x) => (x.uid === uid ? { ...x, precioMonedaBase: num(v) } : x)));
+  const cambiarMedico = (uid, medicoId) => setCarrito((prev) => prev.map((x) => {
+    if (x.uid !== uid) return x;
+    const m = medicos.find((mm) => Number(mm.id) === Number(medicoId));
+    return { ...x, medicoId: medicoId || '', medicoNombre: m?.nombreCompleto || '', medicoRif: m?.rif || '', porcentajeComisionClinica: num(m?.porcentajeComisionClinica) };
+  }));
 
   const lineaSubtotalBase = (l) => round2(l.precioMonedaBase * l.cantidad);
   const lineaIvaBase = (l) => round2(lineaSubtotalBase(l) * (l.porcentajeIva / 100));
@@ -238,6 +280,53 @@ export default function FacturacionClinica() {
   };
 
   // =========================================================================
+  // ALTA DE PACIENTE (módulo clínico: EsPaciente = true) + selección
+  // =========================================================================
+  const seleccionarPaciente = (id) => {
+    if (!id) { setPacienteId(''); setPaciente(''); setCedulaHistoria(''); return; }
+    const p = pacientes.find((x) => Number(x.id) === Number(id));
+    if (!p) return;
+    setPacienteId(p.id);
+    setPaciente(p.nombre || '');
+    setCedulaHistoria(p.numeroHistoriaClinica || p.rif || '');
+  };
+
+  const altaPaciente = async () => {
+    const nombre = pacienteNuevo.nombre.trim();
+    const rif = pacienteNuevo.rif.trim();
+    if (!nombre || !rif) { alert('Indique el nombre y el RIF (V-/E-/P-) del paciente.'); return; }
+    setGuardandoPaciente(true);
+    try {
+      const r = await fetch(API_URL + '/Clientes', {
+        method: 'POST', headers: headers(),
+        body: JSON.stringify({
+          nombre, rif, empresaId,
+          esPaciente: true,
+          numeroHistoriaClinica: pacienteNuevo.numeroHistoriaClinica.trim() || null
+        })
+      });
+      if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
+      const nuevo = await r.json();
+      setPacientes((prev) => [...prev, nuevo]);
+      seleccionarPaciente(nuevo.id);
+      setModalPaciente(false);
+      setPacienteNuevo({ nombre: '', rif: '', numeroHistoriaClinica: '' });
+    } catch (e) { alert('Error de conexión al crear el paciente.'); }
+    finally { setGuardandoPaciente(false); }
+  };
+
+  // Paciente = Pagador: copia los datos del cliente fiscal (persona natural).
+  const pacienteIgualPagador = () => {
+    if (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL) { alert('Seleccione un Cliente Fiscal registrado.'); return; }
+    if (esJuridico(clienteFiscal.rif)) { alert('El pagador es persona jurídica (J-/G-): no puede ser el mismo paciente.'); return; }
+    const p = pacientes.find((x) => Number(x.id) === Number(clienteFiscal.id))
+      || clientes.find((x) => Number(x.id) === Number(clienteFiscal.id));
+    setPacienteId(clienteFiscal.id);
+    setPaciente(clienteFiscal.nombre || '');
+    setCedulaHistoria(p?.numeroHistoriaClinica || p?.rif || clienteFiscal.rif || '');
+  };
+
+  // =========================================================================
   // CUENTAS EN ESPERA (F4) / GUARDAR EN ESPERA
   // =========================================================================
   const cargarPedidosEspera = async () => {
@@ -254,7 +343,9 @@ export default function FacturacionClinica() {
     const detalles = ped.detalles?.$values || ped.detalles || [];
     const nuevas = detalles.map((d) => {
       const prod = productos.find((p) => p.idProductoUnidad === Number(d.idProductoUnidad));
+      const defecto = medicoDefecto();
       return {
+        uid: nuevoUid(),
         idProductoUnidad: Number(d.idProductoUnidad),
         codigoProd: prod?.codigoProd || d.codigoProd,
         descripcion: prod?.descripcion || d.codigoProd,
@@ -265,7 +356,7 @@ export default function FacturacionClinica() {
         porcentajeIva: prod?.porcentajeIva ?? 0,
         stockActual: prod?.stockActual ?? 0,
         cantidad: num(d.cantidad ?? 1),
-        medicoBeneficiario: ''
+        ...defecto
       };
     });
     setCarrito((prev) => [...prev, ...nuevas]);
@@ -299,14 +390,22 @@ export default function FacturacionClinica() {
     if (esCredito && (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL)) { alert('No se puede otorgar crédito al Cliente Eventual.'); return; }
     if (!esCredito && totalPagadoBase < totalBase - 0.005) { alert('Pago insuficiente.'); return; }
 
-    const detallesPayload = carrito.map((l) => ({
-      codigoProd: l.codigoProd, idProductoUnidad: l.idProductoUnidad, nombreUnidad: l.unidad,
-      cantidad: l.cantidad, precioUnitarioMonedaBase: round2(l.precioMonedaBase),
-      subtotalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad),
-      tasaIVA: l.porcentajeIva,
-      totalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad * (1 + l.porcentajeIva / 100)),
-      conceptoOperacionalId: l.conceptoOperacionalId ?? null
-    }));
+    const detallesPayload = carrito.map((l) => {
+      const esTerceros = esCuentaDeTerceros(l);
+      return {
+        codigoProd: l.codigoProd, idProductoUnidad: l.idProductoUnidad, nombreUnidad: l.unidad,
+        cantidad: l.cantidad, precioUnitarioMonedaBase: round2(l.precioMonedaBase),
+        subtotalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad),
+        tasaIVA: l.porcentajeIva,
+        totalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad * (1 + l.porcentajeIva / 100)),
+        conceptoOperacionalId: l.conceptoOperacionalId ?? null,
+        esCuentaDeTerceros: esTerceros,
+        medicoId: esTerceros && l.medicoId ? Number(l.medicoId) : null,
+        medicoNombre: esTerceros ? (l.medicoNombre || null) : null,
+        medicoRif: esTerceros ? (l.medicoRif || null) : null,
+        porcentajeComisionClinica: esTerceros ? num(l.porcentajeComisionClinica) : 0
+      };
+    });
 
     const metodos = metodosActivos.map((m) => METODOS[m.clave] || m.clave);
     const metodoPago = esCredito ? 'CREDITO' : (metodos.length === 0 ? 'EFECTIVO_USD' : (metodos.length === 1 ? metodos[0] : 'MIXTO'));
@@ -318,7 +417,15 @@ export default function FacturacionClinica() {
       tipoMoneda: 'USD', tasaDia: num(tasa), tasaDeCambio: num(tasa), metodoPago, isAnulada: false,
       totalMonedaBase: totalBase, totalMonedaExt: totalExt, subtotalMonedaBase: subtotalBase,
       ivaMonedaBase: ivaBase, subtotalMonedaExt: subtotalExt, ivaMonedaExt: ivaExt,
-      paciente: paciente || null, pagos: esCredito ? [] : pagosPayload, detalles: detallesPayload
+      paciente: paciente || null,
+      pacienteId: pacienteId ? Number(pacienteId) : null,
+      cedulaHistoria: cedulaHistoria || null,
+      medicoTratanteId: medicoTratanteId ? Number(medicoTratanteId) : null,
+      numeroCartaAval: cartaAval || null,
+      cuentaCajaId: (!esCredito && cuentaCajaId) ? Number(cuentaCajaId) : null,
+      contieneTerceros: contieneTerceros,
+      formatoEmision: contieneTerceros ? 'FORMA_LIBRE' : null,
+      pagos: esCredito ? [] : pagosPayload, detalles: detallesPayload
     };
 
     setEnviando(true);
@@ -326,34 +433,46 @@ export default function FacturacionClinica() {
       const r = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
       if (!r.ok) { const t = await r.text(); alert('Error al registrar la venta: ' + t); return; }
       const venta = await r.json();
-      imprimir(venta, { paciente, cedulaHistoria, medicoTratante, cartaAval, cliente: clienteFiscal, esCredito });
+      imprimir(venta, { paciente, cedulaHistoria, medicoTratanteNombre, cartaAval, cliente: clienteFiscal, esCredito });
       setCarrito([]); setClienteFiscal(null);
-      setPaciente(''); setCedulaHistoria(''); setMedicoTratante(''); setCartaAval('');
+      setPacienteId(''); setPaciente(''); setCedulaHistoria(''); setMedicoTratanteId(''); setCartaAval('');
       setPagos({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
       setCuentaCajaId(''); setCondicion('contado');
     } catch (e) { alert('Error de conexión al registrar la venta.'); }
     finally { setEnviando(false); }
   };
 
-  // IMPRESION (Carta / Media Carta) agrupada por Servicios / Honorarios / Medicamentos
+  // IMPRESION (Forma Libre / Imprenta Digital) agrupada por Servicios / Honorarios / Medicamentos.
+  // Art. 32 PA 0071 + Art. 10 LIVA: servicios/honorarios exentos llevan el carácter "(E)".
   const imprimir = (venta, cab) => {
     const agrupar = (cat) => carrito.filter((l) => categoriaDe(l) === cat);
     const fila = (l) => {
       const sub = round2(l.precioMonedaBase * l.cantidad);
-      const medico = (categoriaDe(l) === 'honorario' && l.medicoBeneficiario) ? ' <div>Medico: ' + l.medicoBeneficiario + '</div>' : '';
-      return '<tr><td>' + l.descripcion + ' ' + l.unidad + medico + '</td><td>' + l.cantidad + '</td><td>' + fmt2(l.precioMonedaBase) + '</td><td>' + fmt2(sub) + '</td></tr>';
+      const marcaExento = (l.esServicio && l.porcentajeIva <= 0) ? ' (E)' : '';
+      const medicoLinea = (categoriaDe(l) === 'honorario' && l.medicoNombre)
+        ? ' <div>Médico: ' + l.medicoNombre + (l.medicoRif ? ' · RIF ' + l.medicoRif : '') + '</div>'
+        : '';
+      return '<tr><td>' + l.descripcion + ' ' + l.unidad + marcaExento + medicoLinea + '</td><td>' + l.cantidad + '</td><td>' + fmt2(l.precioMonedaBase) + '</td><td>' + fmt2(sub) + '</td></tr>';
     };
     const seccion = (titulo, arr) => {
       if (arr.length === 0) return '';
       return '<div style=font-weight:bold;margin-top:8px>' + titulo + '</div><table width=100% cellspacing=0 cellpadding=3>' + arr.map(fila).join('') + '</table>';
     };
 
+    const hayTerceros = carrito.some((l) => categoriaDe(l) === 'honorario');
+    const leyendaTerceros = hayTerceros
+      ? '<div style=margin-top:8px;font-size:0.72em;border:1px solid #999;padding:6px>' +
+        '* Factura emitida por cuenta de terceros de conformidad con lo previsto en el Artículo 10 de la Ley del Impuesto al Valor Agregado (IVA) y el Artículo 4 de su Reglamento General.' +
+        (esJuridico(cab.cliente?.rif) ? '<br>* Retención ISLR (Decreto 1.808) a nombre y RIF del médico beneficiario.' : '') +
+        '</div>'
+      : '';
+
     const html = [
       '<html><head><title>Factura Clinica</title></head><body style=font-family:Arial;font-size:12px>',
-      '<div style=text-align:center><b>' + (empresaActiva?.razonSocial || empresaActiva?.nombre || 'CLINICA') + '</b><br>RIF ' + (empresaActiva?.rif || '') + '<br>FACTURA ' + (venta.numeroFactura || '') + ' - ' + new Date().toLocaleString() + '</div>',
-      '<div><b>Paciente:</b> ' + (cab.paciente || '-') + ' | <b>Cedula/HC:</b> ' + (cab.cedulaHistoria || '-') + '<br><b>Medico:</b> ' + (cab.medicoTratante || '-') + ' | <b>Carta Aval:</b> ' + (cab.cartaAval || '-') + '<br><b>Pagador:</b> ' + (cab.cliente?.nombre || 'CLIENTE EVENTUAL') + ' (' + (cab.cliente?.rif || '') + ')</div>',
+      '<div style=text-align:center><b>' + (empresaActiva?.razonSocial || empresaActiva?.nombre || 'CLINICA') + '</b><br>RIF ' + (empresaActiva?.rif || '') + '<br>FACTURA ' + (venta.numeroFactura || '') + (hayTerceros ? ' — FORMA LIBRE' : '') + ' - ' + new Date().toLocaleString() + '</div>',
+      '<div><b>Paciente:</b> ' + (cab.paciente || '-') + ' | <b>Cedula/HC:</b> ' + (cab.cedulaHistoria || '-') + '<br><b>Medico:</b> ' + (cab.medicoTratanteNombre || '-') + ' | <b>Carta Aval:</b> ' + (cab.cartaAval || '-') + '<br><b>Pagador:</b> ' + (cab.cliente?.nombre || 'CLIENTE EVENTUAL') + ' (' + (cab.cliente?.rif || '') + ')</div>',
       seccion('SERVICIOS CLINICOS', agrupar('servicio')),
-      seccion('HONORARIOS MEDICOS', agrupar('honorario')),
+      seccion('HONORARIOS MEDICOS (CUENTA DE TERCEROS)', agrupar('honorario')),
       seccion('MEDICAMENTOS E INSUMOS', agrupar('farmacia')),
       '<div style=border-top:1px solid #000;margin-top:8px>' +
         'Subtotal Exento: $' + fmt2(subtotalExento) + '<br>' +
@@ -363,6 +482,7 @@ export default function FacturacionClinica() {
         '<b>Total Bs.: ' + fmtBs(totalExt) + '</b><br>' +
         'Tasa BCV: ' + fmt2(tasa) + ' Bs/$<br>' +
         'Condicion: ' + (cab.esCredito ? 'CREDITO / CARTA AVAL' : 'CONTADO') + '</div>',
+      leyendaTerceros,
       '</body></html>'
     ].join('');
 
@@ -418,10 +538,26 @@ export default function FacturacionClinica() {
           <button onClick={cargarPedidosEspera} style={bEstilo(C.verde)}>📋 Cuentas en Espera (F4)</button>
           <button onClick={guardarEnEspera} style={{ ...bEstilo(C.ambar), marginLeft: 'auto' }}>⏸️ Guardar en Espera</button>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
-          <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Paciente</label><input value={paciente} onChange={(e) => setPaciente(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Nombre del paciente" /></div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
+          <div>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Paciente (desde BD)</label>
+            <select value={pacienteId} onChange={(e) => seleccionarPaciente(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
+              <option value="">— Buscar paciente —</option>
+              {pacientes.map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.rif}){p.numeroHistoriaClinica ? ' · HC ' + p.numeroHistoriaClinica : ''}</option>)}
+            </select>
+            <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+              <button onClick={pacienteIgualPagador} style={{ ...bEstilo(C.azul), fontSize: '0.7rem', padding: '5px 8px' }}>👤 Paciente = Pagador</button>
+              <button onClick={() => setModalPaciente(true)} style={{ ...bEstilo(C.verde), fontSize: '0.7rem', padding: '5px 8px' }}>➕ Nuevo Paciente</button>
+            </div>
+          </div>
           <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Cédula / Historia</label><input value={cedulaHistoria} onChange={(e) => setCedulaHistoria(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="V-0000000 / HC-0001" /></div>
-          <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Médico Tratante Principal</label><input value={medicoTratante} onChange={(e) => setMedicoTratante(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Dr. …" /></div>
+          <div>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Médico Tratante Principal</label>
+            <select value={medicoTratanteId} onChange={(e) => setMedicoTratanteId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
+              <option value="">— Sin médico —</option>
+              {medicos.map((m) => <option key={m.id} value={m.id}>{m.nombreCompleto} ({m.rif})</option>)}
+            </select>
+          </div>
           <div><label style={{ fontSize: '0.72rem', color: C.mute }}>N° Carta Aval / Póliza</label><input value={cartaAval} onChange={(e) => setCartaAval(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Opcional" /></div>
         </div>
       </div>
@@ -480,15 +616,20 @@ export default function FacturacionClinica() {
                   const cat = categoriaDe(l);
                   const colorCat = cat === 'honorario' ? C.morado : cat === 'servicio' ? C.verde : C.ambar;
                   return (
-                    <tr key={l.idProductoUnidad} style={{ borderTop: '1px solid ' + C.border }}>
+                    <tr key={l.uid} style={{ borderTop: '1px solid ' + C.border }}>
                       <td style={{ padding: '6px 8px' }}>
-                        <div style={{ fontWeight: 'bold' }}>{l.descripcion} <small style={{ color: colorCat }}>({cat})</small></div>
-                        {cat === 'honorario' && <input value={l.medicoBeneficiario} onChange={(e) => cambiarMedico(l.idProductoUnidad, e.target.value)} placeholder="Médico beneficiario" style={{ ...inputEstilo, marginTop: '4px', width: '100%', fontSize: '0.72rem' }} />}
+                        <div style={{ fontWeight: 'bold' }}>{l.descripcion} <small style={{ color: colorCat }}>({cat})</small>{l.esServicio && l.porcentajeIva <= 0 ? ' <small style={{color:C.rojo}}>(E)</small>' : ''}</div>
+                        {cat === 'honorario' && (
+                          <select value={l.medicoId || ''} onChange={(e) => cambiarMedico(l.uid, e.target.value)} style={{ ...inputEstilo, marginTop: '4px', width: '100%', fontSize: '0.72rem' }}>
+                            <option value="">— Médico beneficiario —</option>
+                            {medicos.map((m) => <option key={m.id} value={m.id}>{m.nombreCompleto} ({m.rif})</option>)}
+                          </select>
+                        )}
                       </td>
-                      <td style={{ padding: '6px' }}><input type="number" value={l.cantidad} onChange={(e) => cambiarCantidad(l.idProductoUnidad, e.target.value)} style={{ ...inputEstilo, width: '60px' }} /></td>
-                      <td style={{ padding: '6px' }}><input type="number" step="0.01" value={l.precioMonedaBase} onChange={(e) => cambiarPrecio(l.idProductoUnidad, e.target.value)} style={{ ...inputEstilo, width: '80px' }} /></td>
+                      <td style={{ padding: '6px' }}><input type="number" value={l.cantidad} onChange={(e) => cambiarCantidad(l.uid, e.target.value)} style={{ ...inputEstilo, width: '60px' }} /></td>
+                      <td style={{ padding: '6px' }}><input type="number" step="0.01" value={l.precioMonedaBase} onChange={(e) => cambiarPrecio(l.uid, e.target.value)} style={{ ...inputEstilo, width: '80px' }} /></td>
                       <td style={{ padding: '6px', textAlign: 'right', fontWeight: 'bold' }}>${fmt2(l.precioMonedaBase * l.cantidad)}</td>
-                      <td style={{ padding: '6px', textAlign: 'center' }}><button onClick={() => quitarLinea(l.idProductoUnidad)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer', fontSize: '1rem' }}>✕</button></td>
+                      <td style={{ padding: '6px', textAlign: 'center' }}><button onClick={() => quitarLinea(l.uid)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer', fontSize: '1rem' }}>✕</button></td>
                     </tr>
                   );
                 })}
@@ -549,6 +690,25 @@ export default function FacturacionClinica() {
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button onClick={() => setModalCliente(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
               <button onClick={altaCliente} disabled={guardandoCliente} style={{ background: C.verde, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoCliente ? 'Guardando…' : 'Guardar'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ALTA PACIENTE */}
+      {modalPaciente && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '360px' }}>
+            <h3 style={{ margin: '0 0 12px 0', color: C.verde }}>➕ Nuevo Paciente</h3>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Nombre completo</label>
+            <input value={pacienteNuevo.nombre} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, nombre: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="Nombre del paciente" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>RIF (V-/E-/P-)</label>
+            <input value={pacienteNuevo.rif} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, rif: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="V-00000000-0" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>N° Historia Clínica</label>
+            <input value={pacienteNuevo.numeroHistoriaClinica} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, numeroHistoriaClinica: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="HC-0001 (opcional)" />
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button onClick={() => setModalPaciente(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
+              <button onClick={altaPaciente} disabled={guardandoPaciente} style={{ background: C.verde, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoPaciente ? 'Guardando…' : 'Guardar'}</button>
             </div>
           </div>
         </div>

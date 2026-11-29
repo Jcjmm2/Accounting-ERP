@@ -62,6 +62,22 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18, 4)")]
         public decimal TotalLineaMonedaExt { get; set; }
 
+        // --- SECTOR SALUD: Facturación por Cuenta de Terceros (Esquema A) ---
+        /// <summary>True si la línea es honorario por cuenta de terceros (no es ingreso 4.1.* de la clínica).</summary>
+        public bool EsCuentaDeTerceros { get; set; } = false;
+
+        /// <summary>Id del Médico beneficiario de la línea (catálogo Medicos).</summary>
+        public int? MedicoId { get; set; }
+
+        [StringLength(200)]
+        public string? MedicoNombre { get; set; }
+
+        [StringLength(20)]
+        public string? MedicoRif { get; set; }
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal PorcentajeComisionClinica { get; set; } = 0m;
+
         // RELACIONES
         [ForeignKey("VentaId")]
         public virtual Venta? Venta { get; set; }

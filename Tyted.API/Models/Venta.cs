@@ -52,6 +52,28 @@ namespace Tyted.API.Models
         // --- SECTOR SALUD (Fase 2): paciente del POS, independiente del cliente fiscal ---
         [StringLength(200)]
         public string? Paciente { get; set; }
+// --- SECTOR SALUD: Facturación por Cuenta de Terceros (Esquema A, Art. 10 LIVA) ---
+        /// <summary>Id del paciente (Cliente con EsPaciente=true) del POS clínico.</summary>
+        public int? PacienteId { get; set; }
+
+        [StringLength(100)]
+        public string? CedulaHistoria { get; set; }
+
+        /// <summary>Id del Médico Tratante Principal (catálogo Medicos).</summary>
+        public int? MedicoTratanteId { get; set; }
+
+        [StringLength(50)]
+        public string? NumeroCartaAval { get; set; }
+
+        /// <summary>Cuenta contable de caja/banco (1.1.1.*) usada en pagos de contado.</summary>
+        public int? CuentaCajaId { get; set; }
+
+        /// <summary>True cuando la factura incluye honorarios por cuenta de terceros.</summary>
+        public bool ContieneTerceros { get; set; } = false;
+
+        /// <summary>Formato de emisión: "FORMA_LIBRE" obligatorio cuando ContieneTerceros (prohíbe máquina fiscal).</summary>
+        [StringLength(20)]
+        public string FormatoEmision { get; set; } = "FORMA_LIBRE";
         
         [StringLength(100)]
         public string? Usuario { get; set; }

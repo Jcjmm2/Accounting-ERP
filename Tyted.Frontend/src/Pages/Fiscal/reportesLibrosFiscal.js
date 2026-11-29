@@ -77,6 +77,8 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
   excelMerges.push({ s: { r: 0, c: 22 }, e: { r: 1, c: 22 } });
   let op = 1;
   let sumTotal = 0, sumExento = 0, sumBaseC = 0, sumIvaC = 0, sumBaseNC = 0, sumIvaNC = 0, sumRet = 0;
+  // Honorarios por cuenta de terceros (Esquema A): monto que NO es ingreso propio.
+  let sumTerceros = 0;
   // Forma 30 por alícuota: 16% → casilla 3 (general), 31% → casilla 4 (general
   // más adicional) y 8% → casilla 5 (reducida); se llena desde los detalles de
   // cada documento (líneas de la factura / detalle persistido del cierre Z).
@@ -136,18 +138,27 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
     // (*MonedaExt) que envía el backend; el frontend NO convierte con tasa.
     const cliente = doc.cliente || {};
     const lineas = doc?.detalles?.$values || doc?.detalles || [];
-    const base = Number(doc?.subtotalMonedaExt ?? 0)
-      || lineas.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
+    // Honorarios por cuenta de terceros (Esquema A, Art. 10 LIVA / Art. 4 del
+    // Reglamento): se excluyen de los ingresos propios (exento/base/IVA) y se
+    // reportan en el bloque separado "Ventas por Cuenta de Terceros".
+    const lineasPropias = lineas.filter((l) => !l?.esCuentaDeTerceros);
+    const lineasTerceros = lineas.filter((l) => l?.esCuentaDeTerceros);
+    const baseTerceros = lineasTerceros.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
+    const hayTerceros = lineasPropias.length !== lineas.length;
+    sumTerceros += baseTerceros;
+    const base = hayTerceros
+      ? lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0)
+      : (Number(doc?.subtotalMonedaExt ?? 0) || lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0));
     const iva = Number(doc?.ivaMonedaExt ?? 0);
     const total = Number(doc?.totalMonedaExt ?? 0) || base + iva;
-    const exento = lineas
+    const exento = lineasPropias
       .filter((l) => Number(l.tasaIVA ?? 0) === 0)
       .reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
     const baseGravada = Math.max(base - exento, 0);
 
     // Alícuota(s) de la fila para la columna «%»: la tasa real de las líneas
     // (una sola) o «Varias» si la factura mezcla tasas; sin líneas, 16%.
-    const tasasFila = [...new Set(lineas.map((l) => Number(l.tasaIVA)).filter((t) => t > 0))]
+    const tasasFila = [...new Set(lineasPropias.map((l) => Number(l.tasaIVA)).filter((t) => t > 0))]
       .sort((a, b) => a - b);
     const etiquetaTasaF = tasasFila.length === 0
       ? (baseGravada > 0 ? '16%' : '')
@@ -155,8 +166,8 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
 
     // Forma 30 por alícuota desde las líneas congeladas de la factura: 8% →
     // casilla 5 (reducida), 31% → casilla 4 (adicional) y el resto → 3 (16%).
-    if (lineas.length > 0) {
-      lineas.forEach((l) => {
+    if (lineasPropias.length > 0) {
+      lineasPropias.forEach((l) => {
         const b = Number(l.subtotalLineaMonedaExt ?? 0);
         const i = Number(l.ivaLineaMonedaExt ?? 0);
         const t = Number(l.tasaIVA ?? 16);
@@ -165,7 +176,7 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
         else if (t > 0) { sumBaseGrav16 += b; sumIvaGrav16 += i; }
       });
     } else {
-      // Sin desglose de líneas: la base gravada se atribuye a la general 16%.
+      // Sin desglose de líneas propias: la base gravada se atribuye a la general 16%.
       sumBaseGrav16 += baseGravada; sumIvaGrav16 += iva;
     }
 
@@ -234,7 +245,9 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
     ['', '6', 'Total Ventas y Débitos Fiscal para efectos de Determinación', '', '', totalBaseDeterminacion, '', totalIvaGravadas],
     ['', '7', 'Ajustes a los Débitos Fiscales de períodos anteriores', '', '', '', '', 0],
     ['', '8', 'Certificados de Débitos Fiscales Exonerados', '', '', '', '', 0],
-    ['', '9', 'Total Débitos Fiscales', '', '', totalBaseDeterminacion, '', totalIvaGravadas]
+    ['', '9', 'Total Débitos Fiscales', '', '', totalBaseDeterminacion, '', totalIvaGravadas],
+    [],
+    ['', '', 'Ventas por Cuenta de Terceros (Art. 4 Reglamento LIVA)', '', '', sumTerceros, '', '']
   ];
 
   // Fusiones del resumen: títulos en la fila 2 y descripciones (c2-c4) por ítem.
@@ -255,7 +268,8 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
       ['6', 'Total Ventas y Débitos Fiscal para efectos de Determinación', fmtMoneda(totalBaseDeterminacion), fmtMoneda(totalIvaGravadas)],
       ['7', 'Ajustes a los Débitos Fiscales de períodos anteriores', '', fmtMoneda(0)],
       ['8', 'Certificados de Débitos Fiscales Exonerados', '', fmtMoneda(0)],
-      ['9', 'Total Débitos Fiscales', fmtMoneda(totalBaseDeterminacion), fmtMoneda(totalIvaGravadas)]
+      ['9', 'Total Débitos Fiscales', fmtMoneda(totalBaseDeterminacion), fmtMoneda(totalIvaGravadas)],
+      ['', 'Ventas por Cuenta de Terceros (Art. 4 Reglamento LIVA)', fmtMoneda(sumTerceros), '']
     ]
   };
 

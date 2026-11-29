@@ -70,14 +70,22 @@ const TASAS_IVA_RESUMEN = [8, 16, 31];
 // INMUTABILIDAD FISCAL: se leen los montos congelados en Bolívares (*MonedaExt).
 const desgloseVenta = (venta) => {
   const lineas = venta?.detalles?.$values || venta?.detalles || [];
-  const base = Number(venta?.subtotalMonedaExt ?? 0)
-    || lineas.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
+  // Honorarios por cuenta de terceros (Esquema A, Art. 10 LIVA / Art. 4 del
+  // Reglamento): NO son ingresos propios de la clínica, se excluyen de los
+  // totales propios del Libro de Ventas y se presentan en un bloque aparte.
+  const lineasPropias = lineas.filter((l) => !l?.esCuentaDeTerceros);
+  const lineasTerceros = lineas.filter((l) => l?.esCuentaDeTerceros);
+  const terceros = lineasTerceros.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
+  const hayTerceros = lineasPropias.length !== lineas.length;
+  const base = hayTerceros
+    ? lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0)
+    : (Number(venta?.subtotalMonedaExt ?? 0) || lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0));
   const iva = Number(venta?.ivaMonedaExt ?? 0);
   const total = Number(venta?.totalMonedaExt ?? 0) || base + iva;
-  const exento = lineas
+  const exento = lineasPropias
     .filter((l) => Number(l.tasaIVA ?? 0) === 0)
     .reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
-  return { base, exento, baseGravada: Math.max(base - exento, 0), iva, total };
+  return { base, exento, baseGravada: Math.max(base - exento, 0), iva, total, terceros };
 };
 
 // Tasas del desglose de un resumen Z (detalle persistido por alícuota del
@@ -265,9 +273,10 @@ export default function RegistroVentasFiscal() {
     acc.baseGravada += d.baseGravada;
     acc.iva += d.iva;
     acc.total += d.total;
+    acc.terceros += d.terceros;
     if (v.isAnulada) acc.anuladas += 1;
     return acc;
-  }, { documentos: 0, exento: 0, baseGravada: 0, iva: 0, total: 0, anuladas: 0 });
+  }, { documentos: 0, exento: 0, baseGravada: 0, iva: 0, total: 0, terceros: 0, anuladas: 0 });
 
   const totalesResumen = resumenes.reduce((acc, r) => {
     acc.documentos += 1;
@@ -285,6 +294,7 @@ export default function RegistroVentasFiscal() {
     baseGravada: totales.baseGravada + totalesResumen.baseGravada,
     iva: totales.iva + totalesResumen.iva,
     total: totales.total + totalesResumen.total,
+    terceros: totales.terceros,
     anuladas: totales.anuladas + totalesResumen.anuladas
   };
 
@@ -1562,6 +1572,7 @@ export default function RegistroVentasFiscal() {
               { etiqueta: 'Base Gravada (Bs.)', valor: totalesLibro.baseGravada, color: '#34d399' },
               { etiqueta: 'IVA Débito Fiscal (Bs.)', valor: totalesLibro.iva, color: '#fbbf24' },
               { etiqueta: 'Total Ventas (Bs.)', valor: totalesLibro.total, color: '#fff' },
+              { etiqueta: 'Ventas por Cuenta de Terceros (Bs.)', valor: totalesLibro.terceros, color: '#c4b5fd' },
               { etiqueta: 'Anuladas', valor: totalesLibro.anuladas, color: '#f87171' }
             ].map((c) => (
               <div key={c.etiqueta} style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '12px' }}>

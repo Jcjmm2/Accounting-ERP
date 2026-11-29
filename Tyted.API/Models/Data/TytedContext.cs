@@ -55,6 +55,8 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
         public DbSet<MaquinaFiscal> MaquinasFiscales { get; set; } = default!;
         /// <summary>Conceptos de operación (GASTO/VENTA/COMPRA) por empresa: puente al plan de cuentas.</summary>
         public DbSet<ConceptoOperacional> ConceptosOperacionales { get; set; } = default!;
+        /// <summary>Maestro de Médicos por empresa (Facturación por Cuenta de Terceros, Esquema A).</summary>
+        public DbSet<Medico> Medicos { get; set; } = default!;
 
         // --- CONTABILIDAD ---
         public DbSet<CuentaContable> CuentasContables { get; set; } = default!;
@@ -246,6 +248,7 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             // Indices multi-empresa (Fase 2)
             modelBuilder.Entity<Producto>().HasIndex(p => p.EmpresaId);
             modelBuilder.Entity<Cliente>().HasIndex(c => c.EmpresaId);
+            modelBuilder.Entity<Medico>().HasIndex(m => m.EmpresaId);
             modelBuilder.Entity<Proveedor>().HasIndex(p => p.EmpresaId);
             modelBuilder.Entity<Categoria>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<CuentaPorCobrar>().HasIndex(c => c.EmpresaId);

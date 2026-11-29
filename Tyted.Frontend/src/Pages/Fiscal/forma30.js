@@ -42,9 +42,15 @@ export const desgloseDebitos = (ventas = [], resumenes = []) => {
     if (v?.isAnulada) { anuladas += 1; return; }
     documentos += 1;
     const lineas = v?.detalles?.$values || v?.detalles || [];
-    const base = num(v?.subtotalMonedaExt)
-      || lineas.reduce((s, l) => s + num(l?.subtotalLineaMonedaExt), 0);
-    acumularLineas(lineas, base, num(v?.ivaMonedaExt), acc);
+    // Honorarios por cuenta de terceros (Esquema A, Art. 10 LIVA / Art. 4 del
+    // Reglamento): NO son ingresos propios de la clínica, se excluyen del
+    // débito fiscal de la Forma 30.
+    const lineasPropias = lineas.filter((l) => !l?.esCuentaDeTerceros);
+    const hayTerceros = lineasPropias.length !== lineas.length;
+    const base = hayTerceros
+      ? lineasPropias.reduce((s, l) => s + num(l?.subtotalLineaMonedaExt), 0)
+      : (num(v?.subtotalMonedaExt) || lineasPropias.reduce((s, l) => s + num(l?.subtotalLineaMonedaExt), 0));
+    acumularLineas(lineasPropias, base, num(v?.ivaMonedaExt), acc);
   });
 
   resumenes.forEach((r) => {

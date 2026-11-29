@@ -16,7 +16,17 @@ namespace Tyted.API.Models
         public string? Direccion { get; set; }
         public string? Telefono { get; set; }
         public string? Email { get; set; }
-        
+
+        // --- SECTOR SALUD: paciente unificado (Facturación Clínica) ---
+        // Un mismo registro de Cliente puede ser además Paciente; así se evita
+        // duplicar cuando el paciente es el mismo pagador fiscal (persona natural).
+        public bool EsPaciente { get; set; } = false;
+
+        [StringLength(50)]
+        public string? NumeroHistoriaClinica { get; set; }
+
+        public DateTime? FechaNacimiento { get; set; }
+
         // Configuración para el POS
         public bool PermitirCredito { get; set; } = false;
         public decimal LimiteCreditoUSD { get; set; } = 0;

@@ -285,6 +285,12 @@ namespace Tyted.API.Migrations
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("EsPaciente")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("FechaNacimiento")
+                        .HasColumnType("timestamp without time zone");
+
                     b.Property<decimal>("LimiteCreditoUSD")
                         .HasColumnType("decimal(18, 4)");
 
@@ -292,6 +298,10 @@ namespace Tyted.API.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<string>("NumeroHistoriaClinica")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<bool>("PermitirCredito")
                         .HasColumnType("boolean");
@@ -920,6 +930,52 @@ namespace Tyted.API.Migrations
                     b.HasIndex("EmpresaId", "EsPredeterminada", "Alias");
 
                     b.ToTable("MaquinasFiscales");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.Medico", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Activo")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("CuentaContablePasivo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Especialidad")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("NombreCompleto")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<decimal>("PorcentajeComisionClinica")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("RegistroMpps")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("Rif")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId");
+
+                    b.ToTable("Medicos");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.Moneda", b =>
@@ -1764,7 +1820,17 @@ namespace Tyted.API.Migrations
                     b.Property<int?>("AsientoContableId")
                         .HasColumnType("integer");
 
+                    b.Property<string>("CedulaHistoria")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<int>("ClienteId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("ContieneTerceros")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("CuentaCajaId")
                         .HasColumnType("integer");
 
                     b.Property<int>("EmpresaId")
@@ -1779,6 +1845,10 @@ namespace Tyted.API.Migrations
                     b.Property<DateTime>("FechaVenta")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<string>("FormatoEmision")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<bool>("IsAnulada")
                         .HasColumnType("boolean");
 
@@ -1788,8 +1858,15 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("IvaMonedaExt")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<int?>("MedicoTratanteId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("MetodoPago")
                         .HasColumnType("text");
+
+                    b.Property<string>("NumeroCartaAval")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("NumeroControl")
                         .HasMaxLength(20)
@@ -1806,6 +1883,9 @@ namespace Tyted.API.Migrations
                     b.Property<string>("Paciente")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<int?>("PacienteId")
+                        .HasColumnType("integer");
 
                     b.Property<int?>("PedidoId")
                         .HasColumnType("integer");
@@ -1876,14 +1956,31 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<bool>("EsCuentaDeTerceros")
+                        .HasColumnType("boolean");
+
                     b.Property<int?>("IdProductoUnidad")
                         .HasColumnType("integer");
 
                     b.Property<decimal>("IvaLineaMonedaExt")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<int?>("MedicoId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("MedicoNombre")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("MedicoRif")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<string>("NombreUnidad")
                         .HasColumnType("text");
+
+                    b.Property<decimal>("PorcentajeComisionClinica")
+                        .HasColumnType("decimal(18, 4)");
 
                     b.Property<decimal>("PrecioUnitarioMonedaBase")
                         .HasColumnType("decimal(18, 4)");

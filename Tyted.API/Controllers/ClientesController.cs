@@ -59,13 +59,30 @@ namespace Tyted.API.Controllers
             return NoContent();
         }
         [HttpGet]
-        public async Task<IActionResult> GetAll()
+        public async Task<IActionResult> GetAll([FromQuery] int? empresaId, [FromQuery] bool? soloPacientes)
         {
-            // Retorna los últimos 20 clientes registrados para que la tabla no esté vacía
-            var clientes = await _context.Clientes
-                .OrderByDescending(c => c.Id)
-                .Take(20)
-                .ToListAsync();
+            var query = _context.Clientes.AsQueryable();
+
+            // Aislamiento multiempresa opcional.
+            if (empresaId.HasValue)
+                query = query.Where(c => c.EmpresaId == empresaId.Value);
+
+            if (soloPacientes == true)
+            {
+                // Pacientes (personas naturales V-/E-/P-) y registros marcados
+                // explícitamente como pacientes del módulo clínico.
+                query = query.Where(c => c.EsPaciente
+                    || c.Rif.StartsWith("V") || c.Rif.StartsWith("v")
+                    || c.Rif.StartsWith("E") || c.Rif.StartsWith("e")
+                    || c.Rif.StartsWith("P") || c.Rif.StartsWith("p"));
+            }
+            else
+            {
+                // Retorna los últimos 20 clientes registrados para que la tabla no esté vacía
+                query = query.OrderByDescending(c => c.Id).Take(20);
+            }
+
+            var clientes = await query.ToListAsync();
             return Ok(clientes);
         }
         [HttpDelete("{id}")]
