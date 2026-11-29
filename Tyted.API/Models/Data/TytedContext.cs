@@ -154,8 +154,11 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                       .HasForeignKey(u => u.CodigoProd)
                       .OnDelete(DeleteBehavior.Restrict); 
             });
+            // Aislamiento multiempresa: el RIF es único DENTRO de cada empresa.
+            // (EmpresaId, Rif) permite el mismo RIF en empresas distintas y, como
+            // Rif es nullable, varios pacientes sin RIF (solo HC) pueden coexistir.
             modelBuilder.Entity<Cliente>()
-                .HasIndex(c => c.Rif)
+                .HasIndex(c => new { c.EmpresaId, c.Rif })
                 .IsUnique();
 
             modelBuilder.Entity<CuentaContable>()

@@ -1,8 +1,27 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
+// RIF de persona JURÍDICA (J-/G-) vs persona natural (V-/E-/P-).
+const esJuridico = (rif) => /^[JG]/.test(String(rif || '').trim().toUpperCase());
+
+// Rol unificado Cliente–Paciente (solo se muestra en empresas ERP_CLINICA).
+const rolDe = (c) => {
+    if (c.esPaciente) return c.numeroHistoriaClinica ? `Paciente HC-${c.numeroHistoriaClinica}` : 'Paciente';
+    if (esJuridico(c.rif)) return 'Jurídico / Aseguradora';
+    return 'Comercial';
+};
+
+const rolBadgeClase = (c) => {
+    if (c.esPaciente) return 'bg-emerald-100 text-emerald-700';
+    if (esJuridico(c.rif)) return 'bg-sky-100 text-sky-700';
+    return 'bg-gray-100 text-gray-500';
+};
+
 const Clientes = () => {
-    const { API_URL } = useContext(ConfigContext);
+    const { API_URL, empresaActiva } = useContext(ConfigContext);
+    const empresaId = Number(empresaActiva?.id ?? 1);
+    const tipoPerfil = empresaActiva?.tipoPerfil || 'CONTABLE';
+    const esClinica = tipoPerfil === 'ERP_CLINICA';
     const [clientes, setClientes] = useState([]);
     const [busqueda, setBusqueda] = useState('');
     const [_loading, setLoading] = useState(false);
@@ -14,7 +33,10 @@ const Clientes = () => {
         nombre: '',
         telefono: '',
         direccion: '',
-        permitirCredito: false
+        permitirCredito: false,
+        esPaciente: false,
+        numeroHistoriaClinica: '',
+        fechaNacimiento: ''
     });
 // --- FUNCIÓN PARA HEADERS CON TOKEN ---
     const getAuthHeaders = (incluirJson = true) => {
@@ -41,8 +63,8 @@ const Clientes = () => {
             setLoading(true);
             // Si no hay búsqueda, podrías tener un endpoint GET /api/Clientes o usar la búsqueda vacía si el back lo permite
             const url = busqueda.length > 0 
-                ? `${API_URL}/Clientes/buscar/${busqueda}` 
-                : `${API_URL}/Clientes`; // Asegúrate de tener un GET general o usa uno por defecto
+                ? `${API_URL}/Clientes/buscar/${encodeURIComponent(busqueda)}?empresaId=${empresaId}` 
+                : `${API_URL}/Clientes?empresaId=${empresaId}`;
             
             const res = await fetch(url, {
                 method: 'GET',
@@ -65,11 +87,14 @@ const Clientes = () => {
     const abrirEdicion = (cliente) => {
         setEditandoId(cliente.id);
         setNuevoCliente({
-            rif: cliente.rif,
-            nombre: cliente.nombre,
+            rif: cliente.rif || '',
+            nombre: cliente.nombre || '',
             telefono: cliente.telefono || '',
             direccion: cliente.direccion || '',
-            permitirCredito: cliente.permitirCredito || false
+            permitirCredito: cliente.permitirCredito || false,
+            esPaciente: cliente.esPaciente || false,
+            numeroHistoriaClinica: cliente.numeroHistoriaClinica || '',
+            fechaNacimiento: cliente.fechaNacimiento ? cliente.fechaNacimiento.slice(0, 10) : ''
         });
         setMostrarModal(true);
     };
@@ -77,7 +102,7 @@ const Clientes = () => {
     const cerrarModal = () => {
         setMostrarModal(false);
         setEditandoId(null);
-        setNuevoCliente({ rif: '', nombre: '', telefono: '', direccion: '', permitirCredito: false });
+        setNuevoCliente({ rif: '', nombre: '', telefono: '', direccion: '', permitirCredito: false, esPaciente: false, numeroHistoriaClinica: '', fechaNacimiento: '' });
     };
 
     // 3. GUARDAR (CREAR O EDITAR)
@@ -96,13 +121,19 @@ const Clientes = () => {
         const url = editandoId ? `${API_URL}/Clientes/${editandoId}` : `${API_URL}/Clientes`;
 
         try {
+            const payload = {
+                ...nuevoCliente,
+                id: editandoId || 0,
+                empresaId,
+                esPaciente: nuevoCliente.esPaciente || false,
+                numeroHistoriaClinica: nuevoCliente.numeroHistoriaClinica || null,
+                fechaNacimiento: nuevoCliente.fechaNacimiento || null
+            };
+
             const res = await fetch(url, {
                 method: metodo,
                 headers: getAuthHeaders(true),
-                body: JSON.stringify({ 
-                    ...nuevoCliente, 
-                    id: editandoId || 0 // El ID debe ir dentro del cuerpo también
-                })
+                body: JSON.stringify(payload)
             });
 
             if (res.ok) {
@@ -174,6 +205,7 @@ const Clientes = () => {
                             <th className="p-4 font-bold text-slate-600">Nombre / Razón Social</th>
                             <th className="p-4 font-bold text-slate-600">Teléfono</th>
                             <th className="p-4 font-bold text-slate-600">Crédito</th>
+                            {esClinica && <th className="p-4 font-bold text-slate-600">Rol</th>}
                             <th className="p-4 font-bold text-slate-600 text-center">Acciones</th>
                         </tr>
                     </thead>
@@ -188,30 +220,29 @@ const Clientes = () => {
                                         {c.permitirCredito ? '✅ APTO' : '❌ NO'}
                                     </span>
                                 </td>
+                                {esClinica && (
+                                    <td className="p-4">
+                                        <span className={`px-2 py-1 rounded-full text-[10px] font-black ${rolBadgeClase(c)}`}>
+                                            {rolDe(c)}
+                                        </span>
+                                    </td>
+                                )}
                                 <td className="p-4 text-center">
-                                    <button 
-                                        onClick={() => abrirEdicion(c)}
-                                        className="text-blue-600 hover:text-blue-800 font-bold text-sm bg-blue-50 px-3 py-1 rounded"
-                                    >
-                                        EDITAR
-                                    </button>
+                                    <div className="flex gap-2 justify-center">
+                                        <button 
+                                            onClick={() => abrirEdicion(c)}
+                                            className="text-blue-600 hover:text-blue-800 font-bold text-xs bg-blue-50 px-3 py-1.5 rounded transition-colors"
+                                        >
+                                            EDITAR
+                                        </button>
+                                        <button 
+                                            onClick={() => eliminarCliente(c.id)}
+                                            className="text-red-600 hover:text-red-800 font-bold text-xs bg-red-50 px-3 py-1.5 rounded transition-colors"
+                                        >
+                                            ELIMINAR
+                                        </button>
+                                    </div>
                                 </td>
-                                <td className="p-4 text-center">
-                                 <div className="flex gap-2 justify-center">
-                                 <button 
-                                    onClick={() => abrirEdicion(c)}
-                                    className="text-blue-600 hover:text-blue-800 font-bold text-xs bg-blue-50 px-3 py-1.5 rounded transition-colors"
-                                      >
-                                          EDITAR
-                                      </button>
-                                      <button 
-                                          onClick={() => eliminarCliente(c.id)}
-                                          className="text-red-600 hover:text-red-800 font-bold text-xs bg-red-50 px-3 py-1.5 rounded transition-colors"
-                                      >
-                                          ELIMINAR
-                                      </button>
-                                  </div>
-                              </td>
                             </tr>
                         ))}
                     </tbody>
@@ -267,6 +298,25 @@ const Clientes = () => {
                                     value={nuevoCliente.direccion}
                                     onChange={e => setNuevoCliente({...nuevoCliente, direccion: e.target.value})}/>
                             </div>
+
+                            {esClinica && (
+                                <div className="space-y-4 border-t border-slate-100 pt-3 mt-2">
+                                    <label className="flex items-center gap-2 cursor-pointer">
+                                        <input type="checkbox" className="w-4 h-4"
+                                            checked={nuevoCliente.esPaciente}
+                                            onChange={e => setNuevoCliente({...nuevoCliente, esPaciente: e.target.checked})}/>
+                                        <span className="text-sm font-bold text-slate-700">Es Paciente (módulo clínico)</span>
+                                    </label>
+
+                                    <div>
+                                        <label className="text-[10px] font-black text-slate-500 uppercase">N° Historia Clínica</label>
+                                        <input type="text" className="w-full p-2 border rounded-lg"
+                                            placeholder="HC-0001"
+                                            value={nuevoCliente.numeroHistoriaClinica}
+                                            onChange={e => setNuevoCliente({...nuevoCliente, numeroHistoriaClinica: e.target.value})}/>
+                                    </div>
+                                </div>
+                            )}
 
                             <div className="flex gap-3 pt-2">
                                 <button type="button" onClick={cerrarModal} 

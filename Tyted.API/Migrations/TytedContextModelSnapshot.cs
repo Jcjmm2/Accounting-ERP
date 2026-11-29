@@ -307,7 +307,6 @@ namespace Tyted.API.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<string>("Rif")
-                        .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
@@ -318,7 +317,7 @@ namespace Tyted.API.Migrations
 
                     b.HasIndex("EmpresaId");
 
-                    b.HasIndex("Rif")
+                    b.HasIndex("EmpresaId", "Rif")
                         .IsUnique();
 
                     b.ToTable("Clientes");

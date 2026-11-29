@@ -22,10 +22,23 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("buscar/{termino}")]
-        public async Task<IActionResult> Buscar(string termino)
+        public async Task<IActionResult> Buscar(string termino, [FromQuery] int? empresaId)
         {
-            // Busca por RIF o Nombre para agilidad en el POS
-            var clientes = await _context.Clientes
+            // Busca por RIF o Nombre para agilidad en el POS.
+            if (string.IsNullOrWhiteSpace(termino))
+                return Ok(new List<Cliente>());
+
+            IQueryable<Cliente> query = _context.Clientes;
+
+            // Aislamiento multiempresa opcional: si la clínica lo envía, se filtra
+            // estrictamente por empresa (aislamiento estricto).
+            if (empresaId.HasValue)
+            {
+                await _access.ValidarAccesoAsync(User, empresaId.Value);
+                query = query.Where(c => c.EmpresaId == empresaId.Value);
+            }
+
+            var clientes = await query
                 .Where(c => c.Rif.Contains(termino) || c.Nombre.Contains(termino))
                 .Take(5)
                 .ToListAsync();
@@ -34,8 +47,26 @@ namespace Tyted.API.Controllers
         [HttpPost]
         public async Task<IActionResult> Crear([FromBody] Cliente cliente)
         {
-            if (await _context.Clientes.AnyAsync(c => c.Rif == cliente.Rif))
-                return BadRequest("El RIF ya está registrado");
+            if (cliente == null) return BadRequest("Datos inválidos.");
+
+            cliente.Rif = string.IsNullOrWhiteSpace(cliente.Rif) ? null : cliente.Rif.Trim().ToUpperInvariant();
+            cliente.Nombre = (cliente.Nombre ?? string.Empty).Trim();
+
+            if (string.IsNullOrWhiteSpace(cliente.Nombre))
+                return BadRequest(new { message = "El nombre o razón social es obligatorio." });
+
+            // Unificación Cliente–Paciente: un paciente puede registrarse sin RIF
+            // si aporta N° de Historia Clínica (Rif es nullable en BD; el índice
+            // único compuesto (EmpresaId, Rif) permite múltiples NULL por empresa).
+            if (cliente.Rif == null && string.IsNullOrWhiteSpace(cliente.NumeroHistoriaClinica))
+                return BadRequest(new { message = "Indique el RIF o el N° de Historia Clínica." });
+
+            await _access.ValidarAccesoAsync(User, cliente.EmpresaId);
+
+            // Duplicado de RIF validado POR EMPRESA (solo cuando hay RIF: NULL no colisiona).
+            if (cliente.Rif != null &&
+                await _context.Clientes.AnyAsync(c => c.Rif == cliente.Rif && c.EmpresaId == cliente.EmpresaId))
+                return BadRequest("El RIF ya está registrado para esta empresa.");
 
             _context.Clientes.Add(cliente);
             await _context.SaveChangesAsync();
@@ -46,17 +77,28 @@ namespace Tyted.API.Controllers
         {
             if (id != cliente.Id) return BadRequest("El ID del cliente no coincide");
 
-            _context.Entry(cliente).State = EntityState.Modified;
+            var existente = await _context.Clientes.FindAsync(id);
+            if (existente == null) return NotFound("El cliente no existe.");
 
-            try {
-                await _context.SaveChangesAsync();
-            }
-            catch (DbUpdateConcurrencyException) {
-                if (!_context.Clientes.Any(e => e.Id == id)) return NotFound();
-                else throw;
-            }
+            await _access.ValidarAccesoAsync(User, existente.EmpresaId);
 
-            return NoContent();
+            // Datos maestros. El RIF y la EmpresaId NO se modifican (integridad
+            // contable/fiscal y aislamiento multiempresa).
+            if (!string.IsNullOrWhiteSpace(cliente.Nombre))
+                existente.Nombre = cliente.Nombre.Trim();
+            existente.Direccion = cliente.Direccion;
+            existente.Telefono = cliente.Telefono;
+            existente.Email = cliente.Email;
+            existente.PermitirCredito = cliente.PermitirCredito;
+            existente.LimiteCreditoUSD = cliente.LimiteCreditoUSD;
+
+            // --- SECTOR SALUD: campos clínicos de la unificación Cliente–Paciente ---
+            existente.EsPaciente = cliente.EsPaciente;
+            existente.NumeroHistoriaClinica = cliente.NumeroHistoriaClinica;
+            existente.FechaNacimiento = cliente.FechaNacimiento;
+
+            await _context.SaveChangesAsync();
+            return Ok(new { message = "Cliente actualizado correctamente." });
         }
         [HttpGet]
         public async Task<IActionResult> GetAll([FromQuery] int? empresaId, [FromQuery] bool? soloPacientes)
@@ -65,7 +107,10 @@ namespace Tyted.API.Controllers
 
             // Aislamiento multiempresa opcional.
             if (empresaId.HasValue)
+            {
+                await _access.ValidarAccesoAsync(User, empresaId.Value);
                 query = query.Where(c => c.EmpresaId == empresaId.Value);
+            }
 
             if (soloPacientes == true)
             {
@@ -94,6 +139,8 @@ namespace Tyted.API.Controllers
             {
                 return NotFound("El cliente no existe.");
             }
+
+            await _access.ValidarAccesoAsync(User, cliente.EmpresaId);
 
             try
             {

@@ -264,14 +264,20 @@ export default function FacturacionClinica() {
   // =========================================================================
   const altaCliente = async () => {
     const nombre = clienteNuevo.nombre.trim();
-    const rif = clienteNuevo.rif.trim();
+    const rif = clienteNuevo.rif.trim().toUpperCase();
     if (!nombre || !rif) { alert('Indique nombre/razón social y RIF del cliente.'); return; }
+    // Persona natural (V-/E-/P-): el mismo registro unifica Cliente y Paciente.
+    const esNatural = /^[VEP]/.test(rif);
     setGuardandoCliente(true);
     try {
-      const r = await fetch(API_URL + '/Clientes', { method: 'POST', headers: headers(), body: JSON.stringify({ nombre, rif, empresaId }) });
+      const r = await fetch(API_URL + '/Clientes', {
+        method: 'POST', headers: headers(),
+        body: JSON.stringify({ nombre, rif, empresaId, esPaciente: esNatural })
+      });
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
       const nuevo = await r.json();
       setClientes((prev) => [...prev, nuevo]);
+      if (esNatural) setPacientes((prev) => [...prev, nuevo]);
       setClienteFiscal({ id: nuevo.id, rif: nuevo.rif, nombre: nuevo.nombre });
       setModalCliente(false);
       setClienteNuevo({ nombre: '', rif: '' });
@@ -293,8 +299,9 @@ export default function FacturacionClinica() {
 
   const altaPaciente = async () => {
     const nombre = pacienteNuevo.nombre.trim();
-    const rif = pacienteNuevo.rif.trim();
-    if (!nombre || !rif) { alert('Indique el nombre y el RIF (V-/E-/P-) del paciente.'); return; }
+    const rif = pacienteNuevo.rif.trim().toUpperCase();
+    const hc = pacienteNuevo.numeroHistoriaClinica.trim();
+    if (!nombre || (!rif && !hc)) { alert('Indique el nombre y el RIF (V-/E-/P-) o el N° de Historia Clínica del paciente.'); return; }
     setGuardandoPaciente(true);
     try {
       const r = await fetch(API_URL + '/Clientes', {
@@ -302,12 +309,13 @@ export default function FacturacionClinica() {
         body: JSON.stringify({
           nombre, rif, empresaId,
           esPaciente: true,
-          numeroHistoriaClinica: pacienteNuevo.numeroHistoriaClinica.trim() || null
+          numeroHistoriaClinica: hc || null
         })
       });
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
       const nuevo = await r.json();
       setPacientes((prev) => [...prev, nuevo]);
+      if (rif) setClientes((prev) => [...prev, nuevo]);
       seleccionarPaciente(nuevo.id);
       setModalPaciente(false);
       setPacienteNuevo({ nombre: '', rif: '', numeroHistoriaClinica: '' });
@@ -390,6 +398,25 @@ export default function FacturacionClinica() {
     if (esCredito && (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL)) { alert('No se puede otorgar crédito al Cliente Eventual.'); return; }
     if (!esCredito && totalPagadoBase < totalBase - 0.005) { alert('Pago insuficiente.'); return; }
 
+    // Unificación Cliente–Paciente: auto-vincula el paciente cuando el pagador es
+    // persona natural y bloquea el envío si el pagador es jurídico sin paciente.
+    let pacienteFinalId = pacienteId;
+    let pacienteFinal = paciente;
+    let cedulaFinal = cedulaHistoria;
+
+    if (!pacienteFinalId && clienteFiscal && clienteFiscal.id !== CLIENTE_EVENTUAL && !esJuridico(clienteFiscal.rif)) {
+      const vinculado = pacientes.find((x) => Number(x.id) === Number(clienteFiscal.id))
+        || clientes.find((x) => Number(x.id) === Number(clienteFiscal.id));
+      pacienteFinalId = clienteFiscal.id;
+      pacienteFinal = clienteFiscal.nombre;
+      cedulaFinal = vinculado?.numeroHistoriaClinica || clienteFiscal.rif || '';
+    }
+
+    if (esJuridico(clienteFiscal?.rif) && !pacienteFinalId) {
+      alert('El pagador es persona jurídica (J-/G-): seleccione un paciente antes de finalizar la venta.');
+      return;
+    }
+
     const detallesPayload = carrito.map((l) => {
       const esTerceros = esCuentaDeTerceros(l);
       return {
@@ -417,9 +444,9 @@ export default function FacturacionClinica() {
       tipoMoneda: 'USD', tasaDia: num(tasa), tasaDeCambio: num(tasa), metodoPago, isAnulada: false,
       totalMonedaBase: totalBase, totalMonedaExt: totalExt, subtotalMonedaBase: subtotalBase,
       ivaMonedaBase: ivaBase, subtotalMonedaExt: subtotalExt, ivaMonedaExt: ivaExt,
-      paciente: paciente || null,
-      pacienteId: pacienteId ? Number(pacienteId) : null,
-      cedulaHistoria: cedulaHistoria || null,
+      paciente: pacienteFinal || null,
+      pacienteId: pacienteFinalId ? Number(pacienteFinalId) : null,
+      cedulaHistoria: cedulaFinal || null,
       medicoTratanteId: medicoTratanteId ? Number(medicoTratanteId) : null,
       numeroCartaAval: cartaAval || null,
       cuentaCajaId: (!esCredito && cuentaCajaId) ? Number(cuentaCajaId) : null,
@@ -433,7 +460,7 @@ export default function FacturacionClinica() {
       const r = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
       if (!r.ok) { const t = await r.text(); alert('Error al registrar la venta: ' + t); return; }
       const venta = await r.json();
-      imprimir(venta, { paciente, cedulaHistoria, medicoTratanteNombre, cartaAval, cliente: clienteFiscal, esCredito });
+      imprimir(venta, { paciente: pacienteFinal, cedulaHistoria: cedulaFinal, medicoTratanteNombre, cartaAval, cliente: clienteFiscal, esCredito });
       setCarrito([]); setClienteFiscal(null);
       setPacienteId(''); setPaciente(''); setCedulaHistoria(''); setMedicoTratanteId(''); setCartaAval('');
       setPagos({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
@@ -543,7 +570,7 @@ export default function FacturacionClinica() {
             <label style={{ fontSize: '0.72rem', color: C.mute }}>Paciente (desde BD)</label>
             <select value={pacienteId} onChange={(e) => seleccionarPaciente(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
               <option value="">— Buscar paciente —</option>
-              {pacientes.map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.rif}){p.numeroHistoriaClinica ? ' · HC ' + p.numeroHistoriaClinica : ''}</option>)}
+              {pacientes.filter((p) => !esJuridico(p.rif)).map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.rif || 'S/RIF'}){p.numeroHistoriaClinica ? ' · HC ' + p.numeroHistoriaClinica : ''}</option>)}
             </select>
             <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
               <button onClick={pacienteIgualPagador} style={{ ...bEstilo(C.azul), fontSize: '0.7rem', padding: '5px 8px' }}>👤 Paciente = Pagador</button>

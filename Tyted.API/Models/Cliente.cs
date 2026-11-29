@@ -7,8 +7,8 @@ namespace Tyted.API.Models
         [Key]
         public int Id { get; set; }
         
-        [Required, StringLength(20)]
-        public string Rif { get; set; } = string.Empty; // Ejemplo: V123456789
+        [StringLength(20)]
+        public string? Rif { get; set; } // Ejemplo: V123456789 (nullable: paciente puede registrarse con solo N° HC)
         
         [Required, StringLength(200)]
         public string Nombre { get; set; } = string.Empty;
