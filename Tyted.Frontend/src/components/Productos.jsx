@@ -44,6 +44,30 @@ const Productos = () => {
     });
     const [conceptosOperacionales, setConceptosOperacionales] = useState([]);
 
+    const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+    const crearFormVacio = () => ({
+        codigoProd: '',
+        descripcion: '',
+        idTasaIVA: '',
+        idCategoria: '',
+        idUnidad: '',
+        nombreUnidad: '',
+        tipoArt: 'Bien',
+        stockMinimo: 0,
+        codigoBarras: '',
+        manejaImpuestoLicor: false,
+        impuestoLicorPorcentaje: 0,
+        permiteDesglose: false,
+        unidades: [],
+        isNew: true,
+        naturalezaItem: 'PRODUCTO',
+        controlaInventario: true,
+        conceptoOperacionalId: '',
+        costoServicioBase: 0,
+        porcentajeMargenDefecto: 0,
+    });
+
     // Asegúrate de llamarlo en el useEffect inicial
     useEffect(() => {
         const cargarTodo = async () => {
@@ -168,31 +192,40 @@ const Productos = () => {
     };
 
     const abrirEditar = (p) => {
-        const unidadPrincipal = p.unidadesDeVenta?.[0] || {};
+        const listaUnidades = p.unidadesDeVenta?.$values || p.unidadesDeVenta || [];
+        const unidadPrincipal = listaUnidades[0] || {};
+        const naturaleza = p.naturalezaItem
+            || p.NaturalezaItem
+            || (p.esServicio || p.tipoArt === 'Servicio' ? 'SERVICIO' : 'PRODUCTO');
+
         setProductoForm({
             codigoProd: p.codigoProd,
             descripcion: p.descripcion,
-            idTasaIVA: p.idTasaIVA,
-            idCategoria: p.idCategoria,
-            idUnidad: unidadPrincipal.idUnidad || unidadPrincipal.IdUnidad  || '',
-            nombreUnidad: unidadPrincipal.nombreUnidad || unidadPrincipal.NombreUnidadb || '',
-            tipoArt: p.tipoArt || 'Bien',
-            stockMinimo: p.stockMinimo,
+            idTasaIVA: p.idTasaIVA ?? '',
+            idCategoria: p.idCategoria ?? '',
+            idUnidad: unidadPrincipal.idUnidad || unidadPrincipal.IdUnidad || '',
+            nombreUnidad: unidadPrincipal.nombreUnidad || unidadPrincipal.NombreUnidad || '',
+            tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio',
+            stockMinimo: p.stockMinimo ?? 0,
             codigoBarras: p.codigoBarras || '',
-            manejaImpuestoLicor: p.manejaImpuestoLicor || false,
+            manejaImpuestoLicor: Boolean(p.manejaImpuestoLicor),
             impuestoLicorPorcentaje: p.impuestoLicorPorcentaje || 0,
-            permiteDesglose: p.permiteDesglose || false,
+            permiteDesglose: Boolean(p.permiteDesglose),
+            naturalezaItem: naturaleza,
+            controlaInventario: p.controlaInventario ?? (naturaleza === 'PRODUCTO'),
+            conceptoOperacionalId: p.conceptoOperacionalId ?? p.ConceptoOperacionalId ?? '',
+            costoServicioBase: Number(p.costoServicioBase ?? p.CostoServicioBase ?? 0),
+            porcentajeMargenDefecto: Number(p.porcentajeMargenDefecto ?? p.PorcentajeMargenDefecto ?? 0),
             isNew: false,
-            // Mapeamos lo que viene del server a la estructura del formulario
-            unidades: p.unidadesDeVenta.map(u => ({
+            unidades: listaUnidades.map(u => ({
                 idProductoUnidad: u.idProductoUnidad,
                 idUnidad: u.idUnidad || u.IdUnidad,
-                nombreUnidad: u.nombreUnidad,
+                nombreUnidad: u.nombreUnidad || u.NombreUnidad || '',
                 CodigoBarras: u.CodigoBarras || u.codigoBarras || '',
-                cantidadEquivalente: u.cantidadEquivalente,
-                precio1: u.precioMonedaBase || u.PrecioMonedaBase || 0,
-                precio2: u.precio2MonedaBase || u.Precio2MonedaBase || 0,
-                precio3: u.precio3MonedaBase || u.Precio3MonedaBase || 0
+                cantidadEquivalente: u.cantidadEquivalente ?? 1,
+                precio1: u.precioMonedaBase ?? u.PrecioMonedaBase ?? 0,
+                precio2: u.precio2MonedaBase ?? u.Precio2MonedaBase ?? 0,
+                precio3: u.precio3MonedaBase ?? u.Precio3MonedaBase ?? 0
             }))
         });
         setModalAbierto(true);
@@ -201,6 +234,9 @@ const Productos = () => {
     const agregarUnidadVenta = () => {
         // Al agregar una nueva presentación, por defecto selecciona la primera unidad del catálogo si existe
         const unidadDefault = unidadesMedida[0] || { idUnidad: '', nombreUnidad: '' };
+        const precioSugeridoComida = productoForm.naturalezaItem === 'COMIDA'
+            ? round2(Number(productoForm.costoServicioBase || 0) * (1 + Number(productoForm.porcentajeMargenDefecto || 0) / 100))
+            : 0;
         setProductoForm({
             ...productoForm,
             unidades: [
@@ -210,7 +246,7 @@ const Productos = () => {
                     nombreUnidad: unidadDefault.nombreUnidad,
                     ProductoUnidadCodigoBarras: unidadDefault.CodigoBarras || '',
                     cantidadEquivalente: 1,
-                    precio1: 0,
+                    precio1: precioSugeridoComida,
                     precio2: 0,
                     precio3: 0
                 }
@@ -241,6 +277,25 @@ const Productos = () => {
         }));
     };
 
+    const actualizarCostoMargenComida = (campo, valor) => {
+        const numVal = valor === '' ? 0 : parseFloat(valor) || 0;
+        setProductoForm(prev => {
+            const costo = campo === 'costoServicioBase' ? numVal : Number(prev.costoServicioBase || 0);
+            const margen = campo === 'porcentajeMargenDefecto' ? numVal : Number(prev.porcentajeMargenDefecto || 0);
+            const precioCalculado = round2(costo * (1 + margen / 100));
+
+            const nuevasUnidades = [...prev.unidades];
+            if (nuevasUnidades.length > 0) {
+                nuevasUnidades[0] = { ...nuevasUnidades[0], precio1: precioCalculado };
+            }
+
+            return {
+                ...prev,
+                [campo]: valor,
+                unidades: nuevasUnidades
+            };
+        });
+    };
     const guardarCambios = async () => {
         // Validación básica
         if (!productoForm.idCategoria || productoForm.idCategoria === "0") {
@@ -249,6 +304,14 @@ const Productos = () => {
         }
         if (!productoForm.conceptoOperacionalId) {
             alert("❌ Debe seleccionar un Concepto Operacional válido");
+            return;
+        }
+        if (!productoForm.unidades || productoForm.unidades.length === 0) {
+            alert("❌ Debe agregar al menos una presentación de venta y precio.");
+            return;
+        }
+        if (productoForm.unidades.some(u => !u.idUnidad)) {
+            alert("❌ Seleccione la unidad de medida en todas las presentaciones.");
             return;
         }
 
@@ -450,16 +513,7 @@ const Productos = () => {
                     </button>
                     <button 
                         onClick={() => {
-                            setProductoForm({ 
-                                codigoProd: '', 
-                                descripcion: '', 
-                                idTasaIVA: '',
-                                idCategoria: '', 
-                                tipoArt: 'Bien', 
-                                stockMinimo: 0, 
-                                unidades: [], 
-                                isNew: true 
-                            });
+                            setProductoForm(crearFormVacio());
                             setModalAbierto(true);
                         }}
                         className="btn-primary" 
@@ -637,130 +691,81 @@ const Productos = () => {
                             {/* CATEGORÍA */}
                             <div className="form-group">
                                 <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Categoría</label>
-                                <select 
-                                    value={productoForm.idCategoria} 
-                                    onChange={e => setProductoForm({...productoForm, idCategoria: e.target.value})} 
-                                    className="form-input"
-                                    style={{ width: '100%' }}
-                                >
-                                    <option value="">Seleccione...</option>
-                                    {categorias.map(cat => (
-                                        <option key={cat.idCategoria} value={cat.idCategoria}>
-                                            {cat.nombreCategoria || cat.nombre} 
-                                        </option>
-                                    ))}
-                                </select>
-                                {/* 🆕 AQUÍ AGREGAMOS EL BOTÓN DE CONFIGURAR UNIDADES */}
-                                <div style={{display:'flex', alignItems:'center'}}>
+                                <div style={{ display: 'flex', alignItems: 'center' }}>
                                     <select 
-                                        value={productoForm.idUnidad || ""} 
-                                        onChange={(e) => {
-                                            // Lógica para unidad principal... (se mantiene igual)
-                                            const idSel = parseInt(e.target.value);
-                                            const uInfo = unidadesMedida.find(u => (u.idUnidad || u.IdUnidad) === idSel);
-                                            setProductoForm(prev => {
-                                                const nuevas = [...prev.unidades];
-                                                if(nuevas.length>0) {
-                                                    nuevas[0] = { ...nuevas[0], idUnidad: idSel, nombreUnidad: uInfo?.nombreUnidad || '' };
-                                                }
-                                                return { ...prev, idUnidad: idSel, nombreUnidad: uInfo?.nombreUnidad || '', unidades: nuevas };
-                                            });
-                                        }}
+                                        value={productoForm.idCategoria} 
+                                        onChange={e => setProductoForm({...productoForm, idCategoria: e.target.value})} 
                                         className="form-input"
                                         style={{ flex: 1 }}
                                     >
-                                        <option value="">U. Principal...</option>
-                                        {unidadesMedida.map(u => <option key={u.idUnidad||u.IdUnidad} value={u.idUnidad||u.IdUnidad}>{u.nombre||u.nombreUnidad}</option>)}
+                                        <option value="">Seleccione...</option>
+                                        {categorias.map(cat => (
+                                            <option key={cat.idCategoria} value={cat.idCategoria}>
+                                                {cat.nombreCategoria || cat.nombre} 
+                                            </option>
+                                        ))}
                                     </select>
-                                    {/* BOTÓN ENGRANAJE */}
                                     <button 
-                                        onClick={() => setModalUnidadesOpen(true)}
-                                        title="Gestionar lista de unidades"
-                                        style={{ marginLeft:'5px', cursor:'pointer', border:'1px solid #ccc', background:'#f0f0f0', borderRadius:'4px', padding:'5px' }}
+                                        onClick={() => setModalCategoriasOpen(true)}
+                                        title="Gestionar lista de categorías"
+                                        style={{ marginLeft: '5px', cursor: 'pointer', border: '1px solid #ccc', background: '#f0f0f0', borderRadius: '4px', padding: '5px' }}
                                     >
                                         ⚙️
                                     </button>
-                               </div>
-                               {/* CATEGORÍA CON BOTÓN DE GESTIÓN */}
-                               <div className="form-group">
-                                   <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Categoría</label>
-                                   <div style={{ display: 'flex', alignItems: 'center' }}>
-                                       <select 
-                                           value={productoForm.idCategoria} 
-                                           onChange={e => setProductoForm({...productoForm, idCategoria: e.target.value})} 
-                                           className="form-input"
-                                           style={{ flex: 1 }}
-                                       >
-                                           <option value="">Seleccione...</option>
-                                           {categorias.map(cat => (
-                                               <option key={cat.idCategoria} value={cat.idCategoria}>
-                                                   {cat.nombreCategoria || cat.nombre} 
-                                               </option>
-                                           ))}
-                                       </select>
-        
-                                       {/* BOTÓN ENGRANAJE PARA CATEGORÍAS */}
-                                       <button 
-                                           onClick={() => setModalCategoriasOpen(true)}
-                                           title="Gestionar lista de categorías"
-                                           style={{ 
-                                               marginLeft: '5px', 
-                                               cursor: 'pointer', 
-                                               border: '1px solid #ccc', 
-                                               background: '#f0f0f0', 
-                                               borderRadius: '4px', 
-                                               padding: '5px' 
-                                           }}
-                                       >
-                                           ⚙️
-                                       </button>
-                                   </div>
-                               </div>
+                                </div>
                             </div>
 
                             {/* UNIDAD DE MEDIDA PRINCIPAL */}
                             <div className="form-group">
                                 <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Unidad Principal</label>
-                                <select
-                                    value={productoForm.idUnidad || ""} 
-                                    onChange={(e) => {
-                                        const idSel = parseInt(e.target.value);
-                                        if (!idSel) return;
+                                <div style={{ display: 'flex', alignItems: 'center' }}>
+                                    <select
+                                        value={productoForm.idUnidad || ""} 
+                                        onChange={(e) => {
+                                            const idSel = parseInt(e.target.value);
+                                            if (!idSel) return;
 
-                                        const unidadDB = unidadesMedida.find(u => (u.idUnidad || u.IdUnidad) === idSel);
-                                        const nuevoNombre = unidadDB ? (unidadDB.nombre || unidadDB.Nombre || unidadDB.nombreUnidad || "").toUpperCase() : '';
+                                            const unidadDB = unidadesMedida.find(u => (u.idUnidad || u.IdUnidad) === idSel);
+                                            const nuevoNombre = unidadDB ? (unidadDB.nombre || unidadDB.Nombre || unidadDB.nombreUnidad || "").toUpperCase() : '';
 
-                                        setProductoForm(prev => {
-                                            let nuevasUnidades = [...(prev.unidades || [])];
-                
-                                            // Si ya existen filas, la primera (índice 0) siempre es la base
-                                            if (nuevasUnidades.length > 0) {
-                                                nuevasUnidades[0] = {
-                                                    ...nuevasUnidades[0],
+                                            setProductoForm(prev => {
+                                                let nuevasUnidades = [...(prev.unidades || [])];
+
+                                                if (nuevasUnidades.length > 0) {
+                                                    nuevasUnidades[0] = {
+                                                        ...nuevasUnidades[0],
+                                                        idUnidad: idSel,
+                                                        nombreUnidad: nuevoNombre,
+                                                        cantidadEquivalente: 1
+                                                    };
+                                                }
+
+                                                return {
+                                                    ...prev,
                                                     idUnidad: idSel,
                                                     nombreUnidad: nuevoNombre,
-                                                    cantidadEquivalente: 1 // La principal siempre es la base
+                                                    unidades: nuevasUnidades
                                                 };
-                                            }
-
-                                            return {
-                                                ...prev,
-                                                idUnidad: idSel,
-                                                nombreUnidad: nuevoNombre,
-                                                unidades: nuevasUnidades
-                                            };
-                                        });
-                                    }}
-                                    className="form-input"
-                                    style={{ width: '100%' }}
-                                >
-                                    <option value="">Seleccione...</option>
-                                    {unidadesMedida.map(u => (
-                                        <option key={u.idUnidad || u.IdUnidad} value={u.idUnidad || u.IdUnidad}>
-                                            {u.nombre || u.Nombre || u.nombreUnidad}
-                                        </option>
-                                    ))}
-                                </select>
+                                            });
+                                        }}
+                                        className="form-input"
+                                        style={{ flex: 1 }}
+                                    >
+                                        <option value="">Seleccione...</option>
+                                        {unidadesMedida.map(u => (
+                                            <option key={u.idUnidad || u.IdUnidad} value={u.idUnidad || u.IdUnidad}>
+                                                {u.nombre || u.Nombre || u.nombreUnidad}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <button 
+                                        onClick={() => setModalUnidadesOpen(true)}
+                                        title="Gestionar lista de unidades"
+                                        style={{ marginLeft: '5px', cursor: 'pointer', border: '1px solid #ccc', background: '#f0f0f0', borderRadius: '4px', padding: '5px' }}
+                                    >
+                                        ⚙️
+                                    </button>
+                                </div>
                             </div>
 
                             {/* NATURALEZA CLÍNICA */}
@@ -822,6 +827,63 @@ const Productos = () => {
                             </div>
                         </div>
 
+{productoForm.naturalezaItem === 'COMIDA' && (
+    <div style={{
+        display: 'grid',
+        gridTemplateColumns: '1fr 1fr 1fr',
+        gap: '12px',
+        padding: '14px',
+        backgroundColor: '#fffbeb',
+        border: '1px solid #fde68a',
+        borderRadius: '8px',
+        marginBottom: '20px'
+    }}>
+        <div className="form-group">
+            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#92400e' }}>
+                Costo Servicio Tercero ($)
+            </label>
+            <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={productoForm.costoServicioBase}
+                onChange={e => actualizarCostoMargenComida('costoServicioBase', e.target.value)}
+                className="form-input"
+                style={{ width: '100%' }}
+                placeholder="0.00"
+            />
+        </div>
+
+        <div className="form-group">
+            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#92400e' }}>
+                % Margen por Defecto (0 = al costo)
+            </label>
+            <input
+                type="number"
+                step="0.5"
+                min="0"
+                value={productoForm.porcentajeMargenDefecto}
+                onChange={e => actualizarCostoMargenComida('porcentajeMargenDefecto', e.target.value)}
+                className="form-input"
+                style={{ width: '100%' }}
+                placeholder="0"
+            />
+        </div>
+
+        <div className="form-group">
+            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#065f46' }}>
+                Precio Venta Sugerido ($)
+            </label>
+            <input
+                type="text"
+                readOnly
+                value={`$${round2(Number(productoForm.costoServicioBase || 0) * (1 + Number(productoForm.porcentajeMargenDefecto || 0) / 100)).toFixed(2)}`}
+                className="form-input"
+                style={{ width: '100%', backgroundColor: '#ecfdf5', fontWeight: 'bold', color: '#065f46' }}
+            />
+        </div>
+    </div>
+)}
                         <hr style={{ margin: '25px 0', border: '0', borderTop: '1px solid #e2e8f0' }} />
 
                         {/* SECCIÓN DE PRECIOS */}
