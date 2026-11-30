@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useContext, useRef } from 'react';
+import { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -31,6 +31,81 @@ const esJuridico = (rif) => /^[JG]/.test(String(rif || '').trim().toUpperCase())
 
 const nuevoUid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 
+// Capacidad física calibrada para Forma Libre de Clínica Cacer (entre membrete superior y pie de imprenta)
+const CAPACIDAD_LINEAS_FORMA_LIBRE = 16;
+
+// Incrementa un N° de Control con formato "00-016160" -> "00-016161" preservando ceros a la izquierda
+const incrementarControl = (controlBase, offset) => {
+  const limpio = String(controlBase || '').trim();
+  const match = limpio.match(/^(.*?)(\d+)$/);
+  if (!match) return limpio ? `${limpio}-${offset + 1}` : '';
+  const [, prefijo, digitos] = match;
+  const siguiente = String(Number(digitos) + offset).padStart(digitos.length, '0');
+  return `${prefijo}${siguiente}`;
+};
+
+// Divide el carrito en N facturas independientes de 1 sola página (Art. 33 PA SNAT/2011/0071)
+const particionarCarritoEnFacturas = (itemsCarrito, categoriaDeFn, tasaVal, esFormaLibre = true) => {
+  if (!itemsCarrito.length) return [];
+  const ordenCat = { servicio: 1, farmacia: 2, hospedaje: 3, comida: 4, honorario: 5 };
+  const ordenados = [...itemsCarrito].sort((a, b) => (ordenCat[categoriaDeFn(a)] || 9) - (ordenCat[categoriaDeFn(b)] || 9));
+
+  if (!esFormaLibre) {
+    return [calcularTotalesLote(ordenados, categoriaDeFn, tasaVal)];
+  }
+
+  const lotes = [];
+  let loteActual = [];
+  let lineasUsadas = 0;
+  let ultimaCategoria = null;
+
+  for (const item of ordenados) {
+    const cat = categoriaDeFn(item);
+    const esNuevaSeccion = cat !== ultimaCategoria;
+    const pesoEncabezado = esNuevaSeccion ? 1.3 : 0;
+    const pesoItem = cat === 'honorario' ? 1.5 : 1.0;
+    const reservaCierreSeccion = 0.8;
+
+    if (loteActual.length > 0 && (lineasUsadas + pesoEncabezado + pesoItem + reservaCierreSeccion > CAPACIDAD_LINEAS_FORMA_LIBRE)) {
+      lotes.push(calcularTotalesLote(loteActual, categoriaDeFn, tasaVal));
+      loteActual = [];
+      lineasUsadas = 0;
+      ultimaCategoria = null;
+    }
+
+    const recalcNuevaSeccion = cat !== ultimaCategoria;
+    loteActual.push(item);
+    lineasUsadas += (recalcNuevaSeccion ? 1.3 : 0) + pesoItem;
+    ultimaCategoria = cat;
+  }
+
+  if (loteActual.length > 0) {
+    lotes.push(calcularTotalesLote(loteActual, categoriaDeFn, tasaVal));
+  }
+
+  return lotes;
+};
+
+const calcularTotalesLote = (items, categoriaDeFn, tasaVal) => {
+  const subExento = round2(items.filter((l) => num(l.porcentajeIva) <= 0).reduce((a, l) => a + round2(l.precioMonedaBase * l.cantidad), 0));
+  const baseGrav = round2(items.filter((l) => num(l.porcentajeIva) > 0).reduce((a, l) => a + round2(l.precioMonedaBase * l.cantidad), 0));
+  const subBase = round2(subExento + baseGrav);
+  const ivaB = round2(items.reduce((a, l) => a + round2(round2(l.precioMonedaBase * l.cantidad) * (num(l.porcentajeIva) / 100)), 0));
+  const totBase = round2(subBase + ivaB);
+
+  return {
+    items,
+    contieneTerceros: items.some((l) => categoriaDeFn(l) === 'honorario'),
+    subtotalExento: subExento,
+    baseGravada: baseGrav,
+    subtotalBase: subBase,
+    ivaBase: ivaB,
+    totalBase: totBase,
+    subtotalExt: round2(subBase * tasaVal),
+    ivaExt: round2(ivaB * tasaVal),
+    totalExt: round2(totBase * tasaVal)
+  };
+};
 const PESTANAS = [
   { id: 'todos', label: 'Todos' },
   { id: 'servicios', label: '🩺 Servicios' },
@@ -68,7 +143,7 @@ export default function FacturacionClinica() {
 
   // --- alta de cliente (pagador/aseguradora) ---
   const [modalCliente, setModalCliente] = useState(false);
-  const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '' });
+  const [clienteNuevo, setClienteNuevo] = useState({ nombre: ', rif: ', direccion: ', telefono: ' });
   const [guardandoCliente, setGuardandoCliente] = useState(false);
 
   // --- alta de paciente (módulo clínico) ---
@@ -97,6 +172,12 @@ export default function FacturacionClinica() {
   const [mostrarEspera, setMostrarEspera] = useState(false);
   const [enviando, setEnviando] = useState(false);
 
+  // --- Modo de emisión y control preimpreso de Forma Libre (Art. 33 PA SNAT/2011/0071) ---
+  const [modoEmision, setModoEmision] = useState(
+    empresaActiva?.formatoEmision || (new Date() >= new Date('2027-04-19') ? 'DIGITAL' : 'FORMA_LIBRE')
+  );
+  const [numeroControlInicial, setNumeroControlInicial] = useState('');
+  const [controlConfirmado, setControlConfirmado] = useState(false);
   const inpRef = useRef(null);
   // =========================================================================
   // CARGAR CATÁLOGOS (una sola vez por empresa)
@@ -292,6 +373,9 @@ export default function FacturacionClinica() {
       tasaDeCambio: esDolar ? 1 : num(tasa)
     };
   });
+  // Partición reactiva en tiempo real mientras el cajero arma la cuenta.
+  const facturasPlanificadas = particionarCarritoEnFacturas(carrito, categoriaDe, num(tasa), modoEmision === 'FORMA_LIBRE');
+  const esControlValido = modoEmision === 'DIGITAL' || /^\d{2}-\d{6,8}$/.test(numeroControlInicial.trim());
 
   // =========================================================================
   // ALTA DE CLIENTE FISCAL (único modal)
@@ -299,22 +383,23 @@ export default function FacturacionClinica() {
   const altaCliente = async () => {
     const nombre = clienteNuevo.nombre.trim();
     const rif = clienteNuevo.rif.trim().toUpperCase();
+    const direccion = clienteNuevo.direccion.trim();
+    const telefono = clienteNuevo.telefono.trim();
     if (!nombre || !rif) { alert('Indique nombre/razón social y RIF del cliente.'); return; }
-    // Persona natural (V-/E-/P-): el mismo registro unifica Cliente y Paciente.
     const esNatural = /^[VEP]/.test(rif);
     setGuardandoCliente(true);
     try {
       const r = await fetch(API_URL + '/Clientes', {
         method: 'POST', headers: headers(),
-        body: JSON.stringify({ nombre, rif, empresaId, esPaciente: esNatural })
+        body: JSON.stringify({ nombre, rif, direccion, telefono, empresaId, esPaciente: esNatural })
       });
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
       const nuevo = await r.json();
       setClientes((prev) => [...prev, nuevo]);
       if (esNatural) setPacientes((prev) => [...prev, nuevo]);
-      setClienteFiscal({ id: nuevo.id, rif: nuevo.rif, nombre: nuevo.nombre });
+      setClienteFiscal({ id: nuevo.id, rif: nuevo.rif, nombre: nuevo.nombre, direccion: nuevo.direccion, telefono: nuevo.telefono });
       setModalCliente(false);
-      setClienteNuevo({ nombre: '', rif: '' });
+      setClienteNuevo({ nombre: '', rif: '', direccion: '', telefono: '' });
     } catch { alert('Error de conexión al crear el cliente.'); }
     finally { setGuardandoCliente(false); }
   };
@@ -470,7 +555,8 @@ export default function FacturacionClinica() {
     } catch { alert('Error de conexión al guardar en espera.'); }
   };
 
-  // LIQUIDAR VENTA -> POST /api/Ventas
+  // LIQUIDAR VENTA: particiona el carrito en N facturas independientes (Art. 33 PA SNAT/2011/0071)
+  // y reparte los pagos entre cada factura sin descuadres de céntimos.
   const finalizarVenta = async () => {
     if (carrito.length === 0) { alert('Agregue al menos un ítem.'); return; }
     if (!(num(tasa) > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
@@ -478,27 +564,28 @@ export default function FacturacionClinica() {
     if (esCredito && (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL)) { alert('No se puede otorgar crédito al Cliente Eventual.'); return; }
     if (!esCredito && totalPagadoBase < totalBase - 0.005) { alert('Pago insuficiente.'); return; }
 
-    // Unificación Cliente–Paciente: auto-vincula el paciente cuando el pagador es
-    // persona natural y bloquea el envío si el pagador es jurídico sin paciente.
+    // Validación exigente de Forma Libre (Art. 33 PA SNAT/2011/0071)
+    if (modoEmision === 'FORMA_LIBRE') {
+      if (!esControlValido) { alert('Ingrese un N° de Control preimpreso válido (formato 00-000000) antes de facturar.'); return; }
+      if (!controlConfirmado) { alert('Debe marcar la confirmación de alineación de las Formas Libres en la impresora.'); return; }
+    }
+
+    // Unificación Cliente–Paciente: auto-vincula el paciente cuando el pagador es persona natural.
     let pacienteFinalId = pacienteId;
     let pacienteFinal = paciente;
     let cedulaFinal = cedulaHistoria;
-
     if (!pacienteFinalId && clienteFiscal && clienteFiscal.id !== CLIENTE_EVENTUAL && !esJuridico(clienteFiscal.rif)) {
-      const vinculado = pacientes.find((x) => Number(x.id) === Number(clienteFiscal.id))
-        || clientes.find((x) => Number(x.id) === Number(clienteFiscal.id));
+      const vinculado = pacientes.find((x) => Number(x.id) === Number(clienteFiscal.id)) || clientes.find((x) => Number(x.id) === Number(clienteFiscal.id));
       pacienteFinalId = clienteFiscal.id;
       pacienteFinal = clienteFiscal.nombre;
       cedulaFinal = vinculado?.numeroHistoriaClinica || clienteFiscal.rif || '';
     }
-
     if (esJuridico(clienteFiscal?.rif) && !pacienteFinalId) {
       alert('El pagador es persona jurídica (J-/G-): seleccione un paciente antes de finalizar la venta.');
       return;
     }
 
-    // Cumplimiento LIVA Art. 10: toda línea de honorario por cuenta de terceros
-    // debe tener un médico beneficiario identificado (nombre + RIF).
+    // Cumplimiento LIVA Art. 10: honorarios con médico beneficiario identificado.
     if (contieneTerceros) {
       const sinMedico = carrito.filter((l) => esCuentaDeTerceros(l) && !l.medicoId);
       if (sinMedico.length > 0) {
@@ -507,111 +594,291 @@ export default function FacturacionClinica() {
       }
     }
 
-    const detallesPayload = carrito.map((l) => {
-      const esTerceros = esCuentaDeTerceros(l);
-      return {
-        codigoProd: l.codigoProd, idProductoUnidad: l.idProductoUnidad, nombreUnidad: l.unidad,
-        cantidad: l.cantidad, precioUnitarioMonedaBase: round2(l.precioMonedaBase),
-        subtotalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad),
-        tasaIVA: l.porcentajeIva,
-        totalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad * (1 + l.porcentajeIva / 100)),
-        conceptoOperacionalId: l.conceptoOperacionalId ?? null,
-        esCuentaDeTerceros: esTerceros,
-        medicoId: esTerceros && l.medicoId ? Number(l.medicoId) : null,
-        medicoNombre: esTerceros ? (l.medicoNombre || null) : null,
-        medicoRif: esTerceros ? (l.medicoRif || null) : null,
-        porcentajeComisionClinica: esTerceros ? num(l.porcentajeComisionClinica) : 0,
-        naturalezaItem: l.naturalezaItem || categoriaDe(l).toUpperCase(),
-        costoUnitarioMonedaBase: esTerceros ? 0 : (categoriaDe(l) === 'comida' ? num(l.costoServicioBase) : 0),
-        porcentajeMargenAplicado: categoriaDe(l) === 'comida' ? num(l.porcentajeMargen) : 0,
-      };
+    // Bolsas de pago disponibles en USD equivalente para asignar secuencialmente a cada factura.
+    const bolsaPagos = metodosActivos.map((m) => {
+      const esDolar = m.clave === 'efectivoUSD';
+      const disponibleUsd = esDolar ? round2(m.valor) : round2(m.valor / num(tasa));
+      return { clave: m.clave, esDolar, disponibleUsd };
     });
 
-    const metodos = metodosActivos.map((m) => METODOS[m.clave] || m.clave);
-    const metodoPago = esCredito ? 'CREDITO' : (metodos.length === 0 ? 'EFECTIVO_USD' : (metodos.length === 1 ? metodos[0] : 'MIXTO'));
-
-    const payload = {
-      clienteId: clienteFiscal?.id || CLIENTE_EVENTUAL, empresaId, usuario: user?.username || 'CAJA',
-      esCredito, fechaVenta: new Date().toISOString(),
-      fechaVencimiento: esCredito ? new Date(Date.now() + 15 * 86400000).toISOString() : null,
-      tipoMoneda: 'USD', tasaDia: num(tasa), tasaDeCambio: num(tasa), metodoPago, isAnulada: false,
-      totalMonedaBase: totalBase, totalMonedaExt: totalExt, subtotalMonedaBase: subtotalBase,
-      ivaMonedaBase: ivaBase, subtotalMonedaExt: subtotalExt, ivaMonedaExt: ivaExt,
-      paciente: pacienteFinal || null,
-      pacienteId: pacienteFinalId ? Number(pacienteFinalId) : null,
-      cedulaHistoria: cedulaFinal || null,
-      medicoTratanteId: medicoTratanteId ? Number(medicoTratanteId) : null,
-      numeroCartaAval: cartaAval || null,
-      cuentaCajaId: (!esCredito && cuentaCajaId) ? Number(cuentaCajaId) : null,
-      contieneTerceros: contieneTerceros,
-      formatoEmision: contieneTerceros ? 'FORMA_LIBRE' : null,
-      pagos: esCredito ? [] : pagosPayload, detalles: detallesPayload
+    const emitirPagosParaLote = (montoObjetivoUsd) => {
+      let restante = round2(montoObjetivoUsd);
+      const asignados = [];
+      for (const b of bolsaPagos) {
+        if (restante <= 0.004) break;
+        if (b.disponibleUsd <= 0.004) continue;
+        const tomarUsd = round2(Math.min(restante, b.disponibleUsd));
+        b.disponibleUsd = round2(b.disponibleUsd - tomarUsd);
+        restante = round2(restante - tomarUsd);
+        asignados.push({
+          metodoPago: METODOS[b.clave] || b.clave,
+          montoMonedaBase: tomarUsd,
+          montoMonedaExt: round2(tomarUsd * num(tasa)),
+          tasaDeCambio: b.esDolar ? 1 : num(tasa)
+        });
+      }
+      return asignados;
     };
 
     setEnviando(true);
+    const facturasEmitidas = [];
+
     try {
-      const r = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
-      if (!r.ok) { const t = await r.text(); alert('Error al registrar la venta: ' + t); return; }
-      const venta = await r.json();
-      imprimir(venta, { paciente: pacienteFinal, cedulaHistoria: cedulaFinal, medicoTratanteNombre, cartaAval, cliente: clienteFiscal, esCredito });
-      setCarrito([]); setClienteFiscal(null);
-      setPacienteId(''); setPaciente(''); setCedulaHistoria(''); setMedicoTratanteId(''); setCartaAval('');
+      for (let idx = 0; idx < facturasPlanificadas.length; idx++) {
+        const lote = facturasPlanificadas[idx];
+        const controlAsignado = modoEmision === 'FORMA_LIBRE' ? incrementarControl(numeroControlInicial, idx) : null;
+
+        const pagosLote = esCredito ? [] : emitirPagosParaLote(lote.totalBase);
+        const metodosLote = pagosLote.map((p) => p.metodoPago);
+        const metodoPagoLote = esCredito ? 'CREDITO' : (metodosLote.length === 0 ? 'EFECTIVO_USD' : (metodosLote.length === 1 ? metodosLote[0] : 'MIXTO'));
+
+        const detallesPayload = lote.items.map((l) => {
+          const esTerceros = esCuentaDeTerceros(l);
+          return {
+            codigoProd: l.codigoProd,
+            idProductoUnidad: l.idProductoUnidad,
+            nombreUnidad: l.unidad,
+            cantidad: l.cantidad,
+            precioUnitarioMonedaBase: round2(l.precioMonedaBase),
+            subtotalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad),
+            tasaIVA: num(l.porcentajeIva),
+            totalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad * (1 + num(l.porcentajeIva) / 100)),
+            conceptoOperacionalId: l.conceptoOperacionalId ?? null,
+            esCuentaDeTerceros: esTerceros,
+            medicoId: esTerceros && l.medicoId ? Number(l.medicoId) : null,
+            medicoNombre: esTerceros ? (l.medicoNombre || null) : null,
+            medicoRif: esTerceros ? (l.medicoRif || null) : null,
+            porcentajeComisionClinica: esTerceros ? num(l.porcentajeComisionClinica) : 0,
+            naturalezaItem: l.naturalezaItem || categoriaDe(l).toUpperCase(),
+            costoUnitarioMonedaBase: esTerceros ? 0 : (categoriaDe(l) === 'comida' ? num(l.costoServicioBase) : 0),
+            porcentajeMargenAplicado: categoriaDe(l) === 'comida' ? num(l.porcentajeMargen) : 0
+          };
+        });
+
+        const payload = {
+          clienteId: clienteFiscal?.id || CLIENTE_EVENTUAL,
+          empresaId,
+          usuario: user?.username || 'CAJA',
+          esCredito,
+          fechaVenta: new Date().toISOString(),
+          fechaVencimiento: esCredito ? new Date(Date.now() + 15 * 86400000).toISOString() : null,
+          tipoMoneda: 'USD',
+          tasaDia: num(tasa),
+          tasaDeCambio: num(tasa),
+          metodoPago: metodoPagoLote,
+          isAnulada: false,
+          numeroControl: controlAsignado,
+          observaciones: facturasPlanificadas.length > 1
+            ? `Cuenta fraccionada Art. 33 PA 0071 (${idx + 1}/${facturasPlanificadas.length}) · Control ${controlAsignado}`
+            : `Control ${controlAsignado || 'Digital'}`,
+          totalMonedaBase: lote.totalBase,
+          totalMonedaExt: lote.totalExt,
+          subtotalMonedaBase: lote.subtotalBase,
+          ivaMonedaBase: lote.ivaBase,
+          subtotalMonedaExt: lote.subtotalExt,
+          ivaMonedaExt: lote.ivaExt,
+          paciente: pacienteFinal || null,
+          pacienteId: pacienteFinalId ? Number(pacienteFinalId) : null,
+          cedulaHistoria: cedulaFinal || null,
+          medicoTratanteId: medicoTratanteId ? Number(medicoTratanteId) : null,
+          numeroCartaAval: cartaAval || null,
+          cuentaCajaId: (!esCredito && cuentaCajaId) ? Number(cuentaCajaId) : null,
+          contieneTerceros: lote.contieneTerceros,
+          formatoEmision: modoEmision,
+          pagos: pagosLote,
+          detalles: detallesPayload
+        };
+
+        const r = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
+        if (!r.ok) { const t = await r.text(); alert(`Error al registrar la factura ${idx + 1} de ${facturasPlanificadas.length} (Control ${controlAsignado}): ${t}`); return; }
+        const ventaCreada = await r.json();
+        facturasEmitidas.push({ venta: ventaCreada, lote, controlAsignado });
+      }
+
+      // Imprime todas las facturas independientes en un solo trabajo (1 hoja por factura).
+      imprimirLoteFacturas(facturasEmitidas, {
+        paciente: pacienteFinal,
+        cedulaHistoria: cedulaFinal,
+        medicoTratanteNombre,
+        cartaAval,
+        cliente: clienteFiscal,
+        esCredito
+      });
+
+      // Auto-avanza el N° de control sugerido para la siguiente operación en caja.
+      if (modoEmision === 'FORMA_LIBRE' && esControlValido) {
+        setNumeroControlInicial(incrementarControl(numeroControlInicial, facturasPlanificadas.length));
+        setControlConfirmado(false);
+      }
+
+      setCarrito([]);
+      setClienteFiscal(null);
+      setPacienteId(''); setPaciente(''); setCedulaHistoria('');
+      setMedicoTratanteId(''); setCartaAval('');
       setPagos({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
-      setCuentaCajaId(''); setCondicion('contado');
-    } catch { alert('Error de conexión al registrar la venta.'); }
-    finally { setEnviando(false); }
+      setCuentaCajaId('');
+      setCondicion('contado');
+    } catch {
+      alert('Error de conexión al registrar las facturas.');
+    } finally {
+      setEnviando(false);
+    }
   };
 
-  // IMPRESION (Forma Libre / Imprenta Digital) agrupada por Servicios / Honorarios / Medicamentos.
-  // Art. 32 PA 0071 + Art. 10 LIVA: servicios/honorarios exentos llevan el carácter "(E)".
-  const imprimir = (venta, cab) => {
-    const agrupar = (cat) => carrito.filter((l) => categoriaDe(l) === cat);
-    const fila = (l) => {
-      const sub = round2(l.precioMonedaBase * l.cantidad);
-      const marcaExento = (l.esServicio && l.porcentajeIva <= 0) ? ' (E)' : '';
-      const medicoLinea = (categoriaDe(l) === 'honorario' && l.medicoNombre)
-        ? ' <div>Médico: ' + l.medicoNombre + (l.medicoRif ? ' · RIF ' + l.medicoRif : '') + '</div>'
-        : '';
-      return '<tr><td>' + l.descripcion + ' ' + l.unidad + marcaExento + medicoLinea + '</td><td>' + l.cantidad + '</td><td>' + fmt2(l.precioMonedaBase) + '</td><td>' + fmt2(sub) + '</td></tr>';
-    };
-    const seccion = (titulo, arr) => {
-      if (arr.length === 0) return '';
-      return '<div style=font-weight:bold;margin-top:8px>' + titulo + '</div><table width=100% cellspacing=0 cellpadding=3>' + arr.map(fila).join('') + '</table>';
-    };
+  // IMPRESION PAGINADA: 1 N° de Control preimpreso = 1 factura de 1 sola página (Art. 33 PA SNAT/2011/0071).
+  // Corrige: (E) en todo ítem exento, dirección/teléfono del adquirente, montos en Bs. + USD, cláusula BCV,
+  // márgenes @page para proteger membrete superior y pie de imprenta de la Forma Libre.
+  const imprimirLoteFacturas = (listaEmitidas, cab) => {
+    const tasaVal = num(tasa);
+    const aBs = (usd) => round2(num(usd) * tasaVal);
 
-    const hayTerceros = carrito.some((l) => categoriaDe(l) === 'honorario');
-    const leyendaTerceros = hayTerceros
-      ? '<div style=margin-top:8px;font-size:0.72em;border:1px solid #999;padding:6px>' +
-        '* Factura emitida por cuenta de terceros de conformidad con lo previsto en el Artículo 10 de la Ley del Impuesto al Valor Agregado (IVA) y el Artículo 4 de su Reglamento General.' +
-        (esJuridico(cab.cliente?.rif) ? '<br>* Retención ISLR (Decreto 1.808) a nombre y RIF del médico beneficiario.' : '') +
-        '</div>'
-      : '';
+    const secciones = [
+      { key: 'servicio', titulo: 'GASTOS CLÍNICOS Y SERVICIOS' },
+      { key: 'farmacia', titulo: 'MEDICAMENTOS E INSUMOS MÉDICO-QUIRÚRGICOS' },
+      { key: 'hospedaje', titulo: 'HOSPITALIZACIÓN' },
+      { key: 'comida', titulo: 'ALIMENTACIÓN Y DIETAS' },
+      { key: 'honorario', titulo: 'HONORARIOS PROFESIONALES (Factura por Cuenta de Terceros Art. 10 L.I.V.A.)' }
+    ];
 
-    const html = [
-      '<html><head><title>Factura Clinica</title></head><body style=font-family:Arial;font-size:12px>',
-      '<div style=text-align:center><b>' + (empresaActiva?.razonSocial || empresaActiva?.nombre || 'CLINICA') + '</b><br>RIF ' + (empresaActiva?.rif || '') + '<br>FACTURA ' + (venta.numeroFactura || '') + (hayTerceros ? ' — FORMA LIBRE' : '') + ' - ' + new Date().toLocaleString() + '</div>',
-      '<div><b>Paciente:</b> ' + (cab.paciente || '-') + ' | <b>Cedula/HC:</b> ' + (cab.cedulaHistoria || '-') + '<br><b>Medico:</b> ' + (cab.medicoTratanteNombre || '-') + '</div>',
-      '<div><b>Pagador:</b> ' + (cab.cliente?.nombre || 'CLIENTE EVENTUAL') + ' (' + (cab.cliente?.rif || '') + ') | <b>Carta Aval:</b> ' + (cab.cartaAval || '-') + '</div>',
-      seccion('SERVICIOS CLINICOS', agrupar('servicio')),
-      seccion('HONORARIOS MEDICOS (CUENTA DE TERCEROS)', agrupar('honorario')),
-      seccion('MEDICAMENTOS E INSUMOS', agrupar('farmacia')),
-      seccion('HOSPITALIZACION', agrupar('hospedaje')),
-      seccion('ALIMENTACION', agrupar('comida')),
-      '<div style=border-top:1px solid #000;margin-top:8px>' +
-        'Subtotal Exento: $' + fmt2(subtotalExento) + '<br>' +
-        'Base Gravada 16%: $' + fmt2(baseGravada) + '<br>' +
-        'IVA: $' + fmt2(ivaBase) + '<br>' +
-        '<b>Total USD: $' + fmt2(totalBase) + '</b><br>' +
-        '<b>Total Bs.: ' + fmtBs(totalExt) + '</b><br>' +
-        'Tasa BCV: ' + fmt2(tasa) + ' Bs/$<br>' +
-        'Condicion: ' + (cab.esCredito ? 'CREDITO / CARTA AVAL' : 'CONTADO') + '</div>',
-      leyendaTerceros,
-      '</body></html>'
-    ].join('');
+    const htmlHojas = listaEmitidas.map(({ venta, lote, controlAsignado }, idx) => {
+      const esUltimaHoja = idx === listaEmitidas.length - 1;
+      const fechaEmision = new Date(venta.fechaVenta || Date.now()).toLocaleDateString('es-VE');
+
+      const cuerpoSecciones = secciones.map((sec) => {
+        const itemsSec = lote.items.filter((l) => categoriaDe(l) === sec.key);
+        if (!itemsSec.length) return '';
+
+        let subSecBs = 0;
+        const filas = itemsSec.map((l) => {
+          const subUsd = round2(l.precioMonedaBase * l.cantidad);
+          const subBs = aBs(subUsd);
+          subSecBs = round2(subSecBs + subBs);
+          const marcaExento = num(l.porcentajeIva) <= 0 ? ' (E)' : '';
+          const infoMedico = (sec.key === 'honorario' && l.medicoNombre)
+            ? `<span class="medico-tag">${l.medicoNombre}${l.medicoRif ? ' · RIF: ' + l.medicoRif : ''}</span>`
+            : '';
+
+          return `
+            <tr>
+              <td>${l.descripcion} (${l.unidad}) ${infoMedico}</td>
+              <td class="num">${fmtBs(aBs(l.precioMonedaBase))}</td>
+              <td class="cen">${l.cantidad}</td>
+              <td class="num">${fmtBs(subBs)}${marcaExento}</td>
+            </tr>`;
+        }).join('');
+
+        return `
+          <tr class="sec-titulo"><td colspan="4">${sec.titulo}</td></tr>
+          ${filas}
+          <tr class="sec-total">
+            <td colspan="3" class="num">TOTAL ${sec.titulo.split(' (')[0]}:</td>
+            <td class="num">${fmtBs(subSecBs)}</td>
+          </tr>`;
+      }).join('');
+
+      return `
+        <div class="hoja-factura ${!esUltimaHoja ? 'salto-pagina' : ''}">
+          <div class="zona-preimpresa-superior">
+            <div class="ref-control">Ref. Control: ${controlAsignado || 'DIGITAL'}</div>
+          </div>
+
+          <div class="cabecera-fiscal">
+            <div class="fila-superior">
+              <span><b>Factura N°:</b> ${venta.numeroFactura || ''}</span>
+              <span><b>Forma de pago:</b> ${cab.esCredito ? 'Crédito (15 días)' : 'Contado'}</span>
+              <span><b>Fecha:</b> ${fechaEmision}</span>
+            </div>
+            <div><b>Cliente:</b> ${cab.cliente?.nombre || 'CLIENTE EVENTUAL'} &nbsp;|&nbsp; <b>RIF:</b> ${cab.cliente?.rif || 'N/A'}</div>
+            <div><b>Dirección:</b> ${cab.cliente?.direccion || 'Ciudad Bolívar'}${cab.cliente?.telefono ? ' &nbsp;|&nbsp; <b>Tel.:</b> ' + cab.cliente.telefono : ''}</div>
+            <div class="datos-paciente">
+              <span><b>Paciente:</b> ${cab.paciente || '-'}</span> &nbsp;|&nbsp;
+              <span><b>Cédula / HC:</b> ${cab.cedulaHistoria || '-'}</span> &nbsp;|&nbsp;
+              <span><b>Médico Tratante:</b> ${cab.medicoTratanteNombre || '-'}</span>
+              ${cab.cartaAval ? ` &nbsp;|&nbsp; <b>Clave / Carta Aval:</b> ${cab.cartaAval}` : ''}
+            </div>
+          </div>
+
+          <div class="cuerpo-items">
+            <table>
+              <thead>
+                <tr>
+                  <th style="text-align:left">Descripción</th>
+                  <th class="num" style="width:105px">Precio un. Bs.</th>
+                  <th class="cen" style="width:48px">Cant.</th>
+                  <th class="num" style="width:125px">Monto Bs.</th>
+                </tr>
+              </thead>
+              <tbody>${cuerpoSecciones}</tbody>
+            </table>
+          </div>
+
+          <div class="pie-fiscal">
+            <table class="cuadro-totales">
+              <tr>
+                <th>SubTotal Bs.</th>
+                <th>Base Imp.</th>
+                <th>% IVA</th>
+                <th>IVA Bs.</th>
+                <th>Total USD</th>
+                <th>Total Bs.</th>
+              </tr>
+              <tr>
+                <td>${fmtBs(lote.subtotalExt)}</td>
+                <td>${fmtBs(aBs(lote.baseGravada))}</td>
+                <td>16,0</td>
+                <td>${fmtBs(lote.ivaExt)}</td>
+                <td><b>$ ${fmt2(lote.totalBase)}</b></td>
+                <td><b>${fmtBs(lote.totalExt)} Bs.</b></td>
+              </tr>
+            </table>
+
+            <div class="clausulas">
+              <div>* Los montos de la factura en USD son calculados a la tasa de cambio establecida por el BCV: <b>${fmtBs(tasaVal)} Bs./USD</b>.</div>
+              <div>* Para los pagos realizados en Bolívares, debe aplicarse la tasa oficial vigente el día del pago con sus respectivos ajustes (Art. 25 LIVA, Art. 51 RLIVA y Providencia SNAT/2011/0071 Art. 13 num. 14).</div>
+              ${lote.contieneTerceros ? `<div>* Factura emitida por cuenta de terceros conforme al Art. 10 de la LIVA y Art. 4 de su Reglamento General.${esJuridico(cab.cliente?.rif) ? ' Sujeto a retención de ISLR (Decreto 1.808) a nombre y RIF del profesional beneficiario.' : ''}</div>` : ''}
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+
+    const html = `
+      <html>
+        <head>
+          <title>Emisión Fiscal — ${listaEmitidas.length} Factura(s)</title>
+          <style>
+            @page { size: letter; margin: 8mm 12mm 24mm 12mm; }
+            body { font-family: Arial, sans-serif; font-size: 10.5px; color: #000; margin: 0; }
+            .hoja-factura { height: 242mm; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+            .salto-pagina { page-break-after: always; }
+            .zona-preimpresa-superior { height: 35mm; position: relative; }
+            .ref-control { position: absolute; right: 0; bottom: 2mm; font-size: 9px; color: #444; }
+            .cabecera-fiscal { border: 1px solid #000; padding: 5px 8px; line-height: 1.38; }
+            .fila-superior { display: flex; justify-content: space-between; border-bottom: 1px solid #999; padding-bottom: 3px; margin-bottom: 3px; }
+            .datos-paciente { border-top: 1px dashed #888; margin-top: 3px; padding-top: 3px; }
+            .cuerpo-items { flex: 1; margin-top: 5px; overflow: hidden; }
+            table { width: 100%; border-collapse: collapse; }
+            th { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 3px 4px; font-size: 10px; }
+            td { padding: 2.5px 4px; vertical-align: top; }
+            .num { text-align: right; }
+            .cen { text-align: center; }
+            .sec-titulo td { font-weight: bold; padding-top: 6px; border-bottom: 1px solid #ccc; }
+            .sec-total td { font-weight: bold; border-top: 1px solid #888; padding-bottom: 4px; }
+            .medico-tag { display: inline-block; margin-left: 6px; font-size: 9.5px; font-weight: bold; }
+            .pie-fiscal { margin-top: 6px; }
+            .cuadro-totales th, .cuadro-totales td { border: 1px solid #000; padding: 4px; text-align: right; }
+            .cuadro-totales th { background: #f3f4f6; text-align: center; font-size: 9.5px; }
+            .clausulas { margin-top: 5px; font-size: 9px; line-height: 1.3; }
+          </style>
+        </head>
+        <body>${htmlHojas}</body>
+      </html>`;
 
     const w = window.open('', '_blank');
     if (!w) { alert('El navegador bloqueó la impresión. Permita los popups.'); return; }
-    w.document.write(html); w.document.close(); w.print();
+    w.document.write(html);
+    w.document.close();
+    w.focus();
+    w.print();
   };
 
   // ATAJOS DE TECLADO
@@ -825,6 +1092,28 @@ export default function FacturacionClinica() {
               <div style={{ fontSize: '0.75rem', color: C.ambar, lineHeight: '1.5' }}>Crédito / Carta Aval: genera <b>Cuenta por Cobrar</b> con vencimiento a 15 días. No requiere desglose de pago.</div>
             )}
 
+            {modoEmision === 'FORMA_LIBRE' && (
+              <div style={{ background: C.panel2, border: '1px solid ' + (esControlValido && controlConfirmado ? C.verde : C.ambar), borderRadius: '8px', padding: '10px', marginTop: '10px', fontSize: '0.76rem' }}>
+                <div style={{ fontWeight: 'bold', color: C.ambar, marginBottom: '6px' }}>🧾 Control Preimpreso Forma Libre (Art. 33 PA 0071)</div>
+                <label style={{ display: 'block', color: C.mute, marginBottom: '4px' }}>N° de Control de la primera hoja en impresora *</label>
+                <input value={numeroControlInicial} onChange={(e) => { setNumeroControlInicial(e.target.value.toUpperCase()); setControlConfirmado(false); }} placeholder="Ej: 00-016160" style={{ ...inputEstilo, width: '100%', fontWeight: 'bold', letterSpacing: '0.05em' }} />
+                {carrito.length > 0 && (
+                  <div style={{ marginTop: '8px', padding: '6px', background: '#1e293b', borderRadius: '6px' }}>
+                    <div style={{ color: C.text, fontWeight: 'bold', marginBottom: '4px' }}>Se emitirán {facturasPlanificadas.length} {facturasPlanificadas.length === 1 ? 'factura independiente' : 'facturas independientes'}:</div>
+                    {facturasPlanificadas.map((f, idx) => (
+                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', color: C.mute, padding: '2px 0' }}>
+                        <span>Factura #{idx + 1} → Control <b style={{ color: C.azul }}>{esControlValido ? incrementarControl(numeroControlInicial, idx) : '??-??????'}</b></span>
+                        <span style={{ color: C.verde, fontWeight: 'bold' }}>${fmt2(f.totalBase)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', marginTop: '8px', cursor: 'pointer', color: C.text }}>
+                  <input type="checkbox" checked={controlConfirmado} disabled={!esControlValido} onChange={(e) => setControlConfirmado(e.target.checked)} style={{ marginTop: '2px' }} />
+                  <span>Confirmo que las hojas físicas desde <b>{numeroControlInicial || '00-XXXXXX'}</b> hasta <b>{esControlValido ? incrementarControl(numeroControlInicial, Math.max(0, facturasPlanificadas.length - 1)) : '00-XXXXXX'}</b> están alineadas en la impresora.</span>
+                </label>
+              </div>
+            )}
             <button onClick={finalizarVenta} disabled={enviando || carrito.length === 0} style={{ width: '100%', marginTop: '10px', background: C.rojo, color: '#fff', border: 'none', borderRadius: '8px', padding: '12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.9rem', opacity: (enviando || carrito.length === 0) ? 0.5 : 1 }}>{enviando ? 'PROCESANDO…' : '💳 Finalizar Venta (F10)'}</button>
           </div>
         </div>
@@ -838,7 +1127,11 @@ export default function FacturacionClinica() {
             <label style={{ fontSize: '0.72rem', color: C.mute }}>Nombre / Razón Social</label>
             <input value={clienteNuevo.nombre} onChange={(e) => setClienteNuevo({ ...clienteNuevo, nombre: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="Clínica / Aseguradora" />
             <label style={{ fontSize: '0.72rem', color: C.mute }}>RIF</label>
-            <input value={clienteNuevo.rif} onChange={(e) => setClienteNuevo({ ...clienteNuevo, rif: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="J-00000000-0" />
+            <input value={clienteNuevo.rif} onChange={(e) => setClienteNuevo({ ...clienteNuevo, rif: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="J-00000000-0" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Dirección Fiscal</label>
+            <input value={clienteNuevo.direccion} onChange={(e) => setClienteNuevo({ ...clienteNuevo, direccion: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="Dirección fiscal" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Teléfono</label>
+            <input value={clienteNuevo.telefono} onChange={(e) => setClienteNuevo({ ...clienteNuevo, telefono: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="0412-0000000" />
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button onClick={() => setModalCliente(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
               <button onClick={altaCliente} disabled={guardandoCliente} style={{ background: C.verde, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoCliente ? 'Guardando…' : 'Guardar'}</button>

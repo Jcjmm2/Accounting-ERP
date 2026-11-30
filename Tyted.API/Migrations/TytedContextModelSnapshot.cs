@@ -1977,6 +1977,10 @@ namespace Tyted.API.Migrations
 
                     b.HasIndex("ClienteId");
 
+                    b.HasIndex("EmpresaId", "NumeroControl")
+                        .IsUnique()
+                        .HasFilter("\"NumeroControl\" IS NOT NULL");
+
                     b.ToTable("Ventas");
                 });
 

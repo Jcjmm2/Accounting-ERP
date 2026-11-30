@@ -298,6 +298,14 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .IsUnique()
                 .HasFilter("\"GastoId\" IS NOT NULL AND \"Estado\" = 'Emitida'");
 
+            // N° de Control del documento fiscal: único por empresa para impedir que un
+            // cajero reutilice por error un control preimpreso ya asentado (Art. 76 RLIVA /
+            // Art. 102 COT). Índice parcial: los documentos sin control (null) no compiten.
+            modelBuilder.Entity<Venta>()
+                .HasIndex(v => new { v.EmpresaId, v.NumeroControl })
+                .IsUnique()
+                .HasFilter("\"NumeroControl\" IS NOT NULL");
+
             // 3. CONFIGURACIÓN DE RELACIONES Y SEEDING (Omitido para brevedad, mantener igual)
             // ... (Tus relaciones y DataSeed de Usuario, Empresa, etc.)
         }
