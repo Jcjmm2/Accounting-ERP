@@ -2,7 +2,8 @@ import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
 const Proveedores = () => {
-    const { API_URL } = useContext(ConfigContext);
+    const { API_URL, empresaActiva } = useContext(ConfigContext);
+    const empresaId = Number(empresaActiva?.id ?? 1);
     const getAuthHeaders = () => ({
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${localStorage.getItem("token")}`
@@ -32,8 +33,8 @@ const Proveedores = () => {
             setLoading(true);
             // INTEGRACIÓN: Usa los Query Parameters del controlador (?razonsocial=...)
             const url = termino 
-                ? `${API_URL}/Proveedores?razonsocial=${termino}` 
-                : `${API_URL}/Proveedores`;
+                ? `${API_URL}/Proveedores?razonsocial=${termino}&empresaId=${empresaId}` 
+                : `${API_URL}/Proveedores?empresaId=${empresaId}`;
             
             const res = await fetch(url, {
                 headers: getAuthHeaders()
@@ -60,7 +61,7 @@ const Proveedores = () => {
             const res = await fetch(url, {
                 method: metodo,
                 headers: getAuthHeaders(),
-                body: JSON.stringify(formData)
+                body: JSON.stringify({ ...formData, empresaId })
             });
 
             if (res.ok) {

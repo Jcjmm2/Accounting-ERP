@@ -10,7 +10,7 @@ namespace Tyted.API.Controllers
 
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Analista")]
+    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista")]
     public class DashboardController : ControllerBase
     {
         private readonly EstadisticasService _estadisticasService;

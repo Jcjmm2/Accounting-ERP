@@ -10,7 +10,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Analista")]
+    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista")]
     public class ReportesController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -182,7 +182,7 @@ namespace Tyted.API.Controllers
             var archivo = await _reportService.GenerarExcelMargenesAsync();
             return File(archivo, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "MargenesGanancia.xlsx");
         }
-        [Authorize(Roles = "AdministradorSistema,Administrador,Comprador,Cajero")]
+        [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Comprador,Cajero")]
         [HttpGet("descargar-cierre-pdf")]
         public async Task<IActionResult> DescargarCierrePdf([FromQuery] DateTime? fecha)
         {

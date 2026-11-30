@@ -7,7 +7,7 @@ using Tyted.API.Services;
 
 [Route("api/[controller]")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Comprador,Cajero,Analista")]
+[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Comprador,Cajero,Analista")]
 public class ProveedoresController : ControllerBase
 {
     private readonly TytedContext _context;

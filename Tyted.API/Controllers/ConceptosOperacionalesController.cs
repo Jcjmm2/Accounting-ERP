@@ -15,7 +15,7 @@ namespace Tyted.API.Controllers
     /// </summary>
     [Route("api/conceptos-operacionales")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Analista,Comprador,Cajero")]
+    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador,Cajero")]
     public class ConceptosOperacionalesController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -248,7 +248,7 @@ namespace Tyted.API.Controllers
 
         // POST: api/conceptos-operacionales
         [HttpPost]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
+        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<ActionResult<ConceptoOperacional>> PostConcepto(ConceptoOperacional concepto)
         {
             if (concepto is null || string.IsNullOrWhiteSpace(concepto.NombreConcepto))
@@ -285,7 +285,7 @@ namespace Tyted.API.Controllers
 
         // PUT: api/conceptos-operacionales/5
         [HttpPut("{id}")]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
+        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<IActionResult> PutConcepto(int id, ConceptoOperacional datos)
         {
             var concepto = await _context.ConceptosOperacionales.FindAsync(id);
@@ -347,7 +347,7 @@ namespace Tyted.API.Controllers
 
         // DELETE: api/conceptos-operacionales/5 (bloqueado si ya está en uso)
         [HttpDelete("{id}")]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
+        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<IActionResult> DeleteConcepto(int id)
         {
             var concepto = await _context.ConceptosOperacionales.FindAsync(id);
@@ -376,7 +376,7 @@ namespace Tyted.API.Controllers
         // administrador puede reasignarla desde el panel.
         // -------------------------------------------------------------------------
         [HttpPost("seed-islr")]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
+        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<IActionResult> SeedIslr([FromQuery] int empresaId)
         {
             if (empresaId <= 0)
@@ -442,7 +442,7 @@ namespace Tyted.API.Controllers
         }
 
         [HttpPut("ut-vigente")]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
+        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<IActionResult> SetUtVigente([FromBody] ActualizarUtVigenteRequest request)
         {
             if (request is null || request.Valor <= 0)

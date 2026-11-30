@@ -235,6 +235,7 @@ export default function FacturacionClinica() {
         idProductoUnidad: prod.idProductoUnidad, codigoProd: prod.codigoProd,
         descripcion: prod.descripcion, unidad: prod.unidad,
         esServicio: prod.esServicio, conceptoOperacionalId: prod.conceptoOperacionalId,
+        naturalezaItem: prod.naturalezaItem, costoServicioBase: prod.costoServicioBase, porcentajeMargen: prod.porcentajeMargen,
         precioMonedaBase: prod.precioMonedaBase, porcentajeIva: prod.porcentajeIva,
         stockActual: prod.stockActual, cantidad: 1,
         ...defecto
@@ -589,7 +590,8 @@ export default function FacturacionClinica() {
     const html = [
       '<html><head><title>Factura Clinica</title></head><body style=font-family:Arial;font-size:12px>',
       '<div style=text-align:center><b>' + (empresaActiva?.razonSocial || empresaActiva?.nombre || 'CLINICA') + '</b><br>RIF ' + (empresaActiva?.rif || '') + '<br>FACTURA ' + (venta.numeroFactura || '') + (hayTerceros ? ' — FORMA LIBRE' : '') + ' - ' + new Date().toLocaleString() + '</div>',
-      '<div><b>Paciente:</b> ' + (cab.paciente || '-') + ' | <b>Cedula/HC:</b> ' + (cab.cedulaHistoria || '-') + '<br><b>Medico:</b> ' + (cab.medicoTratanteNombre || '-') + ' | <b>Carta Aval:</b> ' + (cab.cliente?.nombre || '-') + ' (' + (cab.cliente?.rif || '') + ')</div>',
+      '<div><b>Paciente:</b> ' + (cab.paciente || '-') + ' | <b>Cedula/HC:</b> ' + (cab.cedulaHistoria || '-') + '<br><b>Medico:</b> ' + (cab.medicoTratanteNombre || '-') + '</div>',
+      '<div><b>Pagador:</b> ' + (cab.cliente?.nombre || 'CLIENTE EVENTUAL') + ' (' + (cab.cliente?.rif || '') + ') | <b>Carta Aval:</b> ' + (cab.cartaAval || '-') + '</div>',
       seccion('SERVICIOS CLINICOS', agrupar('servicio')),
       seccion('HONORARIOS MEDICOS (CUENTA DE TERCEROS)', agrupar('honorario')),
       seccion('MEDICAMENTOS E INSUMOS', agrupar('farmacia')),

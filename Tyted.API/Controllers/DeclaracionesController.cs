@@ -14,7 +14,7 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/declaraciones")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Analista,Comprador")]
+[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
 public class DeclaracionesController : ControllerBase
 {
     private readonly TytedContext _context;

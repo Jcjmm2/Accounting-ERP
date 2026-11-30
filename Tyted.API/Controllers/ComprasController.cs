@@ -9,7 +9,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Comprador")]
+    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Comprador")]
     public class ComprasController : ControllerBase
     {
         private readonly TytedContext _context;

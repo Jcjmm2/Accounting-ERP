@@ -14,7 +14,7 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/gastos")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Analista,Comprador")]
+[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
 public class GastosController : ControllerBase
 {
     private readonly GastoService _gastoService;

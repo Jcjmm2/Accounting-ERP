@@ -11,7 +11,7 @@ import { diaIso } from './periodoDocHelper';
 // `alta`); el catálogo de proveedores lo aporta la página. El PERIODO AL QUE
 // AFECTA acota la fecha del documento (regla «fecha ∈ periodo»).
 // ---------------------------------------------------------------------------
-export default function FormularioCompraFiscal({ alta, proveedores, tasa, onCancelar }) {
+export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuevoProveedor, onCancelar }) {
   const { periodos } = useContext(ConfigContext);
   const {
     formCompra, setFormCompra, lineasCompra,
@@ -46,12 +46,22 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onCanc
         </div>
         <div>
           <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Proveedor</label>
-          <select value={formCompra.codigoProv} onChange={(e) => setFormCompra({ ...formCompra, codigoProv: e.target.value })} style={inputChico}>
-            <option value="">Seleccione…</option>
-            {proveedores.map((p) => (
-              <option key={p.codigoProv} value={p.codigoProv}>{p.razonsocial} ({p.rif || 'S/RIF'})</option>
-            ))}
-          </select>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <select value={formCompra.codigoProv} onChange={(e) => setFormCompra({ ...formCompra, codigoProv: e.target.value })} style={{ ...inputChico, flex: 1, minWidth: 0 }}>
+              <option value="">Seleccione…</option>
+              {proveedores.map((p) => (
+                <option key={p.codigoProv} value={p.codigoProv}>{p.razonsocial} ({p.rif || 'S/RIF'})</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={onNuevoProveedor}
+              title="Alta rápida de proveedor (nuevo RIF) sin salir del libro fiscal"
+              style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+            >
+              ➕
+            </button>
+          </div>
         </div>
         <div>
           <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Factura *</label>

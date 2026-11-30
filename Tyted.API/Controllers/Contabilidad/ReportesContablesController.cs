@@ -9,7 +9,7 @@ namespace Tyted.API.Controllers.Contabilidad;
 // (si no se expone, todas las llamadas devolvían 404 y la página los convertía en listas vacías).
 [Route("api/contabilidad/reportescontables")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Analista")]
+[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista")]
 public class ReportesContablesController : ControllerBase
 {
     private readonly ReportesContablesService _service;

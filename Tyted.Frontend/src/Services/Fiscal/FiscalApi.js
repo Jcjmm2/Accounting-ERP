@@ -287,13 +287,29 @@ export const fiscalApi = {
   // MAESTROS para los formularios de alta fiscal (clientes, proveedores,
   // búsqueda de productos con precios e IVA del día)
   // -------------------------------------------------------------------------
-  getClientes: async () => {
-    const response = await api.get('/Clientes');
+  getClientes: async (empresaId) => {
+    const params = {};
+    if (empresaId) params.empresaId = empresaId;
+    const response = await api.get('/Clientes', { params });
     return response.data;
   },
 
-  getProveedores: async () => {
-    const response = await api.get('/Proveedores');
+  getProveedores: async (empresaId) => {
+    const params = {};
+    if (empresaId) params.empresaId = empresaId;
+    const response = await api.get('/Proveedores', { params });
+    return response.data;
+  },
+
+  // Alta rápida de terceros desde los libros fiscales (maestros aislados por
+  // empresaId): un contador puede registrar un RIF nuevo sin salir del libro.
+  crearCliente: async (cliente) => {
+    const response = await api.post('/Clientes', cliente);
+    return response.data;
+  },
+
+  crearProveedor: async (proveedor) => {
+    const response = await api.post('/Proveedores', proveedor);
     return response.data;
   },
 

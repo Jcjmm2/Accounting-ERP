@@ -96,6 +96,7 @@ const GRUPOS_MENU = [
 // actual; la clínica se crea como empresa ERP_CLINICA con módulos operativos.
 const MODULOS_POR_PERFIL = {
   CONTABLE: [
+    'clientes', 'proveedores',
     'contabilidad',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
@@ -120,10 +121,10 @@ const VISTAS_POR_ROL = {
   // Contador externo o interno: auditoría contable-fiscal; en ERP_CLINICA sólo
   // lectura sobre operativos (dashboard, cxc, inventario, compras).
   Contador: [
-    'dashboard', 'cxc', 'inventario', 'compras',
+    'dashboard', 'cxc', 'clientes', 'inventario', 'compras', 'proveedores',
     'contabilidad',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
-    'reportes', 'tasa', 'usuarios', 'config'
+    'reportes', 'tasa'
   ],
 
   // Gerente/administrador de la clínica: control total administrativo-contable.

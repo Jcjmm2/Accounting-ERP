@@ -11,7 +11,7 @@ import { diaIso } from './periodoDocHelper';
 // Presentacional: el estado viven en useAltaGasto (prop `alta`). El PERIODO
 // AL QUE AFECTA acota la fecha del documento (regla «fecha ∈ periodo»).
 // ---------------------------------------------------------------------------
-export default function FormularioGastoFiscal({ alta, proveedores, onCancelar }) {
+export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProveedor, onCancelar }) {
   const { periodos } = useContext(ConfigContext);
   const {
     formGasto, setFormGasto, conceptosGasto,
@@ -74,12 +74,22 @@ export default function FormularioGastoFiscal({ alta, proveedores, onCancelar })
           <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
             Proveedor {alicuotaGasto > 0 ? '*' : '(opcional)'}
           </label>
-          <select value={formGasto.codigoProv} onChange={(e) => setFormGasto({ ...formGasto, codigoProv: e.target.value })} style={inputChico}>
-            <option value="">— Caja —</option>
-            {proveedores.map((p) => (
-              <option key={p.codigoProv} value={p.codigoProv}>{p.razonsocial} ({p.rif || 'S/RIF'})</option>
-            ))}
-          </select>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <select value={formGasto.codigoProv} onChange={(e) => setFormGasto({ ...formGasto, codigoProv: e.target.value })} style={{ ...inputChico, flex: 1, minWidth: 0 }}>
+              <option value="">— Caja —</option>
+              {proveedores.map((p) => (
+                <option key={p.codigoProv} value={p.codigoProv}>{p.razonsocial} ({p.rif || 'S/RIF'})</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={onNuevoProveedor}
+              title="Alta rápida de proveedor (nuevo RIF) sin salir del libro fiscal"
+              style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+            >
+              ➕
+            </button>
+          </div>
           {alicuotaGasto > 0 && (
             <span style={{ fontSize: '0.7rem', color: '#fbbf24' }}>Obligatorio: gasto gravado ⇒ crédito fiscal con RIF.</span>
           )}

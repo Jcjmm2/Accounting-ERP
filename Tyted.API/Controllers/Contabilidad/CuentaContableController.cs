@@ -7,7 +7,7 @@ namespace Tyted.API.Controllers.Contabilidad;
 
 [Route("api/contabilidad")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Analista")]
+[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista")]
 public class CuentaContableController : ControllerBase
 {
     private readonly PlanCuentasService _service;

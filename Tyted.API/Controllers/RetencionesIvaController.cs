@@ -15,7 +15,7 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/retenciones-iva")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Analista,Comprador")]
+[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
 public class RetencionesIvaController : ControllerBase
 {
     private readonly RetencionIvaService _service;

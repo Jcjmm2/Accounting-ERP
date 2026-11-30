@@ -33,6 +33,10 @@ export default function RegistroComprasFiscal() {
 
   // --- ALTAS FISCALES ---
   const [proveedores, setProveedores] = useState([]);
+  // --- ALTA RÁPIDA DE PROVEEDOR FISCAL (botón ➕ junto al selector) ---
+  const [modalProveedorRapido, setModalProveedorRapido] = useState(false);
+  const [proveedorNuevo, setProveedorNuevo] = useState({ rif: '', razonsocial: '', telefono: '', direccion: '' });
+  const [guardandoProveedorRapido, setGuardandoProveedorRapido] = useState(false);
   const altaCompra = useAltaCompraFiscal({ empresaId, cargarCompras: libro.cargarCompras });
   const altaGasto = useAltaGasto({
     empresaId, proveedores, cargarCompras: libro.cargarCompras,
@@ -60,7 +64,7 @@ export default function RegistroComprasFiscal() {
   const asegurarCatalogos = async (necesitaConceptosGasto = false) => {
     if (proveedores.length === 0) {
       try {
-        const data = await fiscalApi.getProveedores();
+        const data = await fiscalApi.getProveedores(empresaId);
         setProveedores(Array.isArray(data) ? data : (data?.$values || []));
       } catch (error) {
         console.warn('Error cargando proveedores:', error);
@@ -70,6 +74,30 @@ export default function RegistroComprasFiscal() {
       await altaGasto.cargarConceptos();
     }
   };
+  // Alta rápida de proveedor (botón ➕ junto al selector): crea el tercero en la
+  // empresa activa y lo asigna al formulario activo (FACTURA o GASTO).
+  const altaProveedorRapido = async () => {
+    const rif = proveedorNuevo.rif.trim().toUpperCase();
+    const razonsocial = proveedorNuevo.razonsocial.trim();
+    if (!razonsocial || !rif) { alert('⚠️ Indique la razón social y el RIF del proveedor.'); return; }
+    setGuardandoProveedorRapido(true);
+    try {
+      const nuevo = await fiscalApi.crearProveedor({ ...proveedorNuevo, rif, razonsocial, empresaId });
+      setProveedores((prev) => [...prev, nuevo]);
+      const codigoProv = String(nuevo?.codigoProv ?? '');
+      if (tipoAlta === 'FACTURA') altaCompra.setFormCompra((f) => ({ ...f, codigoProv }));
+      else altaGasto.setFormGasto((f) => ({ ...f, codigoProv }));
+      setProveedorNuevo({ rif: '', razonsocial: '', telefono: '', direccion: '' });
+      setModalProveedorRapido(false);
+      alert('✅ Proveedor creado y asignado.');
+    } catch (error) {
+      console.error('Error creando el proveedor:', error);
+      alert(`❌ No se pudo crear el proveedor:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setGuardandoProveedorRapido(false);
+    }
+  };
+
   const alternarConsultas = () => {
     if (mostrarConsultas) {
       setMostrarConsultas(false);
@@ -386,12 +414,14 @@ export default function RegistroComprasFiscal() {
                   alta={{ ...altaCompra, guardarCompraFiscal: guardarFacturaYCerrar }}
                   proveedores={proveedores}
                   tasa={tasa}
+                  onNuevoProveedor={() => setModalProveedorRapido(true)}
                   onCancelar={() => setMostrarForm(false)}
                 />
               ) : (
                 <FormularioGastoFiscal
                   alta={{ ...altaGasto, guardarGasto: guardarGastoYCerrar }}
                   proveedores={proveedores}
+                  onNuevoProveedor={() => setModalProveedorRapido(true)}
                   onCancelar={() => setMostrarForm(false)}
                 />
               )}
@@ -481,6 +511,34 @@ export default function RegistroComprasFiscal() {
         fechaFin={fechaFin}
         onCerrar={() => setMostrarRelacionIslr(false)}
       />
+
+      {/* Modal de alta rápida de proveedor (registrar RIF sin salir del libro) */}
+      {modalProveedorRapido && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '16px' }}>
+          <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '20px', width: '100%', maxWidth: '420px' }}>
+            <h3 style={{ margin: '0 0 4px 0', color: '#34d399', fontSize: '1.05rem' }}>➕ Nuevo proveedor</h3>
+            <p style={{ margin: '0 0 16px 0', color: '#94a3b8', fontSize: '0.78rem' }}>
+              Registre el RIF y la razón social; quedará en la empresa activa y asignado al documento.
+            </p>
+            <div style={{ display: 'grid', gap: '12px' }}>
+              <div>
+                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>RIF *</label>
+                <input type="text" value={proveedorNuevo.rif} onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, rif: e.target.value.toUpperCase() })} placeholder="J-00000000-0" style={{ background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '7px 10px', fontSize: '0.8rem', width: '100%' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Razón Social *</label>
+                <input type="text" value={proveedorNuevo.razonsocial} onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, razonsocial: e.target.value })} placeholder="Razón social" style={{ background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '7px 10px', fontSize: '0.8rem', width: '100%' }} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
+              <button type="button" onClick={() => { setModalProveedorRapido(false); setProveedorNuevo({ rif: '', razonsocial: '', telefono: '', direccion: '' }); }} style={{ flex: 1, background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
+              <button type="button" onClick={altaProveedorRapido} disabled={guardandoProveedorRapido} style={{ flex: 1, background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: guardandoProveedorRapido ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoProveedorRapido ? 0.6 : 1 }}>
+                {guardandoProveedorRapido ? '⏳ Creando…' : '💾 Crear y asignar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -132,6 +132,10 @@ export default function RegistroVentasFiscal() {
   const [guardando, setGuardando] = useState(false);
   const [contabilizarAuto, setContabilizarAuto] = useState(true);
   const [clientes, setClientes] = useState([]);
+  // --- ALTA RÁPIDA DE CLIENTE FISCAL (botón ➕ junto al selector) ---
+  const [modalClienteRapido, setModalClienteRapido] = useState(false);
+  const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '' });
+  const [guardandoClienteRapido, setGuardandoClienteRapido] = useState(false);
   const [formVenta, setFormVenta] = useState({
     fecha: new Date().toISOString().slice(0, 10),
     periodoId: '',
@@ -425,7 +429,7 @@ export default function RegistroVentasFiscal() {
     setMostrarForm(true);
     if (clientes.length === 0) {
       try {
-        const data = await fiscalApi.getClientes();
+        const data = await fiscalApi.getClientes(empresaId);
         setClientes(Array.isArray(data) ? data : (data?.$values || []));
       } catch (error) {
         console.warn('Error cargando clientes:', error);
@@ -440,6 +444,28 @@ export default function RegistroVentasFiscal() {
       } catch (error) {
         console.warn('Error cargando conceptos de ingreso:', error);
       }
+    }
+  };
+
+  // Alta rápida del cliente fiscal (botón ➕ junto al selector): registra el RIF
+  // sin salir del formulario de venta y lo deja seleccionado.
+  const altaClienteRapido = async () => {
+    const nombre = clienteNuevo.nombre.trim();
+    const rif = clienteNuevo.rif.trim().toUpperCase();
+    if (!nombre || !rif) { alert('⚠️ Indique el nombre/razón social y el RIF del cliente.'); return; }
+    setGuardandoClienteRapido(true);
+    try {
+      const nuevo = await fiscalApi.crearCliente({ nombre, rif, empresaId, esPaciente: false });
+      setClientes((prev) => [...prev, nuevo]);
+      setFormVenta((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
+      setClienteNuevo({ nombre: '', rif: '' });
+      setModalClienteRapido(false);
+      alert('✅ Cliente creado y asignado a la venta.');
+    } catch (error) {
+      console.error('Error creando el cliente fiscal:', error);
+      alert(`❌ No se pudo crear el cliente:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setGuardandoClienteRapido(false);
     }
   };
 
@@ -869,6 +895,34 @@ export default function RegistroVentasFiscal() {
         />
       )}
 
+      {/* Modal de alta rápida de cliente (registrar RIF sin salir del libro) */}
+      {modalClienteRapido && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '16px' }}>
+          <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '20px', width: '100%', maxWidth: '420px' }}>
+            <h3 style={{ margin: '0 0 4px 0', color: '#60a5fa', fontSize: '1.05rem' }}>➕ Nuevo cliente fiscal</h3>
+            <p style={{ margin: '0 0 16px 0', color: '#94a3b8', fontSize: '0.78rem' }}>
+              Registre el RIF y la razón social; quedará en la empresa activa y asignado a la venta.
+            </p>
+            <div style={{ display: 'grid', gap: '12px' }}>
+              <div>
+                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>RIF / CI *</label>
+                <input type="text" value={clienteNuevo.rif} onChange={(e) => setClienteNuevo({ ...clienteNuevo, rif: e.target.value.toUpperCase() })} placeholder="J-00000000-0 ó V-00000000-0" style={{ ...inputChico, width: '100%' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Nombre / Razón Social *</label>
+                <input type="text" value={clienteNuevo.nombre} onChange={(e) => setClienteNuevo({ ...clienteNuevo, nombre: e.target.value })} placeholder="Razón social o nombre" style={{ ...inputChico, width: '100%' }} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
+              <button type="button" onClick={() => { setModalClienteRapido(false); setClienteNuevo({ nombre: '', rif: '' }); }} style={{ flex: 1, background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
+              <button type="button" onClick={altaClienteRapido} disabled={guardandoClienteRapido} style={{ flex: 1, background: '#2563eb', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: guardandoClienteRapido ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoClienteRapido ? 0.6 : 1 }}>
+                {guardandoClienteRapido ? '⏳ Creando…' : '💾 Crear y asignar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Cabecera con el contexto global (empresa/periodo) que rige el libro */}
       <div style={{
         display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px',
@@ -984,12 +1038,22 @@ export default function RegistroVentasFiscal() {
                 </div>
                 <div>
                   <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Cliente</label>
-                  <select value={formVenta.clienteId} onChange={(e) => setFormVenta({ ...formVenta, clienteId: e.target.value })} style={inputChico}>
-                    <option value="">Seleccione…</option>
-                    {clientes.map((c) => (
-                      <option key={c.id} value={c.id}>{c.nombre} ({c.rif || 'S/RIF'})</option>
-                    ))}
-                  </select>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <select value={formVenta.clienteId} onChange={(e) => setFormVenta({ ...formVenta, clienteId: e.target.value })} style={{ ...inputChico, flex: 1, minWidth: 0 }}>
+                      <option value="">Seleccione…</option>
+                      {clientes.map((c) => (
+                        <option key={c.id} value={c.id}>{c.nombre} ({c.rif || 'S/RIF'})</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setModalClienteRapido(true)}
+                      title="Alta rápida de cliente (nuevo RIF) sin salir del libro fiscal"
+                      style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                    >
+                      ➕
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Tipo (SENIAT)</label>

@@ -14,7 +14,7 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/retenciones-islr")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Analista,Comprador")]
+[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
 public class RetencionIslrController : ControllerBase
 {
     private readonly RetencionIslrService _service;

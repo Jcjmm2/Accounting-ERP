@@ -18,7 +18,7 @@ namespace Tyted.API.Controllers
     /// </summary>
     [Route("api/maquinas-fiscales")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Analista,Cajero")]
+    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Cajero")]
     public class MaquinasFiscalesController : ControllerBase
     {
         private readonly TytedContext _db;
