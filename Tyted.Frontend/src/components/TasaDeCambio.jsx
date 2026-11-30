@@ -31,7 +31,7 @@ const obtenerRangoTrimestreActual = () => {
 };
 
 const TasaDeCambio = () => {
-    const { API_URL, setTasa } = useContext(ConfigContext);
+    const { API_URL, setTasa, empresaActiva } = useContext(ConfigContext);
     const getAuthHeaders = () => ({
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${localStorage.getItem("token")}`
@@ -160,6 +160,7 @@ const TasaDeCambio = () => {
             // La base del factor es USDT si está presente; si el usuario sólo
             // registra la tasa BCV (contador independiente), el factor es 1.00.
             const base = valUSDT > 0 ? valUSDT : null;
+            const empresaId = Number(empresaActiva?.id ?? 1);
 
             for (const t of tasas) {
                 const factor = base ? (t.valor / base).toFixed(6) : "1";
@@ -167,6 +168,7 @@ const TasaDeCambio = () => {
                     method: 'POST',
                     headers: getAuthHeaders(),
                     body: JSON.stringify({
+                        empresaId,
                         valorTasa: t.valor,
                         nombreTasa: t.nombre,
                         monedaOrigen: "USD",
@@ -181,7 +183,10 @@ const TasaDeCambio = () => {
             // La tasa global del menú lateral se actualiza con la base USDT o, si ésta
             // no existe (contador que solo usa BCV), con la BCV/efectivo.
             const tasaActivaGlobal = base || valBCV || valEfectivo;
-            if (tasaActivaGlobal) setTasa(tasaActivaGlobal);
+            if (tasaActivaGlobal) {
+                setTasa(tasaActivaGlobal);
+                localStorage.setItem("tyted_tasa_activa", String(tasaActivaGlobal));
+            }
 
             const resumen = tasas
                 .map(t => `${t.nombre}: ${t.valor.toFixed(4)}${base ? ` (factor ${(t.valor / base).toFixed(4)})` : ''}`)

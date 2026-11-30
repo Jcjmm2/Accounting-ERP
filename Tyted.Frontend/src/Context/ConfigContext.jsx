@@ -305,13 +305,26 @@ export const ConfigProvider = ({ children }) => {
   }, [cargarContextoContable]);
 
   // Sincronización de la Tasa de Cambio Actual del sistema[cite: 25]
+  // Respaldo inmediato desde localStorage + consulta al backend (última tasa BCV/USDT
+  // de la empresa activa) para que la tasa no revierta al USDT histórico al recargar.
   useEffect(() => {
     const cargarTasaActual = async () => {
+      const respaldo = parseFloat(localStorage.getItem('tyted_tasa_activa'));
+      if (respaldo > 0) setTasa(respaldo);
+
       try {
-        const res = await fetch(`${API_URL}/TasaDeCambio/ultima`);
+        const empresaId = Number(empresaActiva?.id ?? 0);
+        const url = empresaId > 0
+          ? `${API_URL}/TasaDeCambio/ultima?empresaId=${empresaId}`
+          : `${API_URL}/TasaDeCambio/ultima`;
+        const res = await fetch(url);
         if (res.ok) {
           const data = await res.json();
-          setTasa(data.valor ?? 0);
+          const valor = Number(data.valor ?? 0);
+          if (valor > 0) {
+            setTasa(valor);
+            localStorage.setItem('tyted_tasa_activa', String(valor));
+          }
         }
       } catch (error) {
         console.error('No se pudo conectar con el servidor para obtener la tasa.', error.message);
@@ -319,7 +332,7 @@ export const ConfigProvider = ({ children }) => {
     };
 
     cargarTasaActual();
-  }, [API_URL]);
+  }, [API_URL, empresaActiva]);
 
   const login = (userData) => {
     localStorage.setItem('token', userData.token);

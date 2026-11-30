@@ -61,7 +61,7 @@ namespace Tyted.API.Controllers
                 MonedaDestino = modelo.MonedaDestino ?? "VES",
                 UsuarioRegistro = modelo.Usuario ?? "Admin_POS",
                 FechaRegistro = DateTime.UtcNow,
-                EmpresaId = null
+                EmpresaId = modelo.EmpresaId ?? 0
             };
 
             _context.TasaDeCambio.Add(nuevaTasa);
@@ -82,11 +82,20 @@ namespace Tyted.API.Controllers
 
         [HttpGet("ultima")]
         [AllowAnonymous]
-        public async Task<IActionResult> GetUltimaTasa()
+        public async Task<IActionResult> GetUltimaTasa([FromQuery] int? empresaId)
         {
-            var tasaActual = await _context.TasaDeCambio
-                .Where(t => t.Tasa > 0 && t.NombreTasa == "USDT") // Priorizamos USDT como base
+            // Tasa global de arranque: último registro activo de la empresa (o global)
+            // entre BCV y USDT, ordenado por FechaVigencia/Id desc. Ya no restringe a
+            // USDT, para que la tasa BCV guardada no se pierda al recargar la app.
+            var query = _context.TasaDeCambio
+                .Where(t => t.Tasa > 0 && (t.NombreTasa == "BCV" || t.NombreTasa == "USDT"));
+
+            if (empresaId.HasValue && empresaId.Value > 0)
+                query = query.Where(t => t.EmpresaId == empresaId.Value || t.EmpresaId == null || t.EmpresaId == 0);
+
+            var tasaActual = await query
                 .OrderByDescending(t => t.FechaVigencia)
+                .ThenByDescending(t => t.IdTasa)
                 .FirstOrDefaultAsync();
 
             if (tasaActual == null) return Ok(new { valor = 1.0m });
@@ -363,6 +372,8 @@ namespace Tyted.API.Controllers
 
     [JsonPropertyName("usuario")]
     public string? Usuario { get; set; }
+    [JsonPropertyName("empresaId")]
+    public int? EmpresaId { get; set; }
     }
 
     /// <summary>Rango de fechas para la importación histórica del BCV.</summary>
