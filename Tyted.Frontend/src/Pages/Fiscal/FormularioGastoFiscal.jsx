@@ -90,6 +90,11 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
               ➕
             </button>
           </div>
+          {proveedores.length === 0 && (
+            <span style={{ fontSize: '0.7rem', color: '#fbbf24', display: 'block', marginTop: '4px' }}>
+              No hay proveedores en esta empresa. Use ➕ para dar de alta un RIF nuevo.
+            </span>
+          )}
           {alicuotaGasto > 0 && (
             <span style={{ fontSize: '0.7rem', color: '#fbbf24' }}>Obligatorio: gasto gravado ⇒ crédito fiscal con RIF.</span>
           )}

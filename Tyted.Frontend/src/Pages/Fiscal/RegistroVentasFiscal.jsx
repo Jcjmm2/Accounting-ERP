@@ -460,7 +460,7 @@ export default function RegistroVentasFiscal() {
       setFormVenta((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
       setClienteNuevo({ nombre: '', rif: '' });
       setModalClienteRapido(false);
-      alert('✅ Cliente creado y asignado a la venta.');
+      alert('✅ Cliente creado y asignado a la venta (empresa activa).');
     } catch (error) {
       console.error('Error creando el cliente fiscal:', error);
       alert(`❌ No se pudo crear el cliente:\n${mensajeErrorApi(error)}`);
@@ -1054,6 +1054,11 @@ export default function RegistroVentasFiscal() {
                       ➕
                     </button>
                   </div>
+                  {clientes.length === 0 && (
+                    <span style={{ fontSize: '0.7rem', color: '#fbbf24', display: 'block', marginTop: '4px' }}>
+                      No hay clientes en esta empresa. Use ➕ para dar de alta un RIF nuevo.
+                    </span>
+                  )}
                 </div>
                 <div>
                   <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Tipo (SENIAT)</label>

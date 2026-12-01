@@ -89,7 +89,7 @@ export default function RegistroComprasFiscal() {
       else altaGasto.setFormGasto((f) => ({ ...f, codigoProv }));
       setProveedorNuevo({ rif: '', razonsocial: '', telefono: '', direccion: '' });
       setModalProveedorRapido(false);
-      alert('✅ Proveedor creado y asignado.');
+      alert('✅ Proveedor creado y asignado (empresa activa).');
     } catch (error) {
       console.error('Error creando el proveedor:', error);
       alert(`❌ No se pudo crear el proveedor:\n${mensajeErrorApi(error)}`);
