@@ -841,9 +841,12 @@ export default function FacturacionClinica() {
           return `
             <tr>
               <td>${l.descripcion} (${l.unidad}) ${infoMedico}</td>
-              <td class="num">${fmtBs(aBs(l.precioMonedaBase))}</td>
+              <td class="num">${fmtBs(aBs(l.precioMonedaBase))} Bs.</td>
               <td class="cen">${l.cantidad}</td>
-              <td class="num">${fmtBs(subBs)}${marcaExento}</td>
+              <td class="num">
+                <span class="monto-bs">${fmtBs(subBs)} Bs.${marcaExento}</span>
+                <span class="referencia-usd">USD $ ${fmt2(subUsd)}</span>
+              </td>
             </tr>`;
         }).join('');
 
@@ -852,7 +855,7 @@ export default function FacturacionClinica() {
           ${filas}
           <tr class="sec-total">
             <td colspan="3" class="num">TOTAL ${sec.titulo.split(' (')[0]}:</td>
-            <td class="num">${fmtBs(subSecBs)}</td>
+            <td class="num">${fmtBs(subSecBs)} Bs.</td>
           </tr>`;
       }).join('');
 
@@ -879,7 +882,7 @@ export default function FacturacionClinica() {
           </div>
 
           <div class="cuerpo-items">
-            <table>
+            <table class="tabla-items">
               <thead>
                 <tr>
                   <th style="text-align:left">Descripción</th>
@@ -896,17 +899,17 @@ export default function FacturacionClinica() {
             <table class="cuadro-totales">
               <tr>
                 <th>SubTotal Bs.</th>
-                <th>Base Imp.</th>
+                <th>Base Imp. Bs.</th>
                 <th>% IVA</th>
                 <th>IVA Bs.</th>
                 <th>Total USD</th>
                 <th>Total Bs.</th>
               </tr>
               <tr>
-                <td>${fmtBs(lote.subtotalExt)}</td>
-                <td>${fmtBs(aBs(lote.baseGravada))}</td>
+                <td>${fmtBs(lote.subtotalExt)} Bs.</td>
+                <td>${fmtBs(aBs(lote.baseGravada))} Bs.</td>
                 <td>16,0</td>
-                <td>${fmtBs(lote.ivaExt)}</td>
+                <td>${fmtBs(lote.ivaExt)} Bs.</td>
                 <td><b>$ ${fmt2(lote.totalBase)}</b></td>
                 <td><b>${fmtBs(lote.totalExt)} Bs.</b></td>
               </tr>
@@ -931,19 +934,22 @@ export default function FacturacionClinica() {
             .hoja-factura { height: 242mm; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden; }
             .salto-pagina { page-break-after: always; }
             .zona-preimpresa-superior { height: 35mm; position: relative; }
-            .ref-control { position: absolute; right: 0; bottom: 2mm; font-size: 9px; color: #444; }
-            .cabecera-fiscal { border: 1px solid #000; padding: 6px 9px; line-height: 1.45; }
-            .fila-superior { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid #999; padding-bottom: 5px; margin-bottom: 4px; }
+            .ref-control { position: absolute; right: 0; bottom: 2mm; font-size: 9.5px; color: #444; }
+            .cabecera-fiscal { border: 1px solid #000; padding: 6px 9px; font-size: 10.5px; line-height: 1.45; }
+            .fila-superior { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid #999; padding-bottom: 5px; margin-bottom: 4px; font-size: 11px; }
             .datos-paciente { border-top: 1px dashed #888; margin-top: 4px; padding-top: 4px; }
             .cuerpo-items { margin-top: 7px; overflow: hidden; }
             table { width: 100%; border-collapse: collapse; }
             th { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 5px 5px; font-size: 9.5px; line-height: 1.3; }
             td { padding: 3px 5px; vertical-align: top; line-height: 1.35; }
+            .tabla-items td { font-size: 9px; }
             .num { text-align: right; font-variant-numeric: tabular-nums; }
             .cen { text-align: center; }
-            .sec-titulo td { font-size: 10px; font-weight: bold; letter-spacing: .15px; padding-top: 8px; padding-bottom: 4px; border-bottom: 1px solid #ccc; }
+            .sec-titulo td { font-size: 9.5px; font-weight: bold; letter-spacing: .15px; padding-top: 8px; padding-bottom: 4px; border-bottom: 1px solid #ccc; }
             .sec-total td { font-size: 9.5px; font-weight: bold; border-top: 1px solid #888; padding-top: 4px; padding-bottom: 5px; }
-            .medico-tag { display: inline-block; margin-left: 6px; font-size: 9px; font-weight: bold; }
+            .medico-tag { display: block; margin-top: 1px; font-size: 8px; font-weight: bold; }
+            .monto-bs { display: block; }
+            .referencia-usd { display: block; margin-top: 1px; color: #555; font-size: 8px; }
             .pie-fiscal { margin-top: 8px; }
             .cuadro-totales th, .cuadro-totales td { border: 1px solid #000; padding: 5px 6px; text-align: right; }
             .cuadro-totales th { background: #f3f4f6; text-align: center; font-size: 9px; }
