@@ -1,127 +1,624 @@
-import React, { useState, useContext } from 'react';
+import { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
-const ArqueoCaja = () => {
-    const { API_URL } = useContext(ConfigContext);
-    const [declarado, setDeclarado] = useState({ usd: 0, ves: 0 });
-    const [resultado, setResultado] = useState(null);
-    const [error, setError] = useState(null);
-    // --- FUNCIÓN PARA OBTENER HEADERS CON TOKEN ---
-    const getAuthHeaders = () => {
-        const token = localStorage.getItem('token');
-        return {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-        };
-    };
+// =============================================================================
+// ArqueoCaja.jsx — Módulo unificado de Apertura, Caja Chica, Cortes X/Z (solo
+// Máquina Fiscal) y Arqueo/Cierre de Caja adaptado a Forma Libre / Digital.
+// =============================================================================
 
-const procesarArqueo = async () => {
-        try {
-            setError(null);
-            
-            // 1. Obtener el nombre de usuario real del localStorage o del contexto de auth
-            // Si guardas el objeto usuario al loguearte, extráelo de ahí.
-            const usernameActivo = localStorage.getItem('username') || "Usuario Desconocido";
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const fmt2 = (v) => num(v).toFixed(2);
+const fmtBs = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-            const payload = {
-                usuario: usernameActivo, // Dinamizado con el usuario real
-                efectivoUSDDeclarado: parseFloat(declarado.usd) || 0,
-                efectivoVESDeclarado: parseFloat(declarado.ves) || 0,
-                pagoMovilDeclarado: parseFloat(declarado.pagoMovil) || 0,
-                observaciones: `Cierre de caja efectuado por ${usernameActivo}` 
-            };
-
-            const res = await fetch(`${API_URL}/Ventas/consultar-cuadre-caja`, {
-                method: 'POST',
-                headers: getAuthHeaders(), // AGREGADO: Token de seguridad
-                body: JSON.stringify(payload)
-            });
-
-            if (res.ok) {
-                const data = await res.json();
-                setResultado(data);
-                alert("✅ Arqueo procesado con éxito");
-            } else if (res.status === 401) {
-                setError("No autorizado: Tu sesión ha expirado.");
-            } else {
-                const errorData = await res.text();
-                setError("Error en el servidor: " + errorData);
-            }
-        } catch (error) {
-            console.error("Error en arqueo:", error);
-            setError("Error de conexión al procesar el cierre.");
-        }
-    };
-
-    return (
-        <div className="p-6 max-w-4xl mx-auto">
-            <h1 className="text-2xl font-black mb-6 text-gray-800 uppercase">Cierre de Caja Diario</h1>
-            
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-                {/* Entradas del Cajero */}
-                <div className="bg-white p-6 rounded-2xl shadow-lg border-t-4 border-yellow-500">
-                    <h2 className="font-bold text-gray-600 mb-4">CONTEO FÍSICO</h2>
-                    <div className="space-y-4">
-                        <div>
-                            <label className="block text-sm font-bold text-gray-500">Total Efectivo USD en Caja:</label>
-                            <input 
-                                type="number" 
-                                value={declarado.usd} 
-                                onChange={(e) => setDeclarado({...declarado, usd: parseFloat(e.target.value) || 0})}
-                                className="w-full text-2xl p-2 border-b-2 border-gray-200 outline-none focus:border-yellow-500 font-mono"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-bold text-gray-500">Total Efectivo VES en Caja:</label>
-                            <input 
-                                type="number" 
-                                value={declarado.ves} 
-                                onChange={(e) => setDeclarado({...declarado, ves: parseFloat(e.target.value) || 0})}
-                                className="w-full text-2xl p-2 border-b-2 border-gray-200 outline-none focus:border-yellow-500 font-mono"
-                            />
-                        </div>
-                        <button 
-                            onClick={procesarArqueo}
-                            className="w-full bg-black text-white font-bold py-3 rounded-xl hover:bg-gray-800 transition"
-                        >
-                            COMPARAR CON SISTEMA
-                        </button>
-                    </div>
-                </div>
-
-                {/* Mensaje de error de conexión/autorización */}
-                {error && (
-                    <div style={{ gridColumn: '1 / -1', background: '#fee2e2', border: '1px solid #f87171', color: '#b91c1c', padding: '12px 16px', borderRadius: '12px', fontWeight: 'bold' }}>
-                        ⚠️ {error}
-                    </div>
-                )}
-
-                {/* Resultado del Sistema */}
-                {resultado && (
-                    <div className={`p-6 rounded-2xl shadow-lg text-white ${resultado.diferencias.usd === 0 && resultado.diferencias.ves === 0 ? 'bg-green-600' : 'bg-red-500'}`}>
-                        <h2 className="font-bold mb-4 uppercase">Resultado del Cuadre</h2>
-                        <div className="space-y-2 font-mono">
-                            <div className="flex justify-between border-b border-white/20 pb-1">
-                                <span>Sistema USD:</span> <span>${resultado.sistema.usd.toFixed(2)}</span>
-                            </div>
-                            <div className="flex justify-between border-b border-white/20 pb-1">
-                                <span>Diferencia USD:</span> <span>${resultado.diferencias.usd.toFixed(2)}</span>
-                            </div>
-                            <div className="flex justify-between border-b border-white/20 pb-1 mt-4">
-                                <span>Sistema VES:</span> <span>{resultado.sistema.ves.toLocaleString('es-VE')} Bs.</span>
-                            </div>
-                            <div className="flex justify-between">
-                                <span>Diferencia VES:</span> <span>{resultado.diferencias.ves.toLocaleString('es-VE')} Bs.</span>
-                            </div>
-                        </div>
-                        <div className="mt-6 text-center text-xl font-black bg-white/20 py-2 rounded-lg">
-                            {resultado.mensaje}
-                        </div>
-                    </div>
-                )}
-            </div>
-        </div>
-    );
+const C = {
+  bg: '#0b1220', panel: '#1e293b', panel2: '#0f172a', border: '#334155',
+  text: '#e2e8f0', mute: '#94a3b8', dim: '#64748b',
+  azul: '#60a5fa', verde: '#34d399', ambar: '#fbbf24', rojo: '#f87171', morado: '#a78bfa'
 };
 
-export default ArqueoCaja;
+const inputEstilo = {
+  background: C.panel2, color: C.text, border: '1px solid ' + C.border,
+  borderRadius: '6px', padding: '7px 10px', fontSize: '0.85rem', outline: 'none', boxSizing: 'border-box'
+};
+
+const bEstilo = (bg) => ({
+  background: bg, color: '#0b1220', border: 'none', borderRadius: '6px',
+  padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem'
+});
+
+const CAMPOS_ARQUEO = [
+  { campo: 'efectivoUSD', label: 'Efectivo USD ($)', moneda: 'USD' },
+  { campo: 'efectivoVES', label: 'Efectivo Bolívares (Bs.)', moneda: 'Bs' },
+  { campo: 'puntoVenta', label: 'Punto de Venta — Cierre de Lote (Bs.)', moneda: 'Bs' },
+  { campo: 'pagoMovil', label: 'Pago Móvil (Bs.)', moneda: 'Bs' },
+  { campo: 'zelle', label: 'Zelle (USD $)', moneda: 'USD', mostrarEquivalenteBs: true }
+];
+
+const ESTADO_DECLARADO_INICIAL = {
+  efectivoUSD: '',
+  efectivoVES: '',
+  puntoVenta: '',
+  pagoMovil: '',
+  zelle: ''
+};
+
+export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange }) {
+  const { tasa, API_URL, empresaActiva, user } = useContext(ConfigContext);
+  const empresaId = Number(empresaActiva?.id ?? 0);
+  const formatoEmision = String(empresaActiva?.formatoEmision || 'FORMA_LIBRE').toUpperCase();
+  const esMaquinaFiscal = formatoEmision === 'MAQUINA_FISCAL';
+
+  const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+  const headers = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token });
+
+  const pestanasDisponibles = [
+    { id: 'apertura', label: '🔑 Apertura' },
+    { id: 'movimientos', label: '💸 Caja Chica' },
+    ...(esMaquinaFiscal
+      ? [
+          { id: 'reporte', label: '📊 Corte X (Turno)' },
+          { id: 'reportez', label: '🗓️ Corte Z (Día)' }
+        ]
+      : []),
+    { id: 'arqueo', label: '🔒 Arqueo y Cierre' }
+  ];
+
+  const [cajaAbierta, setCajaAbierta] = useState(false);
+  const [pestana, setPestana] = useState('arqueo');
+  const [cargando, setCargando] = useState(false);
+
+  // Apertura
+  const [fondoUSD, setFondoUSD] = useState('');
+  const [fondoVES, setFondoVES] = useState('');
+  const [cuentaAperturaId, setCuentaAperturaId] = useState('');
+
+  // Cortes X / Z (solo Máquina Fiscal)
+  const [reporte, setReporte] = useState(null);
+  const [reporteZ, setReporteZ] = useState(null);
+
+  // Arqueo / cierre
+  const [cuentasCaja, setCuentasCaja] = useState([]);
+  const [declarado, setDeclarado] = useState(ESTADO_DECLARADO_INICIAL);
+  const [cuentaCierreId, setCuentaCierreId] = useState('');
+  const [observaciones, setObservaciones] = useState('');
+  const [resultadoCuadre, setResultadoCuadre] = useState(null);
+  const [cerrado, setCerrado] = useState(false);
+
+  // Caja chica
+  const [movimientos, setMovimientos] = useState([]);
+  const [nuevoMov, setNuevoMov] = useState({ tipo: 'EGRESO', montoUSD: '', montoVES: '', concepto: '' });
+
+  // Si la empresa no usa Máquina Fiscal y la pestaña activa era Corte X/Z, regresa a Arqueo
+  useEffect(() => {
+    if (!esMaquinaFiscal && (pestana === 'reporte' || pestana === 'reportez')) {
+      setPestana('arqueo');
+    }
+  }, [esMaquinaFiscal, pestana]);
+
+  const cargarDatos = async () => {
+    try {
+      const qsEmpresa = empresaId > 0 ? `?empresaId=${empresaId}` : '';
+      const peticiones = [
+        fetch(`${API_URL}/Ventas/estado-caja`, { headers: headers() }),
+        fetch(`${API_URL}/Ventas/movimientos-caja`, { headers: headers() }),
+        fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaId}`, { headers: headers() }),
+        esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-diario${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null),
+        esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-z${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null)
+      ];
+
+      const [estadoRes, movsRes, ctasRes, reporteRes, reporteZRes] = await Promise.all(peticiones);
+
+      const abierta = estadoRes?.ok ? Boolean(await estadoRes.json()) : false;
+      setCajaAbierta(abierta);
+      if (!abierta && pestana === 'arqueo') {
+        setPestana('apertura');
+      }
+
+      if (movsRes?.ok) {
+        const d = await movsRes.json();
+        setMovimientos(Array.isArray(d) ? d : (d?.$values || []));
+      }
+      if (ctasRes?.ok) {
+        const d = await ctasRes.json();
+        const lista = Array.isArray(d) ? d : (d?.$values || []);
+        setCuentasCaja(lista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1')));
+      }
+      if (reporteRes?.ok) {
+        const d = await reporteRes.json();
+        setReporte(Array.isArray(d) ? d[0] : d);
+      }
+      if (reporteZRes?.ok) {
+        const d = await reporteZRes.json();
+        setReporteZ(Array.isArray(d) ? d[0] : d);
+      }
+    } catch (e) {
+      console.error('Error cargando control y arqueo de caja', e);
+    }
+  };
+
+  useEffect(() => {
+    if (!abierto) return;
+    setCerrado(false);
+    setResultadoCuadre(null);
+    setObservaciones('');
+    setDeclarado(ESTADO_DECLARADO_INICIAL);
+    cargarDatos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [abierto, empresaId, esMaquinaFiscal]);
+
+  const abrirCaja = async () => {
+    const fondoUSDn = num(fondoUSD);
+    const fondoVESn = num(fondoVES);
+    if (fondoUSDn <= 0 && fondoVESn <= 0) {
+      alert('Indique un fondo inicial mayor a 0 (USD y/o Bs).');
+      return;
+    }
+    setCargando(true);
+    try {
+      const payload = {
+        montoInicialUSD: fondoUSDn,
+        montoInicialVES: fondoVESn,
+        cuentaContableId: cuentaAperturaId ? Number(cuentaAperturaId) : null
+      };
+      const r = await fetch(`${API_URL}/Ventas/abrir-caja`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify(payload)
+      });
+      if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
+      setCajaAbierta(true);
+      if (onEstadoCajaChange) onEstadoCajaChange(true);
+      setFondoUSD('');
+      setFondoVES('');
+      setCuentaAperturaId('');
+      setPestana(esMaquinaFiscal ? 'reporte' : 'arqueo');
+      alert('Turno de caja abierto correctamente.');
+      cargarDatos();
+    } catch {
+      alert('Error de conexión al abrir la caja.');
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const verificarCuadre = async () => {
+    setCargando(true);
+    try {
+      const payload = {
+        empresaId: empresaActiva?.id ?? null,
+        usuario: user?.username || '',
+        efectivoUSDDeclarado: num(declarado.efectivoUSD),
+        efectivoVESDeclarado: num(declarado.efectivoVES),
+        puntoVentaDeclarado: num(declarado.puntoVenta),
+        pagoMovilDeclarado: num(declarado.pagoMovil),
+        zelleDeclarado: num(declarado.zelle),
+        cuentaContableId: cuentaCierreId ? Number(cuentaCierreId) : null,
+        observaciones
+      };
+      const r = await fetch(`${API_URL}/Ventas/consultar-cuadre-caja`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify(payload)
+      });
+      if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
+      setResultadoCuadre(await r.json());
+    } catch {
+      alert('Error de conexión al verificar el cuadre.');
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const cerrarCaja = async () => {
+    if (!window.confirm('¿Cerrar el turno definitivamente? Se registrará el cuadre actual.')) return;
+    setCargando(true);
+    try {
+      const payload = {
+        empresaId: empresaActiva?.id ?? null,
+        usuario: user?.username || '',
+        efectivoUSDDeclarado: num(declarado.efectivoUSD),
+        efectivoVESDeclarado: num(declarado.efectivoVES),
+        puntoVentaDeclarado: num(declarado.puntoVenta),
+        pagoMovilDeclarado: num(declarado.pagoMovil),
+        zelleDeclarado: num(declarado.zelle),
+        observaciones: observaciones || `Cierre de turno — ${formatoEmision}`,
+        cuentaContableId: cuentaCierreId ? Number(cuentaCierreId) : null
+      };
+      const r = await fetch(`${API_URL}/Ventas/cerrar-caja`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify(payload)
+      });
+      if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
+      setCajaAbierta(false);
+      setCerrado(true);
+      if (onEstadoCajaChange) onEstadoCajaChange(false);
+      alert('Caja cerrada exitosamente.');
+    } catch {
+      alert('Error de conexión al cerrar la caja.');
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const registrarMovimiento = async () => {
+    const montoUSD = num(nuevoMov.montoUSD);
+    const montoVES = num(nuevoMov.montoVES);
+    if (montoUSD <= 0 && montoVES <= 0) { alert('Indique el monto del movimiento (USD y/o Bs).'); return; }
+    if (!nuevoMov.concepto.trim()) { alert('Indique el concepto del movimiento.'); return; }
+    setCargando(true);
+    try {
+      const r = await fetch(`${API_URL}/Ventas/movimiento-caja`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ tipo: nuevoMov.tipo, montoUSD, montoVES, concepto: nuevoMov.concepto.trim() })
+      });
+      if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
+      setNuevoMov({ tipo: 'EGRESO', montoUSD: '', montoVES: '', concepto: '' });
+      cargarDatos();
+    } catch {
+      alert('Error de conexión al registrar el movimiento.');
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  if (onClose && !abierto) return null;
+
+  const filasConciliacion = resultadoCuadre ? [
+    {
+      label: 'Efectivo USD ($)',
+      sistema: fmt2(resultadoCuadre.sistema?.efectivoUSD) + ' $',
+      declarado: fmt2(declarado.efectivoUSD) + ' $',
+      dif: num(resultadoCuadre.diferenciaUSD),
+      difTxt: fmt2(resultadoCuadre.diferenciaUSD) + ' $'
+    },
+    {
+      label: 'Efectivo Bs.',
+      sistema: fmtBs(resultadoCuadre.sistema?.efectivoVES) + ' Bs',
+      declarado: fmtBs(declarado.efectivoVES) + ' Bs',
+      dif: num(resultadoCuadre.diferenciaVES),
+      difTxt: fmtBs(resultadoCuadre.diferenciaVES) + ' Bs'
+    },
+    {
+      label: 'Punto de Venta (Bs.)',
+      sistema: fmtBs(resultadoCuadre.sistema?.puntoVenta) + ' Bs',
+      declarado: fmtBs(declarado.puntoVenta) + ' Bs',
+      dif: num(resultadoCuadre.diferenciaPuntoVenta),
+      difTxt: fmtBs(resultadoCuadre.diferenciaPuntoVenta) + ' Bs'
+    },
+    {
+      label: 'Pago Móvil (Bs.)',
+      sistema: fmtBs(resultadoCuadre.sistema?.pagoMovil) + ' Bs',
+      declarado: fmtBs(declarado.pagoMovil) + ' Bs',
+      dif: num(resultadoCuadre.diferenciaPM),
+      difTxt: fmtBs(resultadoCuadre.diferenciaPM) + ' Bs'
+    },
+    {
+      label: 'Zelle (USD)',
+      sistema: `$${fmt2(resultadoCuadre.sistema?.zelle)} (${fmtBs(num(resultadoCuadre.sistema?.zelle) * num(tasa))} Bs)`,
+      declarado: `$${fmt2(declarado.zelle)} (${fmtBs(num(declarado.zelle) * num(tasa))} Bs)`,
+      dif: num(resultadoCuadre.diferenciaZelle),
+      difTxt: fmt2(resultadoCuadre.diferenciaZelle) + ' $'
+    }
+  ] : [];
+
+  const contenido = (
+    <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '18px', width: '740px', maxWidth: '95vw', maxHeight: onClose ? '90vh' : 'none', overflowY: onClose ? 'auto' : 'visible', color: C.text }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+        <div>
+          <h3 style={{ margin: 0, color: C.azul, fontSize: '1.05rem' }}>🏦 Control y Arqueo de Caja</h3>
+          <div style={{ fontSize: '0.72rem', color: C.mute }}>
+            {empresaActiva?.razonSocial || empresaActiva?.nombre || ''} · Emisión: <b style={{ color: C.ambar }}>{formatoEmision}</b> · Cajero: <b>{user?.username || '—'}</b>
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <span style={{ fontSize: '0.75rem', fontWeight: 'bold', color: cajaAbierta ? C.verde : C.rojo }}>
+            {cajaAbierta ? '🔓 Turno abierto' : '🔒 Turno cerrado'}
+          </span>
+          {onClose && (
+            <button onClick={onClose} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '5px 10px', cursor: 'pointer' }}>
+              Cerrar
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: '6px', marginBottom: '12px', flexWrap: 'wrap' }}>
+        {pestanasDisponibles.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setPestana(t.id)}
+            style={{ background: pestana === t.id ? C.verde : C.panel2, color: pestana === t.id ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '6px 10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {pestana === 'apertura' && (
+        <div>
+          {cajaAbierta ? (
+            <div style={{ padding: '20px', textAlign: 'center', color: C.verde }}>
+              🔓 El turno ya está abierto para <b>{user?.username}</b>.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gap: '10px' }}>
+              <div>
+                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Fondo inicial USD ($)</label>
+                <input type="number" step="0.01" min="0" value={fondoUSD} onChange={(e) => setFondoUSD(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="0.00" />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Fondo inicial Bolívares (Bs)</label>
+                <input type="number" step="0.01" min="0" value={fondoVES} onChange={(e) => setFondoVES(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="0.00" />
+              </div>
+              <div>
+                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Cuenta Caja/Banco (1.1.1.*)</label>
+                <select value={cuentaAperturaId} onChange={(e) => setCuentaAperturaId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
+                  <option value="">— Caja por defecto —</option>
+                  {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
+                </select>
+              </div>
+              <button onClick={abrirCaja} disabled={cargando} style={{ ...bEstilo(C.verde), width: '100%' }}>
+                {cargando ? 'ABRIENDO…' : '🔑 INICIAR OPERACIONES'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {pestana === 'movimientos' && (
+        <div>
+          <div style={{ fontSize: '0.78rem', fontWeight: 'bold', color: C.azul, marginBottom: '8px' }}>Movimientos de caja chica del turno</div>
+          {movimientos.length === 0 ? (
+            <div style={{ fontSize: '0.75rem', color: C.dim, marginBottom: '10px' }}>Sin movimientos registrados.</div>
+          ) : (
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', marginBottom: '10px' }}>
+              <thead>
+                <tr style={{ color: C.mute, textAlign: 'left' }}>
+                  <th style={{ padding: '4px' }}>Tipo</th>
+                  <th style={{ padding: '4px' }}>Concepto</th>
+                  <th style={{ padding: '4px', textAlign: 'right' }}>USD</th>
+                  <th style={{ padding: '4px', textAlign: 'right' }}>Bs</th>
+                </tr>
+              </thead>
+              <tbody>
+                {movimientos.map((m) => (
+                  <tr key={m.id} style={{ borderTop: '1px solid ' + C.border }}>
+                    <td style={{ padding: '4px', color: m.tipo === 'INGRESO' ? C.verde : C.rojo }}>{m.tipo}</td>
+                    <td style={{ padding: '4px' }}>{m.concepto || ''}</td>
+                    <td style={{ padding: '4px', textAlign: 'right' }}>${fmt2(m.montoUSD)}</td>
+                    <td style={{ padding: '4px', textAlign: 'right' }}>{fmtBs(m.montoVES)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'grid', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <select value={nuevoMov.tipo} onChange={(e) => setNuevoMov((p) => ({ ...p, tipo: e.target.value }))} style={{ ...inputEstilo, width: '130px' }}>
+                <option value="EGRESO">Egreso</option>
+                <option value="INGRESO">Ingreso</option>
+              </select>
+              <input type="number" step="0.01" min="0" value={nuevoMov.montoUSD} onChange={(e) => setNuevoMov((p) => ({ ...p, montoUSD: e.target.value }))} style={{ ...inputEstilo, width: '110px' }} placeholder="USD" />
+              <input type="number" step="0.01" min="0" value={nuevoMov.montoVES} onChange={(e) => setNuevoMov((p) => ({ ...p, montoVES: e.target.value }))} style={{ ...inputEstilo, width: '110px' }} placeholder="Bs" />
+            </div>
+            <input value={nuevoMov.concepto} onChange={(e) => setNuevoMov((p) => ({ ...p, concepto: e.target.value }))} style={{ ...inputEstilo, width: '100%' }} placeholder="Concepto (ej: compra de insumos)" />
+            <button onClick={registrarMovimiento} disabled={cargando} style={{ ...bEstilo(C.verde), width: '100%' }}>
+              {cargando ? 'GUARDANDO…' : '➕ Registrar movimiento'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {esMaquinaFiscal && pestana === 'reporte' && (
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <span style={{ fontSize: '0.78rem', color: C.mute }}>Corte X del turno · tasa {fmtBs(num(tasa))} Bs/$</span>
+            <button onClick={cargarDatos} style={bEstilo(C.azul)}>🔄 Refrescar</button>
+          </div>
+          <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
+            <div><div style={{ fontSize: '0.68rem', color: C.mute }}>Total vendido USD</div><div style={{ fontWeight: 'bold' }}>${fmt2(reporte?.totalVendidoUSD)}</div></div>
+            <div><div style={{ fontSize: '0.68rem', color: C.mute }}>Total vendido Bs</div><div style={{ fontWeight: 'bold' }}>{fmtBs(reporte?.totalVendidoVES)}</div></div>
+            <div><div style={{ fontSize: '0.68rem', color: C.mute }}>Crédito USD</div><div style={{ fontWeight: 'bold', color: C.ambar }}>${fmt2(reporte?.totalCreditoUSD)}</div></div>
+            <div><div style={{ fontSize: '0.68rem', color: C.mute }}>N° de ventas</div><div style={{ fontWeight: 'bold' }}>{num(reporte?.cantidadVentas)}</div></div>
+          </div>
+        </div>
+      )}
+
+      {esMaquinaFiscal && pestana === 'reportez' && (
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <span style={{ fontSize: '0.78rem', color: C.mute }}>Corte Z del día · {reporteZ?.fecha ? new Date(reporteZ.fecha).toLocaleDateString('es-VE') : ''}</span>
+            <button onClick={cargarDatos} style={bEstilo(C.azul)}>🔄 Refrescar</button>
+          </div>
+          <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', marginBottom: '10px' }}>
+            <div><div style={{ fontSize: '0.68rem', color: C.mute }}>Total vendido USD</div><div style={{ fontWeight: 'bold' }}>${fmt2(reporteZ?.totalVendidoUSD)}</div></div>
+            <div><div style={{ fontSize: '0.68rem', color: C.mute }}>Total vendido Bs</div><div style={{ fontWeight: 'bold' }}>{fmtBs(reporteZ?.totalVendidoVES)}</div></div>
+            <div><div style={{ fontSize: '0.68rem', color: C.mute }}>N° de ventas</div><div style={{ fontWeight: 'bold' }}>{num(reporteZ?.cantidadVentas)}</div></div>
+          </div>
+          <div style={{ fontSize: '0.78rem', fontWeight: 'bold', color: C.azul, marginBottom: '6px' }}>Separación Art. 10 LIVA</div>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+            <thead>
+              <tr style={{ color: C.mute, textAlign: 'left' }}>
+                <th style={{ padding: '4px' }}>Concepto</th>
+                <th style={{ padding: '4px', textAlign: 'right' }}>USD</th>
+                <th style={{ padding: '4px', textAlign: 'right' }}>Bs</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr style={{ borderTop: '1px solid ' + C.border }}>
+                <td style={{ padding: '4px' }}>Ingresos propios</td>
+                <td style={{ padding: '4px', textAlign: 'right' }}>${fmt2(reporteZ?.ingresosPropiosUSD)}</td>
+                <td style={{ padding: '4px', textAlign: 'right' }}>{fmtBs(reporteZ?.ingresosPropiosVES)}</td>
+              </tr>
+              <tr style={{ borderTop: '1px solid ' + C.border }}>
+                <td style={{ padding: '4px', color: C.morado }}>Honorarios de terceros</td>
+                <td style={{ padding: '4px', textAlign: 'right', color: C.morado }}>${fmt2(reporteZ?.honorariosTercerosUSD)}</td>
+                <td style={{ padding: '4px', textAlign: 'right', color: C.morado }}>{fmtBs(reporteZ?.honorariosTercerosVES)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {pestana === 'arqueo' && (
+        <div>
+          {cerrado ? (
+            <div style={{ padding: '24px', textAlign: 'center' }}>
+              <div style={{ fontSize: '2rem' }}>✅</div>
+              <h3 style={{ color: C.verde, margin: '8px 0' }}>Cierre exitoso</h3>
+              <p style={{ color: C.mute }}>El turno ha sido cerrado y registrado.</p>
+              {onClose && <button onClick={onClose} style={bEstilo(C.azul)}>Volver</button>}
+            </div>
+          ) : (
+            <>
+              <div style={{ display: 'grid', gap: '8px', marginBottom: '12px' }}>
+                {CAMPOS_ARQUEO.map((c) => (
+                  <div key={c.campo} style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '8px 10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <label style={{ flex: 1, fontSize: '0.78rem', color: C.text, fontWeight: 'bold' }}>{c.label}</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={declarado[c.campo]}
+                        onChange={(e) => {
+                          setDeclarado((p) => ({ ...p, [c.campo]: e.target.value }));
+                          if (resultadoCuadre) setResultadoCuadre(null);
+                        }}
+                        style={{ ...inputEstilo, width: '160px', textAlign: 'right' }}
+                        placeholder="0.00"
+                      />
+                    </div>
+                    {c.mostrarEquivalenteBs && num(tasa) > 0 && (
+                      <div style={{ textAlign: 'right', fontSize: '0.7rem', color: C.azul, marginTop: '4px' }}>
+                        Equivalente a tasa BCV ({fmtBs(num(tasa))} Bs/$): <b>{fmtBs(num(declarado[c.campo]) * num(tasa))} Bs.</b>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ marginBottom: '10px' }}>
+                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Cuenta Caja/Banco (1.1.1.*) para el cierre</label>
+                <select value={cuentaCierreId} onChange={(e) => setCuentaCierreId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
+                  <option value="">— Caja por defecto —</option>
+                  {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
+                </select>
+              </div>
+
+              {resultadoCuadre ? (
+                <div style={{ display: 'grid', gap: '10px', marginBottom: '10px' }}>
+                  {/* 1. Conciliación por medio de pago (contado) */}
+                  <div style={{ background: C.panel2, border: '1px solid ' + (String(resultadoCuadre.estado).toLowerCase() === 'cuadrado' ? C.verde : C.rojo), borderRadius: '8px', padding: '12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <span style={{ fontWeight: 'bold', color: String(resultadoCuadre.estado).toLowerCase() === 'cuadrado' ? C.verde : C.rojo }}>
+                        {String(resultadoCuadre.estado).toUpperCase()} — {resultadoCuadre.mensaje}
+                      </span>
+                      <button onClick={() => setResultadoCuadre(null)} style={{ background: 'transparent', border: 'none', color: C.azul, cursor: 'pointer', fontSize: '0.75rem', textDecoration: 'underline' }}>
+                        Corregir montos
+                      </button>
+                    </div>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
+                      <thead>
+                        <tr style={{ color: C.mute, textAlign: 'left', borderBottom: '1px solid ' + C.border }}>
+                          <th style={{ padding: '4px' }}>Medio de Pago (Contado)</th>
+                          <th style={{ padding: '4px', textAlign: 'right' }}>Sistema</th>
+                          <th style={{ padding: '4px', textAlign: 'right' }}>Declarado</th>
+                          <th style={{ padding: '4px', textAlign: 'right' }}>Diferencia</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filasConciliacion.map((f) => (
+                          <tr key={f.label} style={{ borderTop: '1px solid ' + C.border }}>
+                            <td style={{ padding: '5px 4px' }}>{f.label}</td>
+                            <td style={{ padding: '5px 4px', textAlign: 'right' }}>{f.sistema}</td>
+                            <td style={{ padding: '5px 4px', textAlign: 'right' }}>{f.declarado}</td>
+                            <td style={{ padding: '5px 4px', textAlign: 'right', fontWeight: 'bold', color: Math.abs(f.dif) < 0.01 ? C.verde : C.rojo }}>
+                              {f.difTxt}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* 2. Total Facturado a Crédito / Carta Aval (no exigible en gaveta) */}
+                  <div style={{ background: C.panel2, border: '1px solid ' + C.ambar, borderRadius: '8px', padding: '10px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '0.78rem', fontWeight: 'bold', color: C.ambar }}>
+                        📄 Total Facturado a Crédito / Carta Aval (No exigible en gaveta)
+                      </div>
+                      <div style={{ fontSize: '0.7rem', color: C.mute }}>
+                        {num(resultadoCuadre.credito?.cantidad)} factura(s) enviadas a Cuentas por Cobrar
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'right', fontWeight: 'bold' }}>
+                      <div style={{ color: C.text }}>${fmt2(resultadoCuadre.credito?.totalUSD)} USD</div>
+                      <div style={{ fontSize: '0.72rem', color: C.mute }}>{fmtBs(resultadoCuadre.credito?.totalVES)} Bs.</div>
+                    </div>
+                  </div>
+
+                  {/* 3. Control de Correlativos del Turno (Forma Libre / Digital) */}
+                  <div style={{ background: C.panel2, border: '1px solid ' + C.azul, borderRadius: '8px', padding: '10px 12px' }}>
+                    <div style={{ fontSize: '0.78rem', fontWeight: 'bold', color: C.azul, marginBottom: '6px' }}>
+                      🧾 Control de Correlativos del Turno
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', fontSize: '0.75rem' }}>
+                      <div>
+                        <div style={{ color: C.mute, fontSize: '0.68rem' }}>Factura Inicial / Final</div>
+                        <div style={{ fontWeight: 'bold' }}>
+                          {resultadoCuadre.correlativos?.primeraFactura || '—'} → {resultadoCuadre.correlativos?.ultimaFactura || '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: C.mute, fontSize: '0.68rem' }}>Rango N° de Control</div>
+                        <div style={{ fontWeight: 'bold' }}>
+                          {resultadoCuadre.correlativos?.controlInicial || '—'} → {resultadoCuadre.correlativos?.controlFinal || '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: C.mute, fontSize: '0.68rem' }}>Documentos / Anuladas</div>
+                        <div style={{ fontWeight: 'bold' }}>
+                          {num(resultadoCuadre.correlativos?.cantidadDocumentos)} emitidos ·{' '}
+                          <span style={{ color: num(resultadoCuadre.correlativos?.cantidadAnuladas) > 0 ? C.rojo : C.verde }}>
+                            {num(resultadoCuadre.correlativos?.cantidadAnuladas)} anulada(s)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <button onClick={verificarCuadre} disabled={cargando} style={{ ...bEstilo(C.azul), width: '100%', marginBottom: '10px' }}>
+                  {cargando ? 'VERIFICANDO…' : '📊 CONSULTAR CUADRE Y CORRELATIVOS'}
+                </button>
+              )}
+
+              <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Observaciones</label>
+              <textarea value={observaciones} onChange={(e) => setObservaciones(e.target.value)} style={{ ...inputEstilo, width: '100%', minHeight: '56px' }} placeholder="Billetes rotos, sobrantes, notas del turno..." />
+
+              {resultadoCuadre && (
+                <button onClick={cerrarCaja} disabled={cargando} style={{ ...bEstilo(C.rojo), width: '100%', marginTop: '10px' }}>
+                  {cargando ? 'CERRANDO…' : '🔒 FINALIZAR Y CERRAR TURNO'}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  if (onClose) {
+    return (
+      <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 250 }}>
+        {contenido}
+      </div>
+    );
+  }
+
+  return <div style={{ padding: '20px', display: 'flex', justifyContent: 'center', background: C.bg, minHeight: '100vh' }}>{contenido}</div>;
+}

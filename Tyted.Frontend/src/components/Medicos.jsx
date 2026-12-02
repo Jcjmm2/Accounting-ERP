@@ -352,7 +352,7 @@ const abrirNuevo = () => {
                                         type="text"
                                         value={formData.cuentaContablePasivo}
                                         onChange={(e) => setFormData({ ...formData, cuentaContablePasivo: e.target.value })}
-                                        placeholder="2.1.1.03"
+                                        placeholder="2.1.1.1.08"
                                     />
                                 </div>
                             </div>

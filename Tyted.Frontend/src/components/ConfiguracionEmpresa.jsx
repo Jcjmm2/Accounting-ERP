@@ -69,7 +69,8 @@ const ConfiguracionEmpresa = () => {
         id: 1, razonSocial: '', rif: '', direccion: '', telefono: '', email: '',
         tipoContribuyente: 'Ordinario',
         tasaRetencionIvaDefecto: 0,
-        tipoPerfil: 'CONTABLE'
+        tipoPerfil: 'CONTABLE',
+        formatoEmision: 'FORMA_LIBRE'
     });
 
     // Estado para crear una NUEVA Empresa
@@ -77,7 +78,8 @@ const ConfiguracionEmpresa = () => {
         razonSocial: '', rif: '', direccion: '', telefono: '', email: '',
         tipoContribuyente: 'Ordinario',
         tasaRetencionIvaDefecto: 0,
-        tipoPerfil: 'CONTABLE'
+        tipoPerfil: 'CONTABLE',
+        formatoEmision: 'FORMA_LIBRE'
     });
 
     const [ajustes, setAjustes] = useState([]);
@@ -122,7 +124,8 @@ const ConfiguracionEmpresa = () => {
                 tipoContribuyente: empresaActiva.tipoContribuyente || 'Ordinario',
                 tasaRetencionIvaDefecto: Number(empresaActiva.tasaRetencionIvaDefecto || 0),
                 // Perfil de entorno (Nivel 1 de aislamiento): CONTABLE | ERP_CLINICA
-                tipoPerfil: empresaActiva.tipoPerfil || 'CONTABLE'
+                tipoPerfil: empresaActiva.tipoPerfil || 'CONTABLE',
+                formatoEmision: empresaActiva.formatoEmision || 'FORMA_LIBRE'
             });
         }
     }, [empresaActiva]);
@@ -446,7 +449,7 @@ const ConfiguracionEmpresa = () => {
             if (res.ok) {
                 const creada = await res.json().catch(() => null);
                 alert("✅ Nueva empresa registrada con éxito.");
-                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0, tipoPerfil: 'CONTABLE' });
+                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0, tipoPerfil: 'CONTABLE', formatoEmision: 'FORMA_LIBRE' });
                 // Seleccionamos la nueva empresa para que el panel valide de inmediato
                 // si posee plan de cuentas (recién creada, siempre estará vacía).
                 if (creada?.id) localStorage.setItem('empresaActivaId', String(creada.id));
@@ -799,6 +802,17 @@ const ConfiguracionEmpresa = () => {
                             CONTABLE mantiene la interfaz limpia para contadores externos. ERP_CLINICA habilita los módulos operativos de la clínica.
                         </small>
 
+                        <label style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '6px' }}>Formato de Emisión Fiscal:</label>
+                        <select
+                            value={empresaEdit.formatoEmision || 'FORMA_LIBRE'}
+                            onChange={e => setEmpresaEdit({...empresaEdit, formatoEmision: e.target.value})}
+                            style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
+                        >
+                            <option value="FORMA_LIBRE">🧾 Forma Libre Preimpresa (Art. 33 PA 0071)</option>
+                            <option value="DIGITAL">💻 Facturación Digital / Imprenta Digital</option>
+                            <option value="MAQUINA_FISCAL">🖨️ Máquina Fiscal (Corte X / Corte Z)</option>
+                        </select>
+
                         {/* --- CLASIFICACIÓN FISCAL SENIAT --- */}
                         <label style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '6px' }}>Calificación Fiscal SENIAT:</label>
                         <select
@@ -885,6 +899,17 @@ const ConfiguracionEmpresa = () => {
                             >
                                 <option value="CONTABLE">📒 Contable (contadores externos)</option>
                                 <option value="ERP_CLINICA">🏥 ERP Clínica (operativos + contable/fiscal)</option>
+                            </select>
+
+                            <label style={{ fontSize: '0.8rem', color: '#38bdf8' }}>Formato de Emisión Fiscal:</label>
+                            <select
+                                value={nuevaEmpresa.formatoEmision || 'FORMA_LIBRE'}
+                                onChange={e => setNuevaEmpresa({ ...nuevaEmpresa, formatoEmision: e.target.value })}
+                                style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
+                            >
+                                <option value="FORMA_LIBRE">🧾 Forma Libre Preimpresa</option>
+                                <option value="DIGITAL">💻 Facturación Digital</option>
+                                <option value="MAQUINA_FISCAL">🖨️ Máquina Fiscal</option>
                             </select>
 
                             <button type="submit" style={{ padding: '8px', background: '#059669', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>

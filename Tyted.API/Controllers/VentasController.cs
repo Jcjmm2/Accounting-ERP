@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Services;
@@ -79,28 +81,165 @@ namespace Tyted.API.Controllers
         [HttpPost]
         public async Task<IActionResult> RegistrarVenta([FromBody] Venta venta)
         {
-            string usuarioActual = User.Identity?.Name;
+            if (venta is null)
+                return BadRequest("El cuerpo de la petición no es una venta válida.");
 
-            if (string.IsNullOrEmpty(usuarioActual)) 
-            {
+            string? usuarioActual = ObtenerUsuarioAutenticado();
+            if (string.IsNullOrWhiteSpace(usuarioActual))
                 return Unauthorized("No se pudo identificar al usuario.");
-            }
-            
+
+            // Auditoría desde JWT: se ignora cualquier usuario enviado en el body.
+            venta.Usuario = usuarioActual;
+
             var caja = await _context.CajaSesiones
                 .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
 
             if (caja == null)
                 return BadRequest($"OPERACIÓN DENEGADA: El usuario {usuarioActual} no tiene una sesión de caja abierta. Debe realizar una apertura.");
 
-            venta.Usuario = usuarioActual;
-
-            // AISLAMIENTO POR EMPRESA + periodo abierto (bloqueo de movimientos en periodo cerrado)
+            // AISLAMIENTO POR EMPRESA
             await _access.ValidarAccesoAsync(User, venta.EmpresaId);
-            await _access.ValidarPeriodoAbiertoAsync(venta.EmpresaId, venta.FechaVenta);
 
-            // Ahora delegamos el error al Middleware global
-            var nuevaVenta = await _ventaService.RegistrarVentaAsync(venta);
-            return Ok(nuevaVenta);
+            if (venta.TasaDeCambio <= 0)
+                return BadRequest("La tasa de cambio debe ser mayor que cero.");
+
+            if (venta.ClienteId <= 0)
+                return BadRequest("El cliente fiscal seleccionado no es válido para esta empresa.");
+
+            var clienteExiste = await _context.Clientes
+                .AsNoTracking()
+                .AnyAsync(c => c.Id == venta.ClienteId && c.EmpresaId == venta.EmpresaId);
+            if (!clienteExiste)
+                return BadRequest("El cliente fiscal seleccionado no es válido para esta empresa.");
+
+            if (venta.FechaVenta == default)
+                venta.FechaVenta = DateHelper.GetVenezuelaTime();
+
+            // Validación de período contable (mensual/anual): si existe y está cerrado, 400.
+            var periodoMensual = await _context.PeriodosContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.EmpresaId == venta.EmpresaId
+                    && p.Anio == venta.FechaVenta.Year
+                    && p.Mes == venta.FechaVenta.Month);
+            if (periodoMensual != null && (periodoMensual.Cerrado || string.Equals(periodoMensual.Estado, "Cerrado", StringComparison.OrdinalIgnoreCase)))
+                return BadRequest("El período contable está cerrado.");
+
+            try
+            {
+                await _access.ValidarPeriodoAbiertoAsync(venta.EmpresaId, venta.FechaVenta);
+            }
+            catch (InvalidOperationException)
+            {
+                return BadRequest("El período contable está cerrado.");
+            }
+
+            if (venta.Detalles == null || !venta.Detalles.Any())
+                return BadRequest("La venta debe contener al menos un detalle.");
+
+            if (!string.IsNullOrWhiteSpace(venta.NumeroControl))
+            {
+                var controlNorm = venta.NumeroControl.Trim();
+                venta.NumeroControl = controlNorm;
+                var controlDuplicado = await _context.Ventas
+                    .AsNoTracking()
+                    .AnyAsync(v => v.EmpresaId == venta.EmpresaId && v.NumeroControl == controlNorm);
+                if (controlDuplicado)
+                    return BadRequest($"El N° de control {controlNorm} ya fue utilizado en esta empresa.");
+            }
+
+            // Validación previa para honorarios por cuenta de terceros (Art. 10 LIVA)
+            if (venta.Detalles.Any(d => d.EsCuentaDeTerceros))
+            {
+                var cuentaGenericaMedicos = await _context.ConceptosOperacionales
+                    .AsNoTracking()
+                    .Where(c => c.EmpresaId == venta.EmpresaId
+                        && c.TipoOperacion == "SISTEMA"
+                        && c.NombreConcepto == "HONORARIOS_MEDICOS_POR_PAGAR")
+                    .Select(c => c.CuentaContable)
+                    .FirstOrDefaultAsync();
+                if (string.IsNullOrWhiteSpace(cuentaGenericaMedicos))
+                    cuentaGenericaMedicos = "2.1.1.1.08";
+
+                var medicosIds = venta.Detalles
+                    .Where(d => d.EsCuentaDeTerceros && d.MedicoId.HasValue)
+                    .Select(d => d.MedicoId!.Value)
+                    .Distinct()
+                    .ToList();
+
+                var medicosEmpresa = await _context.Medicos
+                    .AsNoTracking()
+                    .Where(m => m.EmpresaId == venta.EmpresaId && medicosIds.Contains(m.Id))
+                    .ToDictionaryAsync(m => m.Id);
+
+                var cuentasPasivoEmpresa = await _context.CuentasContables
+                    .AsNoTracking()
+                    .Where(c => c.EmpresaId == venta.EmpresaId && c.Activa && c.EsMovimiento)
+                    .Select(c => c.CodigoCuenta)
+                    .ToListAsync();
+                var setCuentasValidas = new HashSet<string>(cuentasPasivoEmpresa, StringComparer.OrdinalIgnoreCase);
+
+                foreach (var detalle in venta.Detalles.Where(d => d.EsCuentaDeTerceros))
+                {
+                    if (!detalle.MedicoId.HasValue || detalle.MedicoId.Value <= 0)
+                        return BadRequest("Toda línea de honorario por cuenta de terceros debe especificar un médico válido.");
+
+                    if (!medicosEmpresa.TryGetValue(detalle.MedicoId.Value, out var medico))
+                        return BadRequest($"El médico (ID {detalle.MedicoId.Value}) no existe o no pertenece a esta empresa.");
+
+                    var cuentaPasivo = !string.IsNullOrWhiteSpace(medico.CuentaContablePasivo)
+                        ? medico.CuentaContablePasivo.Trim()
+                        : cuentaGenericaMedicos.Trim();
+
+                    if (string.IsNullOrWhiteSpace(cuentaPasivo) || !setCuentasValidas.Contains(cuentaPasivo))
+                        return BadRequest($"El médico {medico.NombreCompleto} no tiene una cuenta contable de pasivo válida ({cuentaPasivo}) en el plan de cuentas de la empresa.");
+                }
+            }
+
+            // Completar campos *MonedaExt en VentaDetalle si llegan en 0
+            foreach (var detalle in venta.Detalles)
+            {
+                if (detalle.PrecioUnitarioMonedaExt == 0m)
+                    detalle.PrecioUnitarioMonedaExt = Math.Round(detalle.PrecioUnitarioMonedaBase * venta.TasaDeCambio, 4, MidpointRounding.AwayFromZero);
+
+                if (detalle.SubtotalLineaMonedaExt == 0m)
+                {
+                    var subBase = detalle.SubtotalLineaMonedaBase != 0m
+                        ? detalle.SubtotalLineaMonedaBase
+                        : Math.Round(detalle.PrecioUnitarioMonedaBase * detalle.Cantidad, 4, MidpointRounding.AwayFromZero);
+                    detalle.SubtotalLineaMonedaExt = Math.Round(subBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
+                }
+
+                if (detalle.IvaLineaMonedaExt == 0m)
+                {
+                    var ivaBase = detalle.TotalLineaMonedaBase - detalle.SubtotalLineaMonedaBase;
+                    if (ivaBase <= 0m && detalle.TasaIVA > 0m)
+                    {
+                        var subBase = detalle.SubtotalLineaMonedaBase != 0m
+                            ? detalle.SubtotalLineaMonedaBase
+                            : detalle.PrecioUnitarioMonedaBase * detalle.Cantidad;
+                        ivaBase = Math.Round(subBase * (detalle.TasaIVA / 100m), 4, MidpointRounding.AwayFromZero);
+                    }
+                    detalle.IvaLineaMonedaExt = Math.Round(Math.Max(0m, ivaBase) * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
+                }
+
+                if (detalle.TotalLineaMonedaExt == 0m)
+                {
+                    var totBase = detalle.TotalLineaMonedaBase != 0m
+                        ? detalle.TotalLineaMonedaBase
+                        : Math.Round(detalle.PrecioUnitarioMonedaBase * detalle.Cantidad * (1 + (detalle.TasaIVA / 100m)), 4, MidpointRounding.AwayFromZero);
+                    detalle.TotalLineaMonedaExt = Math.Round(totBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
+                }
+            }
+
+            try
+            {
+                var nuevaVenta = await _ventaService.RegistrarVentaAsync(venta);
+                return Ok(nuevaVenta);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(ex.Message);
+            }
         }
 
         [HttpPost("anular/{id}")]
@@ -181,10 +320,21 @@ namespace Tyted.API.Controllers
             }
         }
 
+        /// <summary>Extrae el username/identificador del usuario desde los Claims del JWT.</summary>
+        private string? ObtenerUsuarioAutenticado()
+        {
+            return User.FindFirstValue(ClaimTypes.Name)
+                ?? User.Identity?.Name
+                ?? User.FindFirstValue("unique_name")
+                ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
+        }
+
         /// <summary>Id real del usuario autenticado (auditoría y comprobantes).</summary>
         private async Task<int> ObtenerUsuarioIdAsync()
         {
-            var nombre = User.Identity?.Name;
+            var idClaim = _access.GetUsuarioId(User);
+            if (idClaim.HasValue) return idClaim.Value;
+            var nombre = ObtenerUsuarioAutenticado();
             if (string.IsNullOrEmpty(nombre)) return 1;
             var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
             return usuario?.Id ?? 1;
@@ -193,10 +343,14 @@ namespace Tyted.API.Controllers
         // --- ARQUEO Y CIERRE DE CAJA ---
     
         [HttpGet("reporte-diario")]
-        public async Task<IActionResult> GetReporteDiario()
+        public async Task<IActionResult> GetReporteDiario([FromQuery] int? empresaId)
         {
-            var reporte = await _ventaService.GetReporteDiarioAsync(null);
-                return Ok(reporte);
+            if (empresaId.HasValue && empresaId.Value > 0)
+                await _access.ValidarAccesoAsync(User, empresaId.Value);
+
+            var usuarioActual = ObtenerUsuarioAutenticado();
+            var reporte = await _ventaService.GetReporteDiarioAsync(null, usuarioActual, empresaId);
+            return Ok(reporte);
         }
 
         /// <summary>
@@ -204,50 +358,149 @@ namespace Tyted.API.Controllers
         /// separación de ingresos propios vs. honorarios de terceros (Art. 10 LIVA).
         /// </summary>
         [HttpGet("reporte-z")]
-        public async Task<IActionResult> GetReporteZ([FromQuery] DateTime? fecha)
+        public async Task<IActionResult> GetReporteZ([FromQuery] DateTime? fecha, [FromQuery] int? empresaId)
         {
-            var reporte = await _ventaService.GetReporteZAsync(fecha);
+            if (empresaId.HasValue && empresaId.Value > 0)
+                await _access.ValidarAccesoAsync(User, empresaId.Value);
+
+            var reporte = await _ventaService.GetReporteZAsync(fecha, empresaId);
             return Ok(reporte);
         }
 
         [HttpPost("consultar-cuadre-caja")]
         public async Task<IActionResult> ConsultarCuadreCaja([FromBody] ArqueoCajaDTO arqueo)
         {
-            // Obtenemos lo que el sistema dice que debería haber según las facturas
-            var totalesSistema = await _ventaService.GetReporteDiarioAsync(null);
+            if (arqueo is null)
+                return BadRequest("Debe enviar los montos declarados para el arqueo.");
 
-            // Calculamos diferencias individuales
-            decimal difUSD = (decimal)arqueo.EfectivoUSDDeclarado - totalesSistema.MontoEfectivoUSD;
-            decimal difVES = (decimal)arqueo.EfectivoVESDeclarado - totalesSistema.MontoEfectivoVES;
-            decimal difPM = (decimal)arqueo.PagoMovilDeclarado - totalesSistema.MontoPagoMovil;
-            decimal difBDV = (decimal)arqueo.BDVDeclarado - totalesSistema.MontoBDV;
-            decimal difBancamiga = (decimal)arqueo.BancamigaDeclarado - totalesSistema.MontoBancamiga;
-            decimal difMetal = (decimal)arqueo.MetalDeclarado - totalesSistema.MontoMetal;
-            decimal difPuntoVenta = (decimal)arqueo.PuntoVentaDeclarado - totalesSistema.MontoPuntoVenta;
-            decimal difZelle = (decimal)arqueo.ZelleDeclarado - totalesSistema.MontoZelle;
+            var usuarioActual = ObtenerUsuarioAutenticado();
+            if (string.IsNullOrWhiteSpace(usuarioActual))
+                return Unauthorized("No se pudo identificar al usuario.");
 
-            // Se considera cuadrado si todos los métodos coinciden (margen 0.01)
-            bool estaCuadrado = Math.Abs(difUSD) < 0.01m && 
-                                Math.Abs(difVES) < 0.01m && 
+            if (arqueo.EmpresaId.HasValue && arqueo.EmpresaId.Value > 0)
+                await _access.ValidarAccesoAsync(User, arqueo.EmpresaId.Value);
+
+            var sesionActiva = await _context.CajaSesiones
+                .AsNoTracking()
+                .OrderByDescending(s => s.FechaApertura)
+                .FirstOrDefaultAsync(s => s.IsAbierta && s.Usuario == usuarioActual);
+
+            List<Venta> ventasTurno = new();
+            if (sesionActiva != null)
+            {
+                var fechaInicio = sesionActiva.FechaApertura.AddSeconds(-10);
+                var queryVentas = _context.Ventas
+                    .AsNoTracking()
+                    .Include(v => v.Pagos)
+                    .Where(v => v.FechaVenta >= fechaInicio
+                        && (v.Origen == null || v.Origen != "Fiscal")
+                        && v.Usuario == usuarioActual);
+
+                if (arqueo.EmpresaId.HasValue && arqueo.EmpresaId.Value > 0)
+                    queryVentas = queryVentas.Where(v => v.EmpresaId == arqueo.EmpresaId.Value);
+
+                ventasTurno = await queryVentas.OrderBy(v => v.VentaId).ToListAsync();
+            }
+
+            var ventasVigentes = ventasTurno.Where(v => !v.IsAnulada).ToList();
+            var ventasContado = ventasVigentes.Where(v => !v.EsCredito).ToList();
+            var ventasCredito = ventasVigentes.Where(v => v.EsCredito).ToList();
+
+            var pagosContado = ventasContado.SelectMany(v => v.Pagos).ToList();
+            decimal sysUSD = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_USD")).Sum(p => p.MontoMonedaBase);
+            decimal sysVES = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_VES")).Sum(p => p.MontoMonedaExt);
+            decimal sysPM = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PAGO_MOVIL")).Sum(p => p.MontoMonedaExt);
+            decimal sysBDV = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BDV")).Sum(p => p.MontoMonedaExt);
+            decimal sysBancamiga = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BANCAMIGA")).Sum(p => p.MontoMonedaExt);
+            decimal sysMetal = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("METAL")).Sum(p => p.MontoMonedaBase);
+            decimal sysPuntoVenta = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_VENTA")).Sum(p => p.MontoMonedaExt);
+            // Zelle se captura y reconcilia en USD (MontoMonedaBase) + su equivalente histórico en Bs.
+            decimal sysZelleUSD = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("ZELLE")).Sum(p => p.MontoMonedaBase);
+            decimal sysZelleVES = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("ZELLE")).Sum(p => p.MontoMonedaExt);
+
+            // Diferencias individuales (Declarado - Sistema)
+            decimal difUSD = arqueo.EfectivoUSDDeclarado - sysUSD;
+            decimal difVES = arqueo.EfectivoVESDeclarado - sysVES;
+            decimal difPM = arqueo.PagoMovilDeclarado - sysPM;
+            decimal difBDV = arqueo.BDVDeclarado - sysBDV;
+            decimal difBancamiga = arqueo.BancamigaDeclarado - sysBancamiga;
+            decimal difMetal = arqueo.MetalDeclarado - sysMetal;
+            decimal difPuntoVenta = arqueo.PuntoVentaDeclarado - sysPuntoVenta;
+            decimal difZelle = arqueo.ZelleDeclarado - sysZelleUSD;
+
+            bool estaCuadrado = Math.Abs(difUSD) < 0.01m &&
+                                Math.Abs(difVES) < 0.01m &&
                                 Math.Abs(difPM) < 0.01m &&
                                 Math.Abs(difBDV) < 0.01m &&
                                 Math.Abs(difBancamiga) < 0.01m &&
                                 Math.Abs(difMetal) < 0.01m &&
                                 Math.Abs(difPuntoVenta) < 0.01m &&
-                                Math.Abs(difZelle) < 0.01m
-                                ;
+                                Math.Abs(difZelle) < 0.01m;
 
-            return Ok(new {
+            var totalCreditoUSD = ventasCredito.Sum(v => v.TotalMonedaBase);
+            var totalCreditoVES = ventasCredito.Sum(v => v.TotalMonedaExt);
+
+            var controlesUsados = ventasTurno
+                .Where(v => !string.IsNullOrWhiteSpace(v.NumeroControl))
+                .Select(v => v.NumeroControl!)
+                .ToList();
+
+            return Ok(new
+            {
                 Estado = estaCuadrado ? "Cuadrado" : "Descuadrado",
                 DiferenciaUSD = difUSD,
-                DiferenciaVES = difVES, 
+                DiferenciaVES = difVES,
                 DiferenciaPM = difPM,
                 DiferenciaBDV = difBDV,
                 DiferenciaBancamiga = difBancamiga,
                 DiferenciaMetal = difMetal,
                 DiferenciaPuntoVenta = difPuntoVenta,
                 DiferenciaZelle = difZelle,
-                Mensaje = estaCuadrado ? "Caja Cuadrada" : "Existen diferencias en el arqueo"
+                Mensaje = sesionActiva == null
+                    ? "No hay sesión de caja abierta para este usuario."
+                    : (estaCuadrado ? "Caja Cuadrada" : "Existen diferencias en el arqueo"),
+                Usuario = usuarioActual,
+                EmpresaId = arqueo.EmpresaId,
+                Sistema = new
+                {
+                    EfectivoUSD = sysUSD,
+                    EfectivoVES = sysVES,
+                    PuntoVenta = sysPuntoVenta,
+                    PuntoBDV = sysBDV,
+                    PuntoBancamiga = sysBancamiga,
+                    PagoMovil = sysPM,
+                    Zelle = sysZelleUSD,
+                    ZelleVES = sysZelleVES,
+                    Metal = sysMetal
+                },
+                Declarado = new
+                {
+                    EfectivoUSD = arqueo.EfectivoUSDDeclarado,
+                    EfectivoVES = arqueo.EfectivoVESDeclarado,
+                    PuntoVenta = arqueo.PuntoVentaDeclarado,
+                    PuntoBDV = arqueo.BDVDeclarado,
+                    PuntoBancamiga = arqueo.BancamigaDeclarado,
+                    PagoMovil = arqueo.PagoMovilDeclarado,
+                    Zelle = arqueo.ZelleDeclarado,
+                    Metal = arqueo.MetalDeclarado
+                },
+                Credito = new
+                {
+                    Cantidad = ventasCredito.Count,
+                    TotalUSD = totalCreditoUSD,
+                    TotalVES = totalCreditoVES
+                },
+                Correlativos = new
+                {
+                    PrimeraFactura = ventasTurno.FirstOrDefault()?.NumeroFactura,
+                    UltimaFactura = ventasTurno.LastOrDefault()?.NumeroFactura,
+                    ControlInicial = controlesUsados.FirstOrDefault(),
+                    ControlFinal = controlesUsados.LastOrDefault(),
+                    CantidadAnuladas = ventasTurno.Count(v => v.IsAnulada),
+                    CantidadDocumentos = ventasTurno.Count,
+                    CantidadContado = ventasContado.Count,
+                    CantidadCredito = ventasCredito.Count
+                }
             });
         }
 
@@ -256,7 +509,7 @@ namespace Tyted.API.Controllers
         [HttpPost("abrir-caja")]
         public async Task<IActionResult> AbrirCaja([FromBody] AbrirCajaDto dto)
         {
-            string usuarioActual = User.Identity?.Name; // <--- OBTENER DEL TOKEN
+            string usuarioActual = ObtenerUsuarioAutenticado(); // <--- OBTENER DEL TOKEN
             if (string.IsNullOrEmpty(usuarioActual)) return Unauthorized();
 
             if (dto is null || (dto.MontoInicialUSD <= 0 && dto.MontoInicialVES <= 0))
@@ -289,7 +542,7 @@ namespace Tyted.API.Controllers
         [HttpPost("cerrar-caja")]
         public async Task<IActionResult> CerrarCaja([FromBody] ArqueoCajaDTO arqueo)
         {
-            string usuarioActual = User.Identity?.Name;
+            string usuarioActual = ObtenerUsuarioAutenticado();
 
             var caja = await _context.CajaSesiones
                 .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
@@ -310,7 +563,7 @@ namespace Tyted.API.Controllers
         [HttpGet("estado-caja")]
         public async Task<IActionResult> GetEstadoCaja()
         {
-            string usuarioActual = User.Identity?.Name;
+            string usuarioActual = ObtenerUsuarioAutenticado();
             if (string.IsNullOrEmpty(usuarioActual)) return Ok(false);
             var abierta = await _context.CajaSesiones
                 .AnyAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
@@ -322,7 +575,7 @@ namespace Tyted.API.Controllers
         [HttpPost("movimiento-caja")]
         public async Task<IActionResult> RegistrarMovimientoCaja([FromBody] MovimientoCaja movimiento)
         {
-            string usuarioActual = User.Identity?.Name;
+            string usuarioActual = ObtenerUsuarioAutenticado();
             if (string.IsNullOrEmpty(usuarioActual)) return Unauthorized();
 
             if (movimiento is null || string.IsNullOrWhiteSpace(movimiento.Tipo))
@@ -347,7 +600,7 @@ namespace Tyted.API.Controllers
         [HttpGet("movimientos-caja")]
         public async Task<IActionResult> GetMovimientosCaja()
         {
-            string usuarioActual = User.Identity?.Name;
+            string usuarioActual = ObtenerUsuarioAutenticado();
             var caja = await _context.CajaSesiones
                 .OrderByDescending(c => c.FechaApertura)
                 .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
@@ -366,7 +619,7 @@ namespace Tyted.API.Controllers
         [HttpGet("reporte-productos")]
         public async Task<IActionResult> GetVentasPorProducto()
         {
-            string usuarioActual = User.Identity?.Name;
+            string usuarioActual = ObtenerUsuarioAutenticado();
             
             var cajaActiva = await _context.CajaSesiones
                 .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);

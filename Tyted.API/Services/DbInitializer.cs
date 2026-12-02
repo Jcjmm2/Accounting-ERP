@@ -205,6 +205,7 @@ namespace Tyted.API.Services
             // motor respondería «plan de cuentas incompleto».
             AsegurarCuentasRetenciones(context);
             AsegurarCuentaInventario(context);
+            AsegurarCuentaHonorariosMedicos(context);
 
             context.SaveChanges();
         }
@@ -346,6 +347,58 @@ namespace Tyted.API.Services
             context.SaveChanges();
         }
 
+        /// <summary>
+        /// Crea en el plan de cada empresa, si falta, la cuenta genérica de PASIVO
+        /// «Honorarios médicos por pagar» (2.1.1.1.08) para facturación por cuenta de terceros.
+        /// </summary>
+        private static void AsegurarCuentaHonorariosMedicos(TytedContext context)
+        {
+            foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
+            {
+                if (context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == "2.1.1.1.08"))
+                    continue;
+
+                if (!context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == "2.1.1.1"))
+                {
+                    context.CuentasContables.Add(new CuentaContable
+                    {
+                        EmpresaId = empresaId,
+                        CodigoCuenta = "2.1.1.1",
+                        NombreCuenta = "Cuentas por pagar comerciales y terceros",
+                        TipoCuenta = "Pasivo",
+                        Naturaleza = "C",
+                        EsMovimiento = false,
+                        Nivel = 4,
+                        Activa = true
+                    });
+                }
+
+                context.CuentasContables.Add(new CuentaContable
+                {
+                    EmpresaId = empresaId,
+                    CodigoCuenta = "2.1.1.1.08",
+                    NombreCuenta = "Honorarios médicos por pagar",
+                    TipoCuenta = "Pasivo",
+                    Naturaleza = "C",
+                    EsMovimiento = true,
+                    Nivel = 5,
+                    AceptaTerceros = true,
+                    Activa = true
+                });
+            }
+            context.SaveChanges();
+
+            foreach (var cuenta in context.CuentasContables.Where(c => c.CodigoCuenta == "2.1.1.1.08").ToList())
+            {
+                if (cuenta.PadreCuentaId != null) continue;
+                var padre = context.CuentasContables
+                    .FirstOrDefault(c => c.EmpresaId == cuenta.EmpresaId && c.CodigoCuenta == "2.1.1.1");
+                if (padre != null && padre.Id != cuenta.Id)
+                    cuenta.PadreCuentaId = padre.Id;
+            }
+            context.SaveChanges();
+        }
+
         private static void SembrarConceptosOperacionales(TytedContext context)
         {
             var semilla = new (string Nombre, string Tipo, string Cuenta)[]
@@ -380,7 +433,8 @@ namespace Tyted.API.Services
                 // Retenciones (ISLR e IVA): pasivos que el motor usa en los
                 // asientos de retención (ISLR al emitir) y de pago de facturas
                 // (IVA retenido «al momento del pago»).
-                ("IVA_RETENCION", "SISTEMA", "2.1.5.01")
+                ("IVA_RETENCION", "SISTEMA", "2.1.5.01"),
+                ("HONORARIOS_MEDICOS_POR_PAGAR", "SISTEMA", "2.1.1.1.08")
             };
 
             var empresas = context.Empresa.Select(e => e.Id).ToList();

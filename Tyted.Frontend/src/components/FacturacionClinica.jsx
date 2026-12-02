@@ -1,6 +1,6 @@
 import { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
-import ControlCaja from './ControlCaja';
+import ArqueoCaja from './ArqueoCaja';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -25,7 +25,13 @@ const bEstilo = (bg) => ({
 });
 
 const METODOS = { efectivoUSD: 'EFECTIVO_USD', efectivoVES: 'EFECTIVO_VES', pagoMovil: 'PAGO_MOVIL', puntoVenta: 'PUNTO_VENTA', zelle: 'ZELLE' };
-const CLIENTE_EVENTUAL = 1;
+const esMetodoUSD = (clave) => clave === 'efectivoUSD' || clave === 'zelle';
+const esClienteEventual = (c) => {
+  if (!c) return false;
+  const rif = String(c.rif || '').trim().toUpperCase();
+  const nombre = String(c.nombre || '').toUpperCase();
+  return rif === 'V-00000000-0' || nombre.includes('EVENTUAL');
+};
 
 // RIF de persona JURÍDICA (J-/G-) vs persona natural (V-/E-/P-).
 const esJuridico = (rif) => /^[JG]/.test(String(rif || '').trim().toUpperCase());
@@ -184,6 +190,12 @@ export default function FacturacionClinica() {
   const [numeroControlInicial, setNumeroControlInicial] = useState('');
   const [controlConfirmado, setControlConfirmado] = useState(false);
   const inpRef = useRef(null);
+
+  useEffect(() => {
+    if (empresaActiva?.formatoEmision) {
+      setModoEmision(empresaActiva.formatoEmision);
+    }
+  }, [empresaActiva?.formatoEmision]);
   // =========================================================================
   // CARGAR CATÁLOGOS (una sola vez por empresa)
   // =========================================================================
@@ -206,7 +218,21 @@ export default function FacturacionClinica() {
           get('/contabilidad/cuentas?empresaId=' + empresaId)
         ]);
         if (!activo) return;
-        setClientes(Array.isArray(cli) ? cli : (cli?.$values || []));
+        let cliLista = Array.isArray(cli) ? cli : (cli?.$values || []);
+        const tieneEventual = cliLista.some((c) => esClienteEventual(c));
+        if (!tieneEventual) {
+          try {
+            const evRes = await get('/Clientes/buscar/EVENTUAL?empresaId=' + empresaId);
+            const evLista = Array.isArray(evRes) ? evRes : (evRes?.$values || []);
+            for (const ev of evLista) {
+              if (!cliLista.some((c) => Number(c.id) === Number(ev.id))) {
+                cliLista = [...cliLista, ev];
+              }
+            }
+          } catch { /* sin eventual previo */ }
+        }
+        if (!activo) return;
+        setClientes(cliLista);
         setPacientes(Array.isArray(pacs) ? pacs : (pacs?.$values || []));
         setMedicos((Array.isArray(meds) ? meds : (meds?.$values || [])).filter((m) => m.activo !== false));
         const concLista = Array.isArray(conc) ? conc : (conc?.$values || []);
@@ -382,9 +408,9 @@ export default function FacturacionClinica() {
   const totalExt = round2(totalBase * num(tasa));
 
   const metodosActivos = Object.entries(pagos).filter(([, v]) => num(v) > 0).map(([k, v]) => ({ clave: k, valor: num(v) }));
-  const totalPagadoBase = metodosActivos.reduce((a, m) => a + (m.clave === 'efectivoUSD' ? m.valor : (num(tasa) > 0 ? m.valor / num(tasa) : 0)), 0);
+  const totalPagadoBase = metodosActivos.reduce((a, m) => a + (esMetodoUSD(m.clave) ? m.valor : (num(tasa) > 0 ? m.valor / num(tasa) : 0)), 0);
   const pagosPayload = metodosActivos.map((m) => {
-    const esDolar = m.clave === 'efectivoUSD';
+    const esDolar = esMetodoUSD(m.clave);
     return {
       metodoPago: METODOS[m.clave] || m.clave,
       montoMonedaBase: esDolar ? round2(m.valor) : round2(m.valor / num(tasa)),
@@ -433,6 +459,18 @@ export default function FacturacionClinica() {
     setPacienteId(p.id);
     setPaciente(p.nombre || '');
     setCedulaHistoria(p.numeroHistoriaClinica || p.rif || '');
+    // Auto-vincula el paciente como Cliente Fiscal si no hay pagador seleccionado y no es persona jurídica
+    if (!clienteFiscal && !esJuridico(p.rif)) {
+      const pagadorAuto = {
+        id: p.id,
+        rif: p.rif || '',
+        nombre: p.nombre || '',
+        direccion: p.direccion || '',
+        telefono: p.telefono || ''
+      };
+      setClienteFiscal(pagadorAuto);
+      setClientes((prev) => (prev.some((c) => Number(c.id) === Number(p.id)) ? prev : [p, ...prev]));
+    }
   };
 
   const altaPaciente = async () => {
@@ -499,7 +537,7 @@ export default function FacturacionClinica() {
 
   // Paciente = Pagador: copia los datos del cliente fiscal (persona natural).
   const pacienteIgualPagador = () => {
-    if (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL) { alert('Seleccione un Cliente Fiscal registrado.'); return; }
+    if (!clienteFiscal || esClienteEventual(clienteFiscal)) { alert('Seleccione un Cliente Fiscal registrado.'); return; }
     if (esJuridico(clienteFiscal.rif)) { alert('El pagador es persona jurídica (J-/G-): no puede ser el mismo paciente.'); return; }
     const p = pacientes.find((x) => Number(x.id) === Number(clienteFiscal.id))
       || clientes.find((x) => Number(x.id) === Number(clienteFiscal.id));
@@ -551,10 +589,17 @@ export default function FacturacionClinica() {
     setMostrarEspera(false);
   };
 
+  const buscarClienteEventual = () => clientes.find((c) => esClienteEventual(c)) || null;
+
   const guardarEnEspera = async () => {
     if (carrito.length === 0) { alert('El carrito está vacío.'); return; }
+    const clienteDestino = clienteFiscal || buscarClienteEventual();
+    if (!clienteDestino) {
+      alert('Seleccione o cree un Cliente Fiscal antes de guardar en espera.');
+      return;
+    }
     const payload = {
-      clienteId: clienteFiscal?.id || CLIENTE_EVENTUAL,
+      clienteId: clienteDestino.id,
       montoTotalUSD: totalBase,
       detalles: carrito.map((l) => ({
         codigoProd: l.codigoProd, idProductoUnidad: l.idProductoUnidad,
@@ -564,7 +609,7 @@ export default function FacturacionClinica() {
       empresaId,
       tipoFolio,
       habitacionCama: habitacionCama || null,
-      beneficiarioId: clienteFiscal?.id || null,
+      beneficiarioId: clienteDestino.id,
       fechaIngreso: tipoFolio === 'HOSPITALIZACION' ? new Date().toISOString() : null,
     };
     try {
@@ -581,7 +626,13 @@ export default function FacturacionClinica() {
     if (!cajaAbierta) { alert('La caja está cerrada. Abra el turno en Control de Caja antes de finalizar la venta.'); setMostrarControlCaja(true); return; }
     if (!(num(tasa) > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
     const esCredito = condicion === 'credito';
-    if (esCredito && (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL)) { alert('No se puede otorgar crédito al Cliente Eventual.'); return; }
+    const clienteEventual = buscarClienteEventual();
+    const clienteSeleccionado = clienteFiscal || clienteEventual;
+    if (!clienteSeleccionado) {
+      alert('No se encontró un Cliente Eventual (RIF V-00000000-0) en la empresa activa. Seleccione o cree el cliente fiscal antes de facturar.');
+      return;
+    }
+    if (esCredito && (!clienteFiscal || esClienteEventual(clienteFiscal))) { alert('No se puede otorgar crédito al Cliente Eventual. Seleccione un cliente fiscal registrado.'); return; }
     if (!esCredito && totalPagadoBase < totalBase - 0.005) { alert('Pago insuficiente.'); return; }
 
     // Validación exigente de Forma Libre (Art. 33 PA SNAT/2011/0071)
@@ -594,13 +645,13 @@ export default function FacturacionClinica() {
     let pacienteFinalId = pacienteId;
     let pacienteFinal = paciente;
     let cedulaFinal = cedulaHistoria;
-    if (!pacienteFinalId && clienteFiscal && clienteFiscal.id !== CLIENTE_EVENTUAL && !esJuridico(clienteFiscal.rif)) {
-      const vinculado = pacientes.find((x) => Number(x.id) === Number(clienteFiscal.id)) || clientes.find((x) => Number(x.id) === Number(clienteFiscal.id));
-      pacienteFinalId = clienteFiscal.id;
-      pacienteFinal = clienteFiscal.nombre;
-      cedulaFinal = vinculado?.numeroHistoriaClinica || clienteFiscal.rif || '';
+    if (!pacienteFinalId && clienteSeleccionado && !esClienteEventual(clienteSeleccionado) && !esJuridico(clienteSeleccionado.rif)) {
+      const vinculado = pacientes.find((x) => Number(x.id) === Number(clienteSeleccionado.id)) || clientes.find((x) => Number(x.id) === Number(clienteSeleccionado.id));
+      pacienteFinalId = clienteSeleccionado.id;
+      pacienteFinal = clienteSeleccionado.nombre;
+      cedulaFinal = vinculado?.numeroHistoriaClinica || clienteSeleccionado.rif || '';
     }
-    if (esJuridico(clienteFiscal?.rif) && !pacienteFinalId) {
+    if (esJuridico(clienteSeleccionado?.rif) && !pacienteFinalId) {
       alert('El pagador es persona jurídica (J-/G-): seleccione un paciente antes de finalizar la venta.');
       return;
     }
@@ -616,7 +667,7 @@ export default function FacturacionClinica() {
 
     // Bolsas de pago disponibles en USD equivalente para asignar secuencialmente a cada factura.
     const bolsaPagos = metodosActivos.map((m) => {
-      const esDolar = m.clave === 'efectivoUSD';
+      const esDolar = esMetodoUSD(m.clave);
       const disponibleUsd = esDolar ? round2(m.valor) : round2(m.valor / num(tasa));
       return { clave: m.clave, esDolar, disponibleUsd };
     });
@@ -652,17 +703,26 @@ export default function FacturacionClinica() {
         const metodosLote = pagosLote.map((p) => p.metodoPago);
         const metodoPagoLote = esCredito ? 'CREDITO' : (metodosLote.length === 0 ? 'EFECTIVO_USD' : (metodosLote.length === 1 ? metodosLote[0] : 'MIXTO'));
 
+        const tasaVal = num(tasa);
         const detallesPayload = lote.items.map((l) => {
           const esTerceros = esCuentaDeTerceros(l);
+          const precioBase = round2(l.precioMonedaBase);
+          const subBase = round2(precioBase * l.cantidad);
+          const ivaBaseLinea = round2(subBase * (num(l.porcentajeIva) / 100));
+          const totBaseLinea = round2(subBase + ivaBaseLinea);
           return {
             codigoProd: l.codigoProd,
             idProductoUnidad: l.idProductoUnidad,
             nombreUnidad: l.unidad,
             cantidad: l.cantidad,
-            precioUnitarioMonedaBase: round2(l.precioMonedaBase),
-            subtotalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad),
+            precioUnitarioMonedaBase: precioBase,
+            subtotalLineaMonedaBase: subBase,
             tasaIVA: num(l.porcentajeIva),
-            totalLineaMonedaBase: round2(l.precioMonedaBase * l.cantidad * (1 + num(l.porcentajeIva) / 100)),
+            totalLineaMonedaBase: totBaseLinea,
+            precioUnitarioMonedaExt: round2(precioBase * tasaVal),
+            subtotalLineaMonedaExt: round2(subBase * tasaVal),
+            ivaLineaMonedaExt: round2(ivaBaseLinea * tasaVal),
+            totalLineaMonedaExt: round2(totBaseLinea * tasaVal),
             conceptoOperacionalId: l.conceptoOperacionalId ?? null,
             esCuentaDeTerceros: esTerceros,
             medicoId: esTerceros && l.medicoId ? Number(l.medicoId) : null,
@@ -676,7 +736,7 @@ export default function FacturacionClinica() {
         });
 
         const payload = {
-          clienteId: clienteFiscal?.id || CLIENTE_EVENTUAL,
+          clienteId: clienteSeleccionado.id,
           empresaId,
           usuario: user?.username || 'CAJA',
           esCredito,
@@ -721,7 +781,7 @@ export default function FacturacionClinica() {
         cedulaHistoria: cedulaFinal,
         medicoTratanteNombre,
         cartaAval,
-        cliente: clienteFiscal,
+        cliente: clienteSeleccionado,
         esCredito
       });
 
@@ -1102,10 +1162,17 @@ export default function FacturacionClinica() {
 
             {condicion === 'contado' ? (
               <>
-                {[['efectivoUSD', 'Efectivo USD ($)'], ['efectivoVES', 'Efectivo Bs.'], ['pagoMovil', 'Pago Móvil (Bs)'], ['puntoVenta', 'Punto de Venta (Bs)'], ['zelle', 'Zelle/Transferencia (Bs)']].map(([k, lbl]) => (
-                  <div key={k} style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
-                    <label style={{ flex: 1, fontSize: '0.72rem', color: C.mute }}>{lbl}</label>
-                    <input value={pagos[k]} onChange={(e) => setPagos((p) => ({ ...p, [k]: e.target.value }))} style={{ ...inputEstilo, width: '120px' }} />
+                {[['efectivoUSD', 'Efectivo USD ($)'], ['efectivoVES', 'Efectivo Bs.'], ['pagoMovil', 'Pago Móvil (Bs)'], ['puntoVenta', 'Punto de Venta (Bs)'], ['zelle', 'Zelle (USD $)']].map(([k, lbl]) => (
+                  <div key={k} style={{ marginBottom: '6px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <label style={{ flex: 1, fontSize: '0.72rem', color: C.mute }}>{lbl}</label>
+                      <input type="number" step="0.01" min="0" value={pagos[k]} onChange={(e) => setPagos((p) => ({ ...p, [k]: e.target.value }))} style={{ ...inputEstilo, width: '120px' }} placeholder="0.00" />
+                    </div>
+                    {k === 'zelle' && num(pagos.zelle) > 0 && num(tasa) > 0 && (
+                      <div style={{ textAlign: 'right', fontSize: '0.68rem', color: C.azul, marginTop: '2px' }}>
+                        ≈ {fmtBs(num(pagos.zelle) * num(tasa))} Bs. (tasa {fmtBs(num(tasa))})
+                      </div>
+                    )}
                   </div>
                 ))}
                 <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Cuenta Caja/Banco (1.1.1.*)</label>
@@ -1201,7 +1268,7 @@ export default function FacturacionClinica() {
             <label style={{ fontSize: '0.72rem', color: C.mute }}>% Comisión Clínica</label>
             <input type="number" step="0.01" min="0" value={medicoNuevo.porcentajeComisionClinica} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, porcentajeComisionClinica: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="0" />
             <label style={{ fontSize: '0.72rem', color: C.mute }}>Cuenta Pasivo (2.1.x.xx)</label>
-            <input value={medicoNuevo.cuentaContablePasivo} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, cuentaContablePasivo: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="2.1.1.03" />
+            <input value={medicoNuevo.cuentaContablePasivo} onChange={(e) => setMedicoNuevo({ ...medicoNuevo, cuentaContablePasivo: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="2.1.1.1.08" />
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button onClick={() => setModalMedico(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
               <button onClick={altaMedico} disabled={guardandoMedico} style={{ background: C.morado, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoMedico ? 'Guardando…' : 'Guardar'}</button>
@@ -1226,9 +1293,9 @@ export default function FacturacionClinica() {
         </div>
       )}
 
-      {/* MODAL CONTROL DE CAJA (componente separado) */}
+      {/* MODAL ARQUEO Y CONTROL DE CAJA (componente unificado) */}
       {mostrarControlCaja && (
-        <ControlCaja
+        <ArqueoCaja
           abierto={mostrarControlCaja}
           onClose={() => setMostrarControlCaja(false)}
           onEstadoCajaChange={setCajaAbierta}

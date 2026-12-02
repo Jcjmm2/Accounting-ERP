@@ -100,6 +100,7 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<Empresa>(entity =>
             {
                 entity.Property(e => e.TipoPerfil).HasDefaultValue("CONTABLE");
+                entity.Property(e => e.FormatoEmision).HasDefaultValue("FORMA_LIBRE");
             });
 
             // 1. CONFIGURACIÓN GLOBAL DE TIPOS (decimales y fechas)
