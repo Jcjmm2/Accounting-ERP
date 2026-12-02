@@ -28,6 +28,12 @@ public class PeriodoDocumentoFiscalTests
         return new TytedContext(options);
     }
 
+    private static VentaService CrearVentaService(TytedContext context)
+    {
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        return new VentaService(context, new CorrelativoService(context), motor);
+    }
+
     /// <summary>Ejercicio anual OCT-DIC + subperiodo mensual OCTUBRE (ambos abiertos) + plan mínimo.</summary>
     private static async Task SembrarEjercicioAnualConMensualAsync(TytedContext context, int empresaId = 1)
     {
@@ -148,7 +154,7 @@ public class PeriodoDocumentoFiscalTests
         await using var context = CrearContexto();
         await SembrarEjercicioAnualConMensualAsync(context);
 
-        var service = new VentaService(context, new CorrelativoService(context));
+        var service = CrearVentaService(context);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.CrearVentaFiscalAsync(new Venta
             {

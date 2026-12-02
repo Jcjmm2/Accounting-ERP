@@ -9,15 +9,19 @@ namespace Tyted.API.Services
     {
         private readonly TytedContext _context;
         private readonly CorrelativoService _correlativoService; // Agregado
+        private readonly MotorAsientosAutomaticos _motor;
 
-        // Inyectamos ambos servicios en el constructor
-        public VentaService(TytedContext context, CorrelativoService correlativoService)
+        public VentaService(
+            TytedContext context,
+            CorrelativoService correlativoService,
+            MotorAsientosAutomaticos motor)
         {
             _context = context;
             _correlativoService = correlativoService;
+            _motor = motor;
         }
 
-        public async Task<Venta> RegistrarVentaAsync(Venta venta)
+        public async Task<Venta> RegistrarVentaAsync(Venta venta, int usuarioId = 1)
         {
             venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta();
             if (venta.FechaVenta == default)
@@ -126,7 +130,7 @@ namespace Tyted.API.Services
                 if (venta.ContieneTerceros)
                     venta.FormatoEmision = "FORMA_LIBRE";
                 _context.Ventas.Add(venta);
-                await _context.SaveChangesAsync();
+                await ContabilizarVentaEnTransaccionAsync(venta, usuarioId);
                 // ============================================================
                 // NUEVA MEJORA: VINCULACIÓN Y CIERRE DE PEDIDO
                 // ============================================================
@@ -227,7 +231,7 @@ namespace Tyted.API.Services
         /// Moneda de captura: VES (Bs., prioridad fiscal — verdad congelada en
         /// *MonedaExt) o USD (moneda base, derivada/conversiones con la tasa).
         /// </summary>
-        public async Task<Venta> CrearVentaFiscalAsync(Venta venta)
+        public async Task<Venta> CrearVentaFiscalAsync(Venta venta, int usuarioId = 1)
         {
             if (venta.Detalles == null || !venta.Detalles.Any())
                 throw new Exception("La venta fiscal no tiene líneas detalladas.");
@@ -369,7 +373,7 @@ namespace Tyted.API.Services
                 venta.TotalVES = venta.TotalMonedaExt;
 
                 _context.Ventas.Add(venta);
-                await _context.SaveChangesAsync();
+                await ContabilizarVentaEnTransaccionAsync(venta, usuarioId);
                 await transaction.CommitAsync();
                 return venta;
             }
@@ -385,6 +389,17 @@ namespace Tyted.API.Services
             {
                 await transaction.RollbackAsync();
                 throw new Exception($"Error al registrar la venta fiscal: {ex.Message}", ex);
+            }
+        }
+
+        private async Task ContabilizarVentaEnTransaccionAsync(Venta venta, int usuarioId)
+        {
+            var resultado = await _motor.GenerarAsientoVentaAsync(venta, usuarioId);
+            if (!resultado.Generada)
+            {
+                var detalle = resultado.Advertencia ?? resultado.Mensaje;
+                throw new InvalidOperationException(
+                    $"La factura no se registró porque no se pudo generar su asiento contable automáticamente. {detalle}");
             }
         }
 

@@ -274,7 +274,7 @@ public class MotorAsientosAutomaticosTests
             CrearVenta(empresaId: 2)); // 07/10 empresa 2
         await context.SaveChangesAsync();
 
-        var service = new VentaService(context, new CorrelativoService(context));
+        var service = new VentaService(context, new CorrelativoService(context), CrearMotor(context));
 
         // Verificación por etapas del filtro
         var todas = (await service.ObtenerFiltradasAsync()).ToList();
