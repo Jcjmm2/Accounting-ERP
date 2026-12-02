@@ -111,6 +111,11 @@ namespace Tyted.API.Controllers
             {
                 return BadRequest(ModelState); 
             }
+
+            // AISLAMIENTO POR EMPRESA + periodo abierto
+            await _access.ValidarAccesoAsync(User, compra.EmpresaId);
+            await _access.ValidarPeriodoAbiertoAsync(compra.EmpresaId, compra.FechaCompra);
+
             try
             {
                 var nuevaCompra = await _compraService.RegistrarCompraAsync(compra);
@@ -125,6 +130,12 @@ namespace Tyted.API.Controllers
         [HttpPost("anular/{id}")]
         public async Task<IActionResult> AnularCompra(int id)
         {
+            var compra = await _context.Compras.FindAsync(id);
+            if (compra == null) return NotFound(new { message = "La compra no existe." });
+
+            await _access.ValidarAccesoYRolAsync(User, compra.EmpresaId, "AdminEmpresa", "Contador");
+            await _access.ValidarPeriodoAbiertoAsync(compra.EmpresaId, compra.FechaCompra);
+
             try
             {
                 await _compraService.AnularCompraAsync(id);
@@ -259,6 +270,17 @@ namespace Tyted.API.Controllers
                     var unidad = await _context.ProductosUnidad.FirstOrDefaultAsync(u => u.IdProductoUnidad == item.IdProductoUnidad);
                     if (unidad != null)
                     {
+                        // VERIFICACIÓN DE PERTENENCIA MULTIEMPRESA: la unidad debe
+                        // corresponder a un producto de una empresa a la que el
+                        // usuario autenticado tenga acceso activo.
+                        var producto = await _context.Productos
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(p => p.CodigoProd == unidad.CodigoProd);
+                        if (producto != null)
+                        {
+                            await _access.ValidarAccesoAsync(User, producto.EmpresaId);
+                        }
+
                         // Actualizar Valores Base (USD)
                         unidad.CostoUnitarioMonedaBase = item.NuevoCostoBase;
                         unidad.PrecioMonedaBase = item.NuevoPrecioBase;

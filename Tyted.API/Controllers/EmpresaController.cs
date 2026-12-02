@@ -138,25 +138,32 @@ namespace Tyted.API.Controllers
         [HttpGet("configuracion")]
         public async Task<ActionResult<Empresa>> GetEmpresa([FromQuery] int? id)
         {
-            var empresa = id.HasValue
-                ? await _context.Empresa.FirstOrDefaultAsync(e => e.Id == id.Value)
-                : await _context.Empresa.FirstOrDefaultAsync();
+            if (!id.HasValue)
+                return BadRequest(new { message = "Indique la empresa (id)." });
+
+            var empresa = await _context.Empresa.FirstOrDefaultAsync(e => e.Id == id.Value);
 
             if (empresa == null) return NotFound("No se han configurado los datos de la empresa.");
+
+            await _access.ValidarAccesoAsync(User, empresa.Id);
+
             return empresa;
         }
 
         [HttpGet("contexto")]
         public async Task<ActionResult<object>> GetContexto([FromQuery] int? empresaId)
         {
-            var empresa = empresaId.HasValue
-                ? await _context.Empresa.FirstOrDefaultAsync(e => e.Id == empresaId.Value)
-                : await _context.Empresa.FirstOrDefaultAsync();
+            if (!empresaId.HasValue)
+                return BadRequest(new { message = "Indique la empresa (empresaId)." });
+
+            var empresa = await _context.Empresa.FirstOrDefaultAsync(e => e.Id == empresaId.Value);
 
             if (empresa == null)
             {
                 return NotFound(new { message = "No hay empresas definidas." });
             }
+
+            await _access.ValidarAccesoAsync(User, empresa.Id);
 
             var periodo = await _context.PeriodosContables
                 .Where(p => p.EmpresaId == empresa.Id)

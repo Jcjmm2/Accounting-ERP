@@ -3,6 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 using Tyted.API.Data;
 
+#nullable enable
+
 namespace Tyted.API.Services;
 
 /// <summary>
@@ -22,6 +24,17 @@ namespace Tyted.API.Services;
 public class EmpresaAccessService
 {
     private readonly TytedContext _context;
+
+    // Alias de roles legacy (históricos) → rol canónico. Coincide con el frontend
+    // (App.jsx) para que la comparación por RolEnEmpresa sea equivalente a la del menú.
+    private static readonly IReadOnlyDictionary<string, string> AliasRoles =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Administrador"] = "AdminEmpresa",
+            ["Cajero"] = "FacturacionCaja",
+            ["Analista"] = "Auditor",
+            ["Comprador"] = "AlmacenCompras"
+        };
 
     public EmpresaAccessService(TytedContext context)
     {
@@ -91,7 +104,74 @@ public class EmpresaAccessService
             throw new ForbiddenAccessException(
                 $"El usuario no tiene acceso a la empresa {empresaId}.");
     }
-}
+
+        /// <summary>
+        /// Valida acceso ACTIVO a la empresa Y que el rol efectivo del usuario en esa
+        /// empresa esté dentro de los permitidos. AdministradorSistema salta el chequeo
+        /// de rol (superusuario). El rol efectivo se resuelve en UNA sola consulta a
+        /// UsuariosEmpresas; si RolEnEmpresa está vacío se usa el rol global del JWT
+        /// (ClaimTypes.Role). Los roles se comparan tras normalizar los alias legacy
+        /// con StringComparer.OrdinalIgnoreCase.
+        /// </summary>
+        public async Task ValidarAccesoYRolAsync(ClaimsPrincipal? user, int empresaId, params string[] rolesPermitidos)
+        {
+            await ValidarAccesoAsync(user, empresaId);
+
+            // Superusuario: AdministradorSistema pasa sin chequear rol.
+            if (EsAdminSistema(user!)) return;
+
+            var usuarioId = GetUsuarioId(user!)
+                ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+
+            var rolEnEmpresa = await _context.UsuariosEmpresas
+                .AsNoTracking()
+                .Where(ue => ue.UsuarioId == usuarioId && ue.EmpresaId == empresaId && ue.Activo)
+                .Select(ue => ue.RolEnEmpresa)
+                .FirstOrDefaultAsync();
+
+            string rolEfectivo;
+            if (string.IsNullOrWhiteSpace(rolEnEmpresa))
+            {
+                // Rol global del JWT como fallback (solo cuando la empresa no define RolEnEmpresa)
+                rolEfectivo = user!.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
+            }
+            else
+            {
+                rolEfectivo = rolEnEmpresa;
+            }
+
+            // Normalizar alias legacy antes de comparar
+            if (AliasRoles.TryGetValue(rolEfectivo, out var canonico))
+                rolEfectivo = canonico;
+
+            if (rolesPermitidos.Any(r => string.Equals(r, rolEfectivo, StringComparison.OrdinalIgnoreCase)))
+                return;
+
+            throw new ForbiddenAccessException(
+                $"El usuario no tiene un rol autorizado para esta operación en la empresa {empresaId}.");
+        }
+
+        /// <summary>
+        /// Bloquea el movimiento SOLO si existe un PeriodoContable (mensual) para el
+        /// par (EmpresaId, Año, Mes) de la fecha y está marcado CERRADO. Si el periodo
+        /// aún no existe, se permite el movimiento (regla de arranque sin periodos).
+        /// </summary>
+        public async Task ValidarPeriodoAbiertoAsync(int empresaId, DateTime fecha)
+        {
+            var anio = fecha.Year;
+            var mes = fecha.Month;
+
+            var periodo = await _context.PeriodosContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.EmpresaId == empresaId && p.Anio == anio && p.Mes == mes);
+
+            if (periodo != null && (periodo.Cerrado || string.Equals(periodo.Estado, "Cerrado", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException(
+                    $"El periodo contable {mes:D2}/{anio} está cerrado: no se permiten nuevos movimientos.");
+            }
+        }
+    }
 
 /// <summary>Excepción de autorización: el usuario no tiene acceso al recurso.</summary>
 public class ForbiddenAccessException : Exception

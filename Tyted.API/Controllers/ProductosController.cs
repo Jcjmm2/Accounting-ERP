@@ -53,6 +53,8 @@ namespace Tyted.API.Controllers
 
             if (producto == null) return NotFound();
 
+            await _access.ValidarAccesoAsync(User, producto.EmpresaId);
+
             return producto;
         }
 
@@ -78,6 +80,8 @@ namespace Tyted.API.Controllers
             if (!producto.ConceptoOperacionalId.HasValue)
                 return BadRequest("ConceptoOperacionalId es obligatorio.");
 
+            await _access.ValidarAccesoAsync(User, producto.EmpresaId);
+
             // Si tu línea 51 era algo como _context.Productos.Add(producto), 
             // ahora no fallará porque verificamos el nulo antes.
             _context.Productos.Add(producto);
@@ -91,6 +95,11 @@ namespace Tyted.API.Controllers
         public async Task<IActionResult> PutProducto(string id, Producto producto)
         {
             if (id != producto.CodigoProd) return BadRequest();
+
+            // AISLAMIENTO POR EMPRESA: se valida sobre el producto existente.
+            var existente = await _context.Productos.AsNoTracking().FirstOrDefaultAsync(p => p.CodigoProd == id);
+            if (existente == null) return NotFound();
+            await _access.ValidarAccesoAsync(User, existente.EmpresaId);
 
             // 1. Limpiamos navegaciones para evitar Error 500
             producto.Categoria = null;
@@ -306,14 +315,20 @@ namespace Tyted.API.Controllers
 
             try
             {
+                // AISLAMIENTO MULTIEMPRESA: limitar la búsqueda a las empresas
+                // permitidas del usuario (null => AdministradorSistema, todas).
+                var usuarioId = _access.GetUsuarioId(User);
+                var permitidas = usuarioId == null ? null : await _access.EmpresasPermitidasAsync(usuarioId.Value);
+
                 // Unificamos la lógica: traemos la unidad, el producto maestro y la tasa de IVA
                 var resultados = await _context.ProductosUnidad
                     .Include(u => u.Producto)
                         .ThenInclude(p => p.TasaIVA)
-                    .Where(u => u.Producto.Descripcion.Contains(termino) || 
+                    .Where(u => (permitidas == null || permitidas.Contains(u.Producto.EmpresaId)) &&
+                                (u.Producto.Descripcion.Contains(termino) || 
                                 u.NombreUnidad.Contains(termino) || 
                                 u.CodigoBarras == termino ||
-                                u.CodigoProd.Contains(termino))
+                                u.CodigoProd.Contains(termino)))
                     .Take(20)
                     .ToListAsync();
 

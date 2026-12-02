@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Tyted.API.Data;
 using Tyted.API.Models;
 using Tyted.API.Services;
 
@@ -12,11 +14,13 @@ public class PeriodosContablesController : ControllerBase
 {
     private readonly PeriodoContableService _service;
     private readonly EmpresaAccessService _access;
+    private readonly TytedContext _context;
 
-    public PeriodosContablesController(PeriodoContableService service, EmpresaAccessService access)
+    public PeriodosContablesController(PeriodoContableService service, EmpresaAccessService access, TytedContext context)
     {
         _service = service;
         _access = access;
+        _context = context;
     }
 
     [HttpGet("periodos")]
@@ -77,6 +81,11 @@ public class PeriodosContablesController : ControllerBase
     [HttpPost("periodos/{periodoId}/cerrar")]
     public async Task<ActionResult<CierrePeriodoResponse>> CerrarPeriodo(int periodoId, [FromBody] PeriodoCierreRequest? request)
     {
+        var periodoRes = await _context.PeriodosContables.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodoId);
+        if (periodoRes == null) return NotFound(new { message = "El periodo contable no existe." });
+
+        await _access.ValidarAccesoYRolAsync(User, periodoRes.EmpresaId, "AdminEmpresa", "Contador");
+
         try
         {
             var usuario = request?.Usuario ?? "Sistema";
@@ -96,6 +105,11 @@ public class PeriodosContablesController : ControllerBase
     [HttpPost("periodos/{periodoId}/abrir")]
     public async Task<ActionResult<PeriodoContable>> AbrirPeriodo(int periodoId, [FromBody] PeriodoCierreRequest? request)
     {
+        var periodoRes = await _context.PeriodosContables.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodoId);
+        if (periodoRes == null) return NotFound(new { message = "El periodo contable no existe." });
+
+        await _access.ValidarAccesoYRolAsync(User, periodoRes.EmpresaId, "AdminEmpresa", "Contador");
+
         try
         {
             var usuario = request?.Usuario ?? "Sistema";
@@ -119,6 +133,11 @@ public class PeriodosContablesController : ControllerBase
     [HttpPost("periodos/{periodoId}/reabrir-para-correccion")]
     public async Task<ActionResult<ReabrirParaCorreccionResponse>> ReabrirParaCorreccion(int periodoId, [FromBody] PeriodoCierreRequest? request)
     {
+        var periodoRes = await _context.PeriodosContables.AsNoTracking().FirstOrDefaultAsync(p => p.Id == periodoId);
+        if (periodoRes == null) return NotFound(new { message = "El periodo contable no existe." });
+
+        await _access.ValidarAccesoYRolAsync(User, periodoRes.EmpresaId, "AdminEmpresa", "Contador");
+
         try
         {
             var usuario = request?.Usuario ?? "Sistema";

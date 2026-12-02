@@ -57,7 +57,7 @@ namespace Tyted.API.Controllers
             if (string.IsNullOrWhiteSpace(medico.NombreCompleto) || string.IsNullOrWhiteSpace(medico.Rif))
                 return BadRequest(new { message = "El nombre completo y el RIF del médico son obligatorios." });
 
-            await _access.ValidarAccesoAsync(User, medico.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, medico.EmpresaId, "AdminEmpresa", "Contador");
 
             // Evita duplicados por RIF dentro de la misma empresa.
             bool existe = await _context.Medicos.AnyAsync(m =>
@@ -76,7 +76,7 @@ namespace Tyted.API.Controllers
             if (id != medico.Id)
                 return BadRequest("El ID de la URL no coincide con el cuerpo de la petición.");
 
-            await _access.ValidarAccesoAsync(User, medico.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, medico.EmpresaId, "AdminEmpresa", "Contador");
 
             _context.Entry(medico).State = EntityState.Modified;
             try

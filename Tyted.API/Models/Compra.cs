@@ -75,6 +75,16 @@ namespace Tyted.API.Models
         // --- Opciones de Reporte ---
         public bool AplicaLibroCompras { get; set; } = true;
 
+        // --- RETENCIONES E IMPUESTOS TRANSACCIONALES (Sector salud) ---
+        /// <summary>% de retención de IVA aplicada al proveedor (0, 75 o 100). Providencia SNAT/2015/0049.</summary>
+        public decimal PorcentajeRetencionIva { get; set; }
+
+        /// <summary>True si el pago en divisas fuera de la banca nacional generó IGTF (3%). No es crédito fiscal de IVA.</summary>
+        public bool AplicaIgtf { get; set; }
+
+        /// <summary>Monto de IGTF (3%) pagado, en moneda base (USD). Es mayor costo/gasto, no crédito fiscal.</summary>
+        public decimal MontoIgtfPagado { get; set; }
+
         // --- Gastos por Servicios ---
         public bool EsGastoServicio { get; set; } = false;
 

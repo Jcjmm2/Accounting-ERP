@@ -71,7 +71,7 @@ public class AsientosController : ControllerBase
         asiento.PeriodoOrigenId = null;
         asiento.PeriodoOrigen = null;
 
-        await _access.ValidarAccesoAsync(User, asiento.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, asiento.EmpresaId, "AdminEmpresa", "Contador");
 
         try
         {
@@ -239,7 +239,7 @@ public class AsientosController : ControllerBase
         if (request.EmpresaId <= 0)
             return BadRequest(new { message = "Indique la empresa a la que pertenece el periodo (empresaId)." });
 
-        await _access.ValidarAccesoAsync(User, request.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, request.EmpresaId, "AdminEmpresa", "Contador");
 
         try
         {
@@ -267,7 +267,7 @@ public class AsientosController : ControllerBase
     // para la fecha del documento; los periodos cerrados no se tocan.
     // -------------------------------------------------------------------------
     [HttpPost("asientos/regenerar-fiscal")]
-    [Authorize(Roles = "AdministradorSistema,Administrador")]
+    [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
     public async Task<ActionResult<RegenerarFiscalResponse>> RegenerarFiscal([FromBody] RegenerarFiscalRequest request)
     {
         if (request is null || request.EmpresaId <= 0)
@@ -275,7 +275,7 @@ public class AsientosController : ControllerBase
         if (request.FechaFin.Date < request.FechaInicio.Date)
             return BadRequest(new { message = "El rango de fechas no es válido (fin < inicio)." });
 
-        await _access.ValidarAccesoAsync(User, request.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, request.EmpresaId, "AdminEmpresa", "Contador");
 
         var inicio = request.FechaInicio.Date;
         var finExclusivo = request.FechaFin.Date.AddDays(1);

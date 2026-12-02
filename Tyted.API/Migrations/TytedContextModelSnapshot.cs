@@ -334,6 +334,9 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<bool>("AplicaIgtf")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("AplicaLibroCompras")
                         .HasColumnType("boolean");
 
@@ -376,6 +379,9 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("IvaMonedaExt")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<decimal>("MontoIgtfPagado")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<string>("NumeroControl")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -390,6 +396,9 @@ namespace Tyted.API.Migrations
 
                     b.Property<int?>("PeriodoFiscalId")
                         .HasColumnType("integer");
+
+                    b.Property<decimal>("PorcentajeRetencionIva")
+                        .HasColumnType("decimal(18, 4)");
 
                     b.Property<decimal>("SubtotalMonedaBase")
                         .HasColumnType("decimal(18, 4)");

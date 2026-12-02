@@ -93,6 +93,11 @@ namespace Tyted.API.Controllers
                 return BadRequest($"OPERACIÓN DENEGADA: El usuario {usuarioActual} no tiene una sesión de caja abierta. Debe realizar una apertura.");
 
             venta.Usuario = usuarioActual;
+
+            // AISLAMIENTO POR EMPRESA + periodo abierto (bloqueo de movimientos en periodo cerrado)
+            await _access.ValidarAccesoAsync(User, venta.EmpresaId);
+            await _access.ValidarPeriodoAbiertoAsync(venta.EmpresaId, venta.FechaVenta);
+
             // Ahora delegamos el error al Middleware global
             var nuevaVenta = await _ventaService.RegistrarVentaAsync(venta);
             return Ok(nuevaVenta);
@@ -108,6 +113,12 @@ namespace Tyted.API.Controllers
             {
                 return Unauthorized(new { message = "Clave de autorización de administrador inválida." });
             }
+
+            var venta = await _context.Ventas.FindAsync(id);
+            if (venta == null) return NotFound(new { message = "La venta no existe." });
+
+            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador");
+            await _access.ValidarPeriodoAbiertoAsync(venta.EmpresaId, venta.FechaVenta);
 
             try
             {
