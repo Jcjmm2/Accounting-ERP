@@ -69,7 +69,7 @@ namespace Tyted.API.Controllers
 
             try
             {
-                var creada = await _ventaService.CrearVentaFiscalAsync(venta);
+                var creada = await _ventaService.CrearVentaFiscalAsync(venta, await ObtenerUsuarioIdAsync());
                 return Ok(creada);
             }
             catch (Exception ex)
@@ -233,7 +233,7 @@ namespace Tyted.API.Controllers
 
             try
             {
-                var nuevaVenta = await _ventaService.RegistrarVentaAsync(venta);
+                var nuevaVenta = await _ventaService.RegistrarVentaAsync(venta, await ObtenerUsuarioIdAsync());
                 return Ok(nuevaVenta);
             }
             catch (InvalidOperationException ex)

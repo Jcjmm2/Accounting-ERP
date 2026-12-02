@@ -26,8 +26,8 @@ public class DocumentosFiscalesTests
         return new TytedContext(options);
     }
 
-    /// <summary>Semilla mínima: periodo octubre, producto+unidad y cliente eventual.</summary>
-    private static async Task<int> SembrarBaseAsync(TytedContext context, bool incluirPeriodo = true, bool incluirPlanCuentas = false)
+    /// <summary>Semilla para ventas: periodo, plan contable, producto/unidad y cliente eventual.</summary>
+    private static async Task<int> SembrarBaseAsync(TytedContext context, bool incluirPeriodo = true, bool incluirPlanCuentas = true)
     {
         if (incluirPeriodo)
         {
@@ -57,6 +57,21 @@ public class DocumentosFiscalesTests
                 {
                     EmpresaId = 1, CodigoCuenta = "1.1.1.1.01", NombreCuenta = "Caja General",
                     TipoCuenta = "Activo", Naturaleza = "D", EsMovimiento = true, Nivel = 5, Activa = true
+                },
+                new CuentaContable
+                {
+                    EmpresaId = 1, CodigoCuenta = "1.1.3.01", NombreCuenta = "Cuentas por Cobrar",
+                    TipoCuenta = "Activo", Naturaleza = "D", EsMovimiento = true, Nivel = 5, Activa = true
+                },
+                new CuentaContable
+                {
+                    EmpresaId = 1, CodigoCuenta = "1.1.5.01", NombreCuenta = "IVA Débito Fiscal",
+                    TipoCuenta = "Activo", Naturaleza = "D", EsMovimiento = true, Nivel = 5, Activa = true
+                },
+                new CuentaContable
+                {
+                    EmpresaId = 1, CodigoCuenta = "4.1.1", NombreCuenta = "Ingresos por Ventas",
+                    TipoCuenta = "Ingreso", Naturaleza = "C", EsMovimiento = true, Nivel = 5, Activa = true
                 });
         }
 
@@ -92,6 +107,12 @@ public class DocumentosFiscalesTests
             .FirstAsync();
     }
 
+    private static VentaService CrearVentaService(TytedContext context)
+    {
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        return new VentaService(context, new CorrelativoService(context), motor);
+    }
+
     private static VentaDetalle LineaVenta(int idUnidad, decimal cantidad = 2m, decimal precio = 10m, decimal tasaIva = 16m) => new()
     {
         CodigoProd = "PROD-1",
@@ -117,7 +138,7 @@ public class DocumentosFiscalesTests
         await using var context = CrearContexto();
         var uid = await SembrarBaseAsync(context);
 
-        var service = new VentaService(context, new CorrelativoService(context));
+        var service = CrearVentaService(context);
         var venta = await service.CrearVentaFiscalAsync(new Venta
         {
             EmpresaId = 1,
@@ -134,6 +155,8 @@ public class DocumentosFiscalesTests
         Assert.Equal(20m, venta.SubtotalMonedaBase);
         Assert.Equal(3.20m, venta.IvaMonedaBase);
         Assert.Equal(23.20m, venta.TotalMonedaBase);
+        Assert.NotNull(venta.AsientoContableId);
+        Assert.Equal(1, await context.AsientosContables.CountAsync());
 
         // SIN efectos de inventario: stock intacto y sin kardex
         var producto = await context.Productos.SingleAsync(p => p.CodigoProd == "PROD-1");
@@ -143,12 +166,58 @@ public class DocumentosFiscalesTests
     }
 
     [Fact]
+    public async Task VentaPos_SeContabilizaEnElMismoRegistro()
+    {
+        await using var context = CrearContexto();
+        var uid = await SembrarBaseAsync(context);
+
+        var venta = await CrearVentaService(context).RegistrarVentaAsync(new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 10),
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        });
+
+        Assert.NotNull(venta.AsientoContableId);
+        var asiento = await context.AsientosContables
+            .Include(a => a.Detalles)
+            .SingleAsync(a => a.Id == venta.AsientoContableId);
+        Assert.Equal("MotorFiscal", asiento.OrigenGeneracion);
+        Assert.Equal(venta.TotalMonedaExt, asiento.TotalDebe);
+        Assert.Equal(venta.TotalMonedaExt, asiento.TotalHaber);
+        Assert.Equal(1, await context.AsientosContables.CountAsync());
+    }
+
+    [Fact]
+    public async Task VentaPos_SinPlanContableNoSeRegistraSinAsiento()
+    {
+        await using var context = CrearContexto();
+        var uid = await SembrarBaseAsync(context, incluirPlanCuentas: false);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CrearVentaService(context).RegistrarVentaAsync(new Venta
+            {
+                EmpresaId = 1,
+                ClienteId = 1,
+                FechaVenta = new DateTime(2026, 10, 10),
+                TasaDeCambio = 1m,
+                Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+            }));
+
+        Assert.Contains("no se pudo generar su asiento contable", ex.Message);
+        Assert.Equal(0, await context.Ventas.CountAsync());
+        Assert.Equal(0, await context.AsientosContables.CountAsync());
+    }
+
+    [Fact]
     public async Task VentaFiscal_AnulacionSinReversionDeStock()
     {
         await using var context = CrearContexto();
         var uid = await SembrarBaseAsync(context);
 
-        var service = new VentaService(context, new CorrelativoService(context));
+        var service = CrearVentaService(context);
         var venta = await service.CrearVentaFiscalAsync(new Venta
         {
             EmpresaId = 1,
@@ -197,7 +266,7 @@ public class DocumentosFiscalesTests
         await context.SaveChangesAsync();
 
         // Venta fiscal del módulo (no debe sumar en el arqueo)
-        var service = new VentaService(context, new CorrelativoService(context));
+        var service = CrearVentaService(context);
         var fiscal = await service.CrearVentaFiscalAsync(new Venta
         {
             EmpresaId = 1,
@@ -330,7 +399,7 @@ public class DocumentosFiscalesTests
         });
         await context.SaveChangesAsync();
 
-        var service = new VentaService(context, new CorrelativoService(context));
+        var service = CrearVentaService(context);
         var fiscal = await service.CrearVentaFiscalAsync(new Venta
         {
             EmpresaId = 1,
