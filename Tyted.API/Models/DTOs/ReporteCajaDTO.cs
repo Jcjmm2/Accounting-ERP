@@ -15,7 +15,19 @@ namespace Tyted.API.Models
         public decimal MontoBDV { get; set; }
         public decimal MontoBancamiga { get; set; }
         public decimal MontoMetal { get; set; }
+        // Métodos de pago de Facturación Clínica (PUNTO_VENTA / ZELLE). El POS usa
+        // PUNTO_BDV / PUNTO_BANCAMIGA, por lo que se exponen por separado para no
+        // perder la trazabilidad del origen en el arqueo.
+        public decimal MontoPuntoVenta { get; set; }
+        public decimal MontoZelle { get; set; }
         // -----------------------------------
+
+        // Separación Art. 10 LIVA: ingresos propios de la clínica vs. honorarios
+        // médicos cobrados por cuenta de terceros (no son ingreso de la clínica).
+        public decimal IngresosPropiosUSD { get; set; }
+        public decimal HonorariosTercerosUSD { get; set; }
+        public decimal IngresosPropiosVES { get; set; }
+        public decimal HonorariosTercerosVES { get; set; }
 
         public List<VentasPorMetodoPago> DesgloseMetodos { get; set; } = new();
         public List<TopProductoDTO> TopProductos { get; set; } = new();

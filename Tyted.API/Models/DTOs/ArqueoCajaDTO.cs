@@ -11,6 +11,8 @@ namespace Tyted.API.Models
         public decimal BDVDeclarado { get; set; }
         public decimal BancamigaDeclarado { get; set; }
         public decimal MetalDeclarado { get; set; }
+        public decimal PuntoVentaDeclarado { get; set; }
+        public decimal ZelleDeclarado { get; set; }
 
         // Cuenta de caja/banco (1.1.1.*) seleccionada para el cierre (opcional).
         public int? CuentaContableId { get; set; }
@@ -27,6 +29,8 @@ namespace Tyted.API.Models
         public decimal DiferenciaBDV { get; set; }
         public decimal DiferenciaBancamiga { get; set; }
         public decimal DiferenciaMetal { get; set; }
+        public decimal DiferenciaPuntoVenta { get; set; }
+        public decimal DiferenciaZelle { get; set; }
         public string Estado { get; set; } = string.Empty; // "Cuadrado", "Faltante", "Sobrante"
         public string Mensaje { get; set; } = string.Empty;
         public decimal EsperadoUSD { get; set; } // Lo que el sistema dice que hay en Efectivo

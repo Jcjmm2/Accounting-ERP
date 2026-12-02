@@ -225,6 +225,9 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("MontoAperturaUSD")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<decimal>("MontoAperturaVES")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<decimal?>("MontoCierreEfectivoUSD")
                         .HasColumnType("decimal(18, 4)");
 
@@ -1017,6 +1020,46 @@ namespace Tyted.API.Migrations
                     b.HasKey("IdMoneda");
 
                     b.ToTable("Monedas");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.MovimientoCaja", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("CajaSesionId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Concepto")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<DateTime>("Fecha")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<decimal>("MontoUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoVES")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Usuario")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CajaSesionId");
+
+                    b.ToTable("MovimientosCaja");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.NotaEntregaCompra", b =>
@@ -2275,6 +2318,17 @@ namespace Tyted.API.Migrations
                     b.Navigation("Compra");
 
                     b.Navigation("Producto");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.MovimientoCaja", b =>
+                {
+                    b.HasOne("Tyted.API.Models.CajaSesion", "CajaSesion")
+                        .WithMany()
+                        .HasForeignKey("CajaSesionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CajaSesion");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.NotaEntregaCompraDetalle", b =>

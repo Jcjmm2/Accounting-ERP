@@ -457,61 +457,105 @@ namespace Tyted.API.Services
         {
             var hoyVenezuela = fechaParametro ?? DateHelper.GetVenezuelaTime();
 
-            // CAMBIO CLAVE: Buscamos la sesión abierta más reciente sin importar el string del usuario
-            // o buscamos la última sesión cerrada si no hay ninguna abierta.
+            // Sesión abierta más reciente (o la última cerrada si no hay abierta).
             var sesionActiva = await _context.CajaSesiones
                 .OrderByDescending(s => s.FechaApertura)
                 .FirstOrDefaultAsync(s => s.IsAbierta);
 
-            // Si no hay sesión abierta, el reporte debe ser 0 pero con la fecha correcta
-            if (sesionActiva == null) 
+            // Sin sesión abierta el reporte es 0 (con la fecha correcta).
+            if (sesionActiva == null)
                 return new ReporteCajaDTO { Fecha = hoyVenezuela };
 
-            // Buscamos las ventas. Agregamos un pequeño margen de 1 minuto atrás a la fecha de apertura 
-            // por si acaso hubo retrasos en la grabación de la sesión
+            // Margen de 10s atrás por retrasos en la grabación de la sesión.
             var fechaInicioBusqueda = sesionActiva.FechaApertura.AddSeconds(-10);
 
-            var ventasDelDia = await _context.Ventas
-                .Include(v => v.Pagos) 
+            var ventas = await _context.Ventas
+                .Include(v => v.Pagos)
+                .Include(v => v.Detalles)
                 // Las ventas del módulo FISCAL no tocan caja: se excluyen del
                 // arqueo. Se tolera Origen NULL como no-fiscal (datos legados).
                 .Where(v => v.FechaVenta >= fechaInicioBusqueda && !v.IsAnulada && (v.Origen == null || v.Origen != "Fiscal"))
                 .ToListAsync();
 
-            var reporte = new ReporteCajaDTO
-            {
-                Fecha = hoyVenezuela,
-                CantidadVentas = ventasDelDia.Count,
-                TotalVendidoUSD = ventasDelDia.Sum(v => v.TotalMonedaBase),
-                TotalVendidoVES = ventasDelDia.Sum(v => v.TotalMonedaExt),
+            return CalcularReporteCaja(ventas, hoyVenezuela);
+        }
 
-                // ESTOS NOMBRES DEBEN COINCIDIR CON EL FRONTEND O VICEVERSA
-                // Vamos a mapearlos explícitamente para el Arqueo:
-                MontoEfectivoUSD = ventasDelDia.SelectMany(v => v.Pagos)
+        /// <summary>
+        /// Corte Z (diario): reporte del día calendario, independiente del turno.
+        /// Separa ingresos propios vs. honorarios de terceros (Art. 10 LIVA) y
+        /// expone los métodos de pago de la clínica (PUNTO_VENTA / ZELLE).
+        /// </summary>
+        public async Task<ReporteCajaDTO> GetReporteZAsync(DateTime? fechaParametro)
+        {
+            var dia = (fechaParametro ?? DateHelper.GetVenezuelaTime()).Date;
+            var inicio = dia;
+            var fin = dia.AddDays(1);
+
+            var ventas = await _context.Ventas
+                .Include(v => v.Pagos)
+                .Include(v => v.Detalles)
+                .Where(v => v.FechaVenta >= inicio && v.FechaVenta < fin && !v.IsAnulada && (v.Origen == null || v.Origen != "Fiscal"))
+                .ToListAsync();
+
+            return CalcularReporteCaja(ventas, dia);
+        }
+
+        private ReporteCajaDTO CalcularReporteCaja(List<Venta> ventas, DateTime fecha)
+        {
+            return new ReporteCajaDTO
+            {
+                Fecha = fecha,
+                CantidadVentas = ventas.Count,
+                TotalVendidoUSD = ventas.Sum(v => v.TotalMonedaBase),
+                TotalVendidoVES = ventas.Sum(v => v.TotalMonedaExt),
+
+                MontoEfectivoUSD = ventas.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_USD"))
                     .Sum(p => p.MontoMonedaBase),
 
-                MontoEfectivoVES = ventasDelDia.SelectMany(v => v.Pagos)
+                MontoEfectivoVES = ventas.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_VES"))
                     .Sum(p => p.MontoMonedaExt),
 
-                MontoPagoMovil = ventasDelDia.SelectMany(v => v.Pagos)
+                MontoPagoMovil = ventas.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("PAGO_MOVIL"))
                     .Sum(p => p.MontoMonedaExt),
-                // AGREGA ESTOS PARA QUE REACT LOS RECONOZCA:
-                MontoBDV = ventasDelDia.SelectMany(v => v.Pagos)
-                        .Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BDV")).Sum(p => p.MontoMonedaExt),
 
-                MontoBancamiga = ventasDelDia.SelectMany(v => v.Pagos)
-                        .Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BANCAMIGA")).Sum(p => p.MontoMonedaExt),
-                        
-                MontoMetal = ventasDelDia.SelectMany(v => v.Pagos)
+                MontoBDV = ventas.SelectMany(v => v.Pagos)
+                    .Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BDV"))
+                    .Sum(p => p.MontoMonedaExt),
+
+                MontoBancamiga = ventas.SelectMany(v => v.Pagos)
+                    .Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BANCAMIGA"))
+                    .Sum(p => p.MontoMonedaExt),
+
+                MontoMetal = ventas.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("METAL"))
-                    .Sum(p => p.MontoMonedaBase)
-                
-            };
+                    .Sum(p => p.MontoMonedaBase),
 
-            return reporte;
+                // Métodos de Facturación Clínica (el POS usa BDV/Bancamiga).
+                MontoPuntoVenta = ventas.SelectMany(v => v.Pagos)
+                    .Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_VENTA"))
+                    .Sum(p => p.MontoMonedaExt),
+
+                MontoZelle = ventas.SelectMany(v => v.Pagos)
+                    .Where(p => p.MetodoPago.ToUpper().Contains("ZELLE"))
+                    .Sum(p => p.MontoMonedaExt),
+
+                // Separación Art. 10 LIVA (propios vs. honorarios de terceros).
+                IngresosPropiosUSD = ventas.SelectMany(v => v.Detalles)
+                    .Where(d => !d.EsCuentaDeTerceros)
+                    .Sum(d => d.TotalLineaMonedaBase),
+                HonorariosTercerosUSD = ventas.SelectMany(v => v.Detalles)
+                    .Where(d => d.EsCuentaDeTerceros)
+                    .Sum(d => d.TotalLineaMonedaBase),
+                IngresosPropiosVES = ventas.SelectMany(v => v.Detalles)
+                    .Where(d => !d.EsCuentaDeTerceros)
+                    .Sum(d => d.TotalLineaMonedaExt),
+                HonorariosTercerosVES = ventas.SelectMany(v => v.Detalles)
+                    .Where(d => d.EsCuentaDeTerceros)
+                    .Sum(d => d.TotalLineaMonedaExt)
+            };
         }
         
     }

@@ -1,5 +1,6 @@
 import { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import ControlCaja from './ControlCaja';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -143,7 +144,7 @@ export default function FacturacionClinica() {
 
   // --- alta de cliente (pagador/aseguradora) ---
   const [modalCliente, setModalCliente] = useState(false);
-  const [clienteNuevo, setClienteNuevo] = useState({ nombre: ', rif: ', direccion: ', telefono: ' });
+  const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '', direccion: '', telefono: '' });
   const [guardandoCliente, setGuardandoCliente] = useState(false);
 
   // --- alta de paciente (módulo clínico) ---
@@ -171,6 +172,10 @@ export default function FacturacionClinica() {
   const [pedidosEspera, setPedidosEspera] = useState([]);
   const [mostrarEspera, setMostrarEspera] = useState(false);
   const [enviando, setEnviando] = useState(false);
+
+  // --- Control de Caja (apertura/cierre y reportes en archivo separado ControlCaja.jsx) ---
+  const [cajaAbierta, setCajaAbierta] = useState(false);
+  const [mostrarControlCaja, setMostrarControlCaja] = useState(false);
 
   // --- Modo de emisión y control preimpreso de Forma Libre (Art. 33 PA SNAT/2011/0071) ---
   const [modoEmision, setModoEmision] = useState(
@@ -219,6 +224,22 @@ export default function FacturacionClinica() {
     if (empresaId) cargar();
     return () => { activo = false; };
   }, [empresaId]);
+
+  // Verifica si el usuario tiene un turno de caja abierto (etiqueta del encabezado).
+  // El bloqueo de Finalizar Venta (F10) es un espejo del candado que ya aplica el
+  // backend en POST /Ventas (exige CajaSesion.IsAbierta para el usuario actual).
+  useEffect(() => {
+    let activo = true;
+    async function chequearCaja() {
+      try {
+        const r = await fetch(API_URL + '/Ventas/estado-caja', { headers: headers() });
+        const abierta = r.ok ? Boolean(await r.json()) : false;
+        if (activo) setCajaAbierta(abierta);
+      } catch { if (activo) setCajaAbierta(false); }
+    }
+    if (user?.username) chequearCaja();
+    return () => { activo = false; };
+  }, [empresaId, user?.username]);
 
   const aplanar = (lista) => {
     const res = [];
@@ -283,7 +304,7 @@ export default function FacturacionClinica() {
   };
 
   // =========================================================================
-  // RESULTADOS FILTRADOS + BOTONERA RÁPIDA (sin red, todo en memoria)
+  // RESULTADOS FILTRADOS (sin red, todo en memoria)
   // =========================================================================
   const termino = busquedaItems.trim().toLowerCase();
   const resultados = productos.filter((p) => {
@@ -299,8 +320,6 @@ export default function FacturacionClinica() {
     }
     return true;
   }).slice(0, 25);
-
-  const serviciosRapidos = productos.filter((p) => p.esServicio && categoriaDe(p) === 'servicio').slice(0, 9);
 
   const agregarLinea = (prod) => {
     setCarrito((prev) => {
@@ -559,6 +578,7 @@ export default function FacturacionClinica() {
   // y reparte los pagos entre cada factura sin descuadres de céntimos.
   const finalizarVenta = async () => {
     if (carrito.length === 0) { alert('Agregue al menos un ítem.'); return; }
+    if (!cajaAbierta) { alert('La caja está cerrada. Abra el turno en Control de Caja antes de finalizar la venta.'); setMostrarControlCaja(true); return; }
     if (!(num(tasa) > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
     const esCredito = condicion === 'credito';
     if (esCredito && (!clienteFiscal || clienteFiscal.id === CLIENTE_EVENTUAL)) { alert('No se puede otorgar crédito al Cliente Eventual.'); return; }
@@ -909,7 +929,13 @@ export default function FacturacionClinica() {
           <h2 style={{ margin: 0, color: C.rojo, fontSize: '1.15rem' }}>🏥 Facturación Clínica</h2>
           <span style={{ color: C.mute, fontSize: '0.8rem' }}>{empresaActiva?.razonSocial || empresaActiva?.nombre || ''}</span>
         </div>
-        <span style={{ color: C.azul, fontWeight: 'bold', fontSize: '0.85rem' }}>Tasa BCV: {fmtBs(num(tasa))} Bs/$</span>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <span style={{ color: C.azul, fontWeight: 'bold', fontSize: '0.85rem' }}>Tasa BCV: {fmtBs(num(tasa))} Bs/$</span>
+          <button onClick={() => setMostrarControlCaja(true)} title="Abrir Control de Caja"
+            style={{ background: cajaAbierta ? C.verde : C.rojo, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '5px 10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.75rem' }}>
+            {cajaAbierta ? '🔓 Caja Abierta' : '🔒 Caja Cerrada — Abrir Turno'}
+          </button>
+        </div>
       </div>
 
       {/* CABECERA CLINICA */}
@@ -969,12 +995,6 @@ export default function FacturacionClinica() {
       <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
         {/* COLUMNA IZQUIERDA: items */}
         <div style={{ flex: 1, minWidth: '440px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            {serviciosRapidos.map((p) => (
-              <button key={p.idProductoUnidad} onClick={() => agregarLinea(p)} style={{ background: C.azul, color: '#062a4a', border: 'none', borderRadius: '20px', padding: '7px 13px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}>{p.descripcion} ${fmt2(p.precioMonedaBase)}</button>
-            ))}
-          </div>
-
           <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '10px' }}>
             <div style={{ display: 'flex', gap: '6px', marginBottom: '8px', flexWrap: 'wrap' }}>
               {PESTANAS.map((t) => {
@@ -1015,14 +1035,20 @@ export default function FacturacionClinica() {
               </tr></thead>
               <tbody>
                 {carrito.length === 0 ? (
-                  <tr><td colSpan={5} style={{ padding: '18px', textAlign: 'center', color: C.dim }}>Sin ítems. Use la botonera rápida o el buscador (F2).</td></tr>
+                  <tr><td colSpan={5} style={{ padding: '18px', textAlign: 'center', color: C.dim }}>Sin ítems. Use las pestañas por categoría o el buscador (F2).</td></tr>
                 ) : carrito.map((l) => {
                   const cat = categoriaDe(l);
                   const colorCat = cat === 'honorario' ? C.morado : cat === 'servicio' ? C.verde : C.ambar;
                   return (
                     <tr key={l.uid} style={{ borderTop: '1px solid ' + C.border }}>
                       <td style={{ padding: '6px 8px' }}>
-                        <div style={{ fontWeight: 'bold' }}>{l.descripcion} <small style={{ color: colorCat }}>({cat})</small>{l.esServicio && l.porcentajeIva <= 0 ? ' <small style={{color:C.rojo}}>(E)</small>' : ''}</div>
+                        <div style={{ fontWeight: 'bold' }}>
+                          {l.descripcion}{' '}
+                          <small style={{ color: colorCat }}>({cat})</small>
+                          {num(l.porcentajeIva) <= 0 && (
+                            <small style={{ color: C.rojo, marginLeft: '4px' }}>(E)</small>
+                          )}
+                        </div>
                         {cat === 'honorario' && (
                           <select value={l.medicoId || ''} onChange={(e) => cambiarMedico(l.uid, e.target.value)} style={{ ...inputEstilo, marginTop: '4px', width: '100%', fontSize: '0.72rem' }}>
                             <option value="">— Médico beneficiario —</option>
@@ -1198,6 +1224,15 @@ export default function FacturacionClinica() {
             <button onClick={() => setMostrarEspera(false)} style={{ width: '100%', marginTop: '8px', background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer' }}>Cerrar</button>
           </div>
         </div>
+      )}
+
+      {/* MODAL CONTROL DE CAJA (componente separado) */}
+      {mostrarControlCaja && (
+        <ControlCaja
+          abierto={mostrarControlCaja}
+          onClose={() => setMostrarControlCaja(false)}
+          onEstadoCajaChange={setCajaAbierta}
+        />
       )}
     </div>
   );

@@ -29,6 +29,8 @@ namespace Tyted.API.Data
         public DbSet<Cliente> Clientes { get; set; } = default!;
         public DbSet<CajaSesion> CajaSesiones { get; set; }
         public DbSet<VentaPago> VentasPagos { get; set; }
+        /// <summary>Movimientos de caja chica (ingresos/egresos) dentro de un turno.</summary>
+        public DbSet<MovimientoCaja> MovimientosCaja { get; set; }
         
         // --- CRÉDITOS ---
         public DbSet<CuentaPorCobrar> CuentasPorCobrar { get; set; } = default!;

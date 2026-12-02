@@ -188,6 +188,17 @@ namespace Tyted.API.Controllers
                 return Ok(reporte);
         }
 
+        /// <summary>
+        /// Corte Z (diario): reporte del día calendario (fecha opcional) con
+        /// separación de ingresos propios vs. honorarios de terceros (Art. 10 LIVA).
+        /// </summary>
+        [HttpGet("reporte-z")]
+        public async Task<IActionResult> GetReporteZ([FromQuery] DateTime? fecha)
+        {
+            var reporte = await _ventaService.GetReporteZAsync(fecha);
+            return Ok(reporte);
+        }
+
         [HttpPost("consultar-cuadre-caja")]
         public async Task<IActionResult> ConsultarCuadreCaja([FromBody] ArqueoCajaDTO arqueo)
         {
@@ -201,14 +212,18 @@ namespace Tyted.API.Controllers
             decimal difBDV = (decimal)arqueo.BDVDeclarado - totalesSistema.MontoBDV;
             decimal difBancamiga = (decimal)arqueo.BancamigaDeclarado - totalesSistema.MontoBancamiga;
             decimal difMetal = (decimal)arqueo.MetalDeclarado - totalesSistema.MontoMetal;
+            decimal difPuntoVenta = (decimal)arqueo.PuntoVentaDeclarado - totalesSistema.MontoPuntoVenta;
+            decimal difZelle = (decimal)arqueo.ZelleDeclarado - totalesSistema.MontoZelle;
 
-            // Se considera cuadrado si las 3 monedas coinciden (margen 0.01)
+            // Se considera cuadrado si todos los métodos coinciden (margen 0.01)
             bool estaCuadrado = Math.Abs(difUSD) < 0.01m && 
                                 Math.Abs(difVES) < 0.01m && 
                                 Math.Abs(difPM) < 0.01m &&
                                 Math.Abs(difBDV) < 0.01m &&
                                 Math.Abs(difBancamiga) < 0.01m &&
-                                Math.Abs(difMetal) < 0.01m 
+                                Math.Abs(difMetal) < 0.01m &&
+                                Math.Abs(difPuntoVenta) < 0.01m &&
+                                Math.Abs(difZelle) < 0.01m
                                 ;
 
             return Ok(new {
@@ -219,6 +234,8 @@ namespace Tyted.API.Controllers
                 DiferenciaBDV = difBDV,
                 DiferenciaBancamiga = difBancamiga,
                 DiferenciaMetal = difMetal,
+                DiferenciaPuntoVenta = difPuntoVenta,
+                DiferenciaZelle = difZelle,
                 Mensaje = estaCuadrado ? "Caja Cuadrada" : "Existen diferencias en el arqueo"
             });
         }
@@ -226,10 +243,13 @@ namespace Tyted.API.Controllers
         // --- SESIONES DE CAJA ---
 
         [HttpPost("abrir-caja")]
-        public async Task<IActionResult> AbrirCaja([FromBody] decimal montoInicial)
+        public async Task<IActionResult> AbrirCaja([FromBody] AbrirCajaDto dto)
         {
             string usuarioActual = User.Identity?.Name; // <--- OBTENER DEL TOKEN
             if (string.IsNullOrEmpty(usuarioActual)) return Unauthorized();
+
+            if (dto is null || (dto.MontoInicialUSD <= 0 && dto.MontoInicialVES <= 0))
+                return BadRequest("Debe indicar el fondo inicial de apertura (USD y/o Bs).");
 
             var existeMismaCaja = await _context.CajaSesiones
                 .AnyAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
@@ -243,7 +263,9 @@ namespace Tyted.API.Controllers
             var nuevaCaja = new CajaSesion
             {
                 FechaApertura = DateTime.Now,
-                MontoAperturaUSD = montoInicial,
+                MontoAperturaUSD = dto.MontoInicialUSD,
+                MontoAperturaVES = dto.MontoInicialVES,
+                CuentaContableId = dto.CuentaContableId,
                 Usuario = usuarioActual,
                 IsAbierta = true
             };
@@ -282,6 +304,50 @@ namespace Tyted.API.Controllers
             var abierta = await _context.CajaSesiones
                 .AnyAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
             return Ok(abierta);
+        }
+
+        // --- MOVIMIENTOS DE CAJA CHICA (ingresos/egresos del turno) ---
+
+        [HttpPost("movimiento-caja")]
+        public async Task<IActionResult> RegistrarMovimientoCaja([FromBody] MovimientoCaja movimiento)
+        {
+            string usuarioActual = User.Identity?.Name;
+            if (string.IsNullOrEmpty(usuarioActual)) return Unauthorized();
+
+            if (movimiento is null || string.IsNullOrWhiteSpace(movimiento.Tipo))
+                return BadRequest("Indique el tipo de movimiento (INGRESO/EGRESO).");
+
+            var caja = await _context.CajaSesiones
+                .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+
+            if (caja == null)
+                return BadRequest("No hay una caja abierta para registrar movimientos.");
+
+            movimiento.Id = 0;
+            movimiento.CajaSesionId = caja.Id;
+            movimiento.Usuario = usuarioActual;
+            movimiento.Fecha = DateTime.Now;
+
+            _context.MovimientosCaja.Add(movimiento);
+            await _context.SaveChangesAsync();
+            return Ok(movimiento);
+        }
+
+        [HttpGet("movimientos-caja")]
+        public async Task<IActionResult> GetMovimientosCaja()
+        {
+            string usuarioActual = User.Identity?.Name;
+            var caja = await _context.CajaSesiones
+                .OrderByDescending(c => c.FechaApertura)
+                .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+
+            if (caja == null) return Ok(new List<MovimientoCaja>());
+
+            var movs = await _context.MovimientosCaja
+                .Where(m => m.CajaSesionId == caja.Id)
+                .OrderBy(m => m.Fecha)
+                .ToListAsync();
+            return Ok(movs);
         }
 
         // --- REPORTES ---

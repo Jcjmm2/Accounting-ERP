@@ -10,6 +10,8 @@ namespace Tyted.API.Models
         public DateTime FechaApertura { get; set; }
         public DateTime? FechaCierre { get; set; }
         public decimal MontoAperturaUSD { get; set; }
+        // Fondo de cambio en Bolívares al abrir el turno (caja física en Bs).
+        public decimal MontoAperturaVES { get; set; }
         public decimal? MontoCierreEfectivoUSD { get; set; }
         public decimal? MontoCierrePagoMovilUSD { get; set; }
         public string? ObservacionesCierre { get; set; }
