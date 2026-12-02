@@ -927,27 +927,29 @@ export default function FacturacionClinica() {
           <title>Emisión Fiscal — ${listaEmitidas.length} Factura(s)</title>
           <style>
             @page { size: letter; margin: 8mm 12mm 24mm 12mm; }
-            body { font-family: Arial, sans-serif; font-size: 10.5px; color: #000; margin: 0; }
-            .hoja-factura { height: 242mm; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+            body { font-family: Arial, "Helvetica Neue", Helvetica, sans-serif; font-size: 10px; line-height: 1.4; color: #111; margin: 0; }
+            .hoja-factura { height: 242mm; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden; }
             .salto-pagina { page-break-after: always; }
             .zona-preimpresa-superior { height: 35mm; position: relative; }
             .ref-control { position: absolute; right: 0; bottom: 2mm; font-size: 9px; color: #444; }
-            .cabecera-fiscal { border: 1px solid #000; padding: 5px 8px; line-height: 1.38; }
-            .fila-superior { display: flex; justify-content: space-between; border-bottom: 1px solid #999; padding-bottom: 3px; margin-bottom: 3px; }
-            .datos-paciente { border-top: 1px dashed #888; margin-top: 3px; padding-top: 3px; }
-            .cuerpo-items { flex: 1; margin-top: 5px; overflow: hidden; }
+            .cabecera-fiscal { border: 1px solid #000; padding: 6px 9px; line-height: 1.45; }
+            .fila-superior { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid #999; padding-bottom: 5px; margin-bottom: 4px; }
+            .datos-paciente { border-top: 1px dashed #888; margin-top: 4px; padding-top: 4px; }
+            .cuerpo-items { margin-top: 7px; overflow: hidden; }
             table { width: 100%; border-collapse: collapse; }
-            th { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 3px 4px; font-size: 10px; }
-            td { padding: 2.5px 4px; vertical-align: top; }
-            .num { text-align: right; }
+            th { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 5px 5px; font-size: 9.5px; line-height: 1.3; }
+            td { padding: 3px 5px; vertical-align: top; line-height: 1.35; }
+            .num { text-align: right; font-variant-numeric: tabular-nums; }
             .cen { text-align: center; }
-            .sec-titulo td { font-weight: bold; padding-top: 6px; border-bottom: 1px solid #ccc; }
-            .sec-total td { font-weight: bold; border-top: 1px solid #888; padding-bottom: 4px; }
-            .medico-tag { display: inline-block; margin-left: 6px; font-size: 9.5px; font-weight: bold; }
-            .pie-fiscal { margin-top: 6px; }
-            .cuadro-totales th, .cuadro-totales td { border: 1px solid #000; padding: 4px; text-align: right; }
-            .cuadro-totales th { background: #f3f4f6; text-align: center; font-size: 9.5px; }
-            .clausulas { margin-top: 5px; font-size: 9px; line-height: 1.3; }
+            .sec-titulo td { font-size: 10px; font-weight: bold; letter-spacing: .15px; padding-top: 8px; padding-bottom: 4px; border-bottom: 1px solid #ccc; }
+            .sec-total td { font-size: 9.5px; font-weight: bold; border-top: 1px solid #888; padding-top: 4px; padding-bottom: 5px; }
+            .medico-tag { display: inline-block; margin-left: 6px; font-size: 9px; font-weight: bold; }
+            .pie-fiscal { margin-top: 8px; }
+            .cuadro-totales th, .cuadro-totales td { border: 1px solid #000; padding: 5px 6px; text-align: right; }
+            .cuadro-totales th { background: #f3f4f6; text-align: center; font-size: 9px; }
+            .cuadro-totales td { font-size: 10px; font-variant-numeric: tabular-nums; }
+            .clausulas { margin-top: 7px; font-size: 8.5px; line-height: 1.4; }
+            .clausulas div + div { margin-top: 2px; }
           </style>
         </head>
         <body>${htmlHojas}</body>
