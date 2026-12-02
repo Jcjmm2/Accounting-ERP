@@ -29,7 +29,10 @@ const buildDefaultEmpresa = () => ({
   rif: '',
   direccion: '',
   telefono: '',
-  email: ''
+  tipoContribuyente: 'Ordinario',
+  tasaRetencionIvaDefecto: 0,
+  tipoPerfil: 'CONTABLE',
+  formatoEmision: 'FORMA_LIBRE'
 });
 
 const buildDefaultPeriodo = () => {
@@ -65,7 +68,9 @@ const normalizarEmpresa = (empresa = {}) => ({
   tasaRetencionIvaDefecto: Number(empresa.tasaRetencionIvaDefecto || 0),
   // PERFIL DE ENTORNO (Nivel 1 de aislamiento): CONTABLE | ERP_CLINICA (extensible).
   // Define qué módulos se encienden para esta empresa en el menú lateral.
-  tipoPerfil: empresa.tipoPerfil || 'CONTABLE'
+  tipoPerfil: empresa.tipoPerfil || 'CONTABLE',
+  // Formato de emisión fiscal: FORMA_LIBRE | DIGITAL | MAQUINA_FISCAL
+  formatoEmision: empresa.formatoEmision || 'FORMA_LIBRE'
 });
 
 const normalizarPeriodo = (periodo = {}) => {

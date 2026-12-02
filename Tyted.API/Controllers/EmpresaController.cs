@@ -19,6 +19,7 @@ namespace Tyted.API.Controllers
         // poder sumar perfiles futuros sin migración; esta lista es la única
         // fuente de verdad para validar el valor que llega del frontend.
         private static readonly string[] PerfilesValidos = { "CONTABLE", "ERP_CLINICA" };
+        private static readonly string[] FormatosEmisionValidos = { "FORMA_LIBRE", "DIGITAL", "MAQUINA_FISCAL" };
 
         public EmpresaController(TytedContext context, EmpresaAccessService access)
         {
@@ -29,6 +30,9 @@ namespace Tyted.API.Controllers
         /// <summary>Normaliza y valida TipoPerfil; devuelve el valor válido o lanza BadRequest.</summary>
         private static bool EsPerfilValido(string? tipoPerfil)
             => !string.IsNullOrWhiteSpace(tipoPerfil) && PerfilesValidos.Contains(tipoPerfil.Trim().ToUpperInvariant());
+
+        private static bool EsFormatoEmisionValido(string? formato)
+            => !string.IsNullOrWhiteSpace(formato) && FormatosEmisionValidos.Contains(formato.Trim().ToUpperInvariant());
 
         // --- MÉTODOS PARA DATOS DE LA EMPRESA (Encabezado) ---
 
@@ -196,6 +200,17 @@ namespace Tyted.API.Controllers
                 empresa.TipoPerfil = "CONTABLE";
             }
 
+            if (!string.IsNullOrWhiteSpace(empresa.FormatoEmision))
+            {
+                empresa.FormatoEmision = empresa.FormatoEmision.Trim().ToUpperInvariant();
+                if (!EsFormatoEmisionValido(empresa.FormatoEmision))
+                    return BadRequest($"Formato de emisión inválido. Use: {string.Join(", ", FormatosEmisionValidos)}.");
+            }
+            else
+            {
+                empresa.FormatoEmision = "FORMA_LIBRE";
+            }
+
             var empresaExistente = await _context.Empresa.FindAsync(empresa.Id);
 
             if (empresaExistente == null)
@@ -282,6 +297,17 @@ namespace Tyted.API.Controllers
             empresa.TipoPerfil = empresa.TipoPerfil.Trim().ToUpperInvariant();
             if (!EsPerfilValido(empresa.TipoPerfil))
                 return BadRequest($"Perfil de empresa inválido. Use: {string.Join(", ", PerfilesValidos)}.");
+        }
+
+        if (string.IsNullOrWhiteSpace(empresa.FormatoEmision))
+        {
+            empresa.FormatoEmision = "FORMA_LIBRE";
+        }
+        else
+        {
+            empresa.FormatoEmision = empresa.FormatoEmision.Trim().ToUpperInvariant();
+            if (!EsFormatoEmisionValido(empresa.FormatoEmision))
+                return BadRequest($"Formato de emisión inválido. Use: {string.Join(", ", FormatosEmisionValidos)}.");
         }
 
         // Opcional: Validar si ya existe un RIF igual

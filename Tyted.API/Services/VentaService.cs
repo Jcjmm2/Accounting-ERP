@@ -20,18 +20,24 @@ namespace Tyted.API.Services
         public async Task<Venta> RegistrarVentaAsync(Venta venta)
         {
             venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta();
-            venta.FechaVenta = DateHelper.GetVenezuelaTime();
-            venta.TipoMoneda = "USD"; 
+            if (venta.FechaVenta == default)
+                venta.FechaVenta = DateHelper.GetVenezuelaTime();
+            venta.TipoMoneda = "USD";
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                if (venta.ClienteId == 0) 
-                {
-                venta.ClienteId = 1; // ID del cliente "CLIENTE EVENTUAL";
-                }
+                if (venta.ClienteId <= 0)
+                    throw new InvalidOperationException("El cliente fiscal seleccionado no es válido para esta empresa.");
+
+                var clienteVenta = await _context.Clientes
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == venta.ClienteId && c.EmpresaId == venta.EmpresaId);
+                if (clienteVenta == null)
+                    throw new InvalidOperationException("El cliente fiscal seleccionado no es válido para esta empresa.");
+
                 if (venta.Detalles == null || !venta.Detalles.Any())
-                    throw new Exception("No hay artículos en la venta.");
+                    throw new InvalidOperationException("No hay artículos en la venta.");
 
                 foreach (var detalle in venta.Detalles)
                 {
@@ -41,7 +47,7 @@ namespace Tyted.API.Services
                         .FirstOrDefaultAsync(p => p.CodigoProd == codigoABuscar);
 
                     if (producto == null)
-                        throw new Exception($"Producto {codigoABuscar} no existe.");
+                        throw new InvalidOperationException($"Producto {codigoABuscar} no existe.");
 
                     // 2. Búsqueda de la unidad y obtención del factor de equivalencia
                     int idUnidadBuscada = Convert.ToInt32(detalle.IdProductoUnidad);
@@ -49,7 +55,7 @@ namespace Tyted.API.Services
                         .FirstOrDefaultAsync(u => u.IdProductoUnidad == idUnidadBuscada);
 
                     if (unidad == null)
-                        throw new Exception($"Unidad de medida no encontrada para el producto {codigoABuscar}.");
+                        throw new InvalidOperationException($"Unidad de medida no encontrada para el producto {codigoABuscar}.");
 
                     // Asignamos el nombre de la unidad al detalle para la factura
 
@@ -67,7 +73,7 @@ namespace Tyted.API.Services
                     if (producto.ControlaInventario)
                     {
                         if (producto.StockActual < cantidadRealARestar)
-                            throw new Exception($"Stock insuficiente para {producto.Descripcion}. Disponible: {producto.StockActual} (Requerido: {cantidadRealARestar})");
+                            throw new InvalidOperationException($"Stock insuficiente para {producto.Descripcion}. Disponible: {producto.StockActual} (Requerido: {cantidadRealARestar})");
 
                         producto.StockActual -= cantidadRealARestar;
                         _context.InventarioMovimientos.Add(new InventarioMovimiento
@@ -139,32 +145,39 @@ namespace Tyted.API.Services
 
                 // 5. LÓGICA DE CUENTAS POR COBRAR (CXC)
                 if (venta.EsCredito)
-                        {
-                            if (venta.ClienteId == 1)
-                            {
-                                throw new Exception("No se permiten ventas a crédito para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");
-                            }
-
-                            var cxc = new CuentaPorCobrar
-                            {
-                                VentaId = venta.VentaId,
-                                EmpresaId = venta.EmpresaId,
-                                MontoTotalUSD = venta.TotalMonedaBase,
-                                SaldoPendienteUSD = venta.TotalMonedaBase - (venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0),
-                                FechaVencimiento = venta.FechaVencimiento ?? DateHelper.GetVenezuelaTime().AddDays(15),
-                                Estado = "Pendiente"
-                            };
-                            _context.CuentasPorCobrar.Add(cxc);
-                            await _context.SaveChangesAsync();
-                        }
-
-                        await transaction.CommitAsync();
-                        return venta;
-                    }
-                    catch (Exception ex)
+                {
+                    var esClienteEventual = string.Equals(clienteVenta.Rif?.Trim(), "V-00000000-0", StringComparison.OrdinalIgnoreCase)
+                        || (clienteVenta.Nombre?.Contains("EVENTUAL", StringComparison.OrdinalIgnoreCase) == true);
+                    if (esClienteEventual)
                     {
-                        await transaction.RollbackAsync();
-                        throw new Exception($"Error crítico al registrar la venta: {ex.Message}", ex);
+                        throw new InvalidOperationException("No se permiten ventas a crédito para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");
+                    }
+
+                    var cxc = new CuentaPorCobrar
+                    {
+                        VentaId = venta.VentaId,
+                        EmpresaId = venta.EmpresaId,
+                        MontoTotalUSD = venta.TotalMonedaBase,
+                        SaldoPendienteUSD = venta.TotalMonedaBase - (venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0),
+                        FechaVencimiento = venta.FechaVencimiento ?? DateHelper.GetVenezuelaTime().AddDays(15),
+                        Estado = "Pendiente"
+                    };
+                    _context.CuentasPorCobrar.Add(cxc);
+                    await _context.SaveChangesAsync();
+                }
+
+                await transaction.CommitAsync();
+                return venta;
+            }
+            catch (InvalidOperationException)
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                throw new Exception($"Error crítico al registrar la venta: {ex.Message}", ex);
             }
         }
 
@@ -453,29 +466,35 @@ namespace Tyted.API.Services
             }
         }
 
-        public async Task<ReporteCajaDTO> GetReporteDiarioAsync(DateTime? fechaParametro)
+        public async Task<ReporteCajaDTO> GetReporteDiarioAsync(DateTime? fechaParametro, string? usuario = null, int? empresaId = null)
         {
             var hoyVenezuela = fechaParametro ?? DateHelper.GetVenezuelaTime();
 
-            // Sesión abierta más reciente (o la última cerrada si no hay abierta).
-            var sesionActiva = await _context.CajaSesiones
-                .OrderByDescending(s => s.FechaApertura)
-                .FirstOrDefaultAsync(s => s.IsAbierta);
+            var querySesion = _context.CajaSesiones.AsNoTracking().Where(s => s.IsAbierta);
+            if (!string.IsNullOrWhiteSpace(usuario))
+                querySesion = querySesion.Where(s => s.Usuario == usuario);
 
-            // Sin sesión abierta el reporte es 0 (con la fecha correcta).
+            var sesionActiva = await querySesion
+                .OrderByDescending(s => s.FechaApertura)
+                .FirstOrDefaultAsync();
+
             if (sesionActiva == null)
                 return new ReporteCajaDTO { Fecha = hoyVenezuela };
 
-            // Margen de 10s atrás por retrasos en la grabación de la sesión.
             var fechaInicioBusqueda = sesionActiva.FechaApertura.AddSeconds(-10);
 
-            var ventas = await _context.Ventas
+            var queryVentas = _context.Ventas
+                .AsNoTracking()
                 .Include(v => v.Pagos)
                 .Include(v => v.Detalles)
-                // Las ventas del módulo FISCAL no tocan caja: se excluyen del
-                // arqueo. Se tolera Origen NULL como no-fiscal (datos legados).
-                .Where(v => v.FechaVenta >= fechaInicioBusqueda && !v.IsAnulada && (v.Origen == null || v.Origen != "Fiscal"))
-                .ToListAsync();
+                .Where(v => v.FechaVenta >= fechaInicioBusqueda && !v.IsAnulada && (v.Origen == null || v.Origen != "Fiscal"));
+
+            if (!string.IsNullOrWhiteSpace(usuario))
+                queryVentas = queryVentas.Where(v => v.Usuario == usuario);
+            if (empresaId.HasValue && empresaId.Value > 0)
+                queryVentas = queryVentas.Where(v => v.EmpresaId == empresaId.Value);
+
+            var ventas = await queryVentas.ToListAsync();
 
             return CalcularReporteCaja(ventas, hoyVenezuela);
         }
@@ -485,23 +504,31 @@ namespace Tyted.API.Services
         /// Separa ingresos propios vs. honorarios de terceros (Art. 10 LIVA) y
         /// expone los métodos de pago de la clínica (PUNTO_VENTA / ZELLE).
         /// </summary>
-        public async Task<ReporteCajaDTO> GetReporteZAsync(DateTime? fechaParametro)
+        public async Task<ReporteCajaDTO> GetReporteZAsync(DateTime? fechaParametro, int? empresaId = null)
         {
             var dia = (fechaParametro ?? DateHelper.GetVenezuelaTime()).Date;
             var inicio = dia;
             var fin = dia.AddDays(1);
 
-            var ventas = await _context.Ventas
+            var queryVentas = _context.Ventas
+                .AsNoTracking()
                 .Include(v => v.Pagos)
                 .Include(v => v.Detalles)
-                .Where(v => v.FechaVenta >= inicio && v.FechaVenta < fin && !v.IsAnulada && (v.Origen == null || v.Origen != "Fiscal"))
-                .ToListAsync();
+                .Where(v => v.FechaVenta >= inicio && v.FechaVenta < fin && !v.IsAnulada && (v.Origen == null || v.Origen != "Fiscal"));
+
+            if (empresaId.HasValue && empresaId.Value > 0)
+                queryVentas = queryVentas.Where(v => v.EmpresaId == empresaId.Value);
+
+            var ventas = await queryVentas.ToListAsync();
 
             return CalcularReporteCaja(ventas, dia);
         }
 
         private ReporteCajaDTO CalcularReporteCaja(List<Venta> ventas, DateTime fecha)
         {
+            var ventasContado = ventas.Where(v => !v.EsCredito).ToList();
+            var ventasCredito = ventas.Where(v => v.EsCredito).ToList();
+
             return new ReporteCajaDTO
             {
                 Fecha = fecha,
@@ -509,36 +536,45 @@ namespace Tyted.API.Services
                 TotalVendidoUSD = ventas.Sum(v => v.TotalMonedaBase),
                 TotalVendidoVES = ventas.Sum(v => v.TotalMonedaExt),
 
-                MontoEfectivoUSD = ventas.SelectMany(v => v.Pagos)
+                TotalCreditoUSD = ventasCredito.Sum(v => v.TotalMonedaBase),
+                TotalCreditoVES = ventasCredito.Sum(v => v.TotalMonedaExt),
+                CantidadCredito = ventasCredito.Count,
+
+                MontoEfectivoUSD = ventasContado.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_USD"))
                     .Sum(p => p.MontoMonedaBase),
 
-                MontoEfectivoVES = ventas.SelectMany(v => v.Pagos)
+                MontoEfectivoVES = ventasContado.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_VES"))
                     .Sum(p => p.MontoMonedaExt),
 
-                MontoPagoMovil = ventas.SelectMany(v => v.Pagos)
+                MontoPagoMovil = ventasContado.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("PAGO_MOVIL"))
                     .Sum(p => p.MontoMonedaExt),
 
-                MontoBDV = ventas.SelectMany(v => v.Pagos)
+                MontoBDV = ventasContado.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BDV"))
                     .Sum(p => p.MontoMonedaExt),
 
-                MontoBancamiga = ventas.SelectMany(v => v.Pagos)
+                MontoBancamiga = ventasContado.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BANCAMIGA"))
                     .Sum(p => p.MontoMonedaExt),
 
-                MontoMetal = ventas.SelectMany(v => v.Pagos)
+                MontoMetal = ventasContado.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("METAL"))
                     .Sum(p => p.MontoMonedaBase),
 
                 // Métodos de Facturación Clínica (el POS usa BDV/Bancamiga).
-                MontoPuntoVenta = ventas.SelectMany(v => v.Pagos)
+                // Zelle se captura y reconcilia en USD (MontoMonedaBase).
+                MontoPuntoVenta = ventasContado.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_VENTA"))
                     .Sum(p => p.MontoMonedaExt),
 
-                MontoZelle = ventas.SelectMany(v => v.Pagos)
+                MontoZelle = ventasContado.SelectMany(v => v.Pagos)
+                    .Where(p => p.MetodoPago.ToUpper().Contains("ZELLE"))
+                    .Sum(p => p.MontoMonedaBase),
+
+                MontoZelleVES = ventasContado.SelectMany(v => v.Pagos)
                     .Where(p => p.MetodoPago.ToUpper().Contains("ZELLE"))
                     .Sum(p => p.MontoMonedaExt),
 

@@ -33,7 +33,7 @@ public class MappingContable
     /// defecto de los honorarios por cuenta de terceros (Esquema A, Art. 10
     /// LIVA / Art. 4 Reglamento). Cada médico puede sobrescribirla con su
     /// CuentaContablePasivo.</summary>
-    public string HonorariosMedicosPorPagar { get; set; } = "2.1.1.03";
+    public string HonorariosMedicosPorPagar { get; set; } = "2.1.1.1.08";
 }
 
 /// <summary>Respuesta del motor de asientos automáticos.</summary>

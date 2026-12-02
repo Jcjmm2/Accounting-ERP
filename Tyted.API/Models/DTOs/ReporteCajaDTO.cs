@@ -20,6 +20,10 @@ namespace Tyted.API.Models
         // perder la trazabilidad del origen en el arqueo.
         public decimal MontoPuntoVenta { get; set; }
         public decimal MontoZelle { get; set; }
+        public decimal MontoZelleVES { get; set; }
+        public decimal TotalCreditoUSD { get; set; }
+        public decimal TotalCreditoVES { get; set; }
+        public int CantidadCredito { get; set; }
         // -----------------------------------
 
         // Separación Art. 10 LIVA: ingresos propios de la clínica vs. honorarios

@@ -41,6 +41,15 @@ namespace Tyted.API.Models
         [Required, StringLength(50)]
         public string TipoPerfil { get; set; } = "CONTABLE";
 
+        /// <summary>
+        /// Formato de emisión fiscal de la empresa:
+        ///   "FORMA_LIBRE"    -> Facturación en forma libre preimpresa (Art. 33 PA 0071)
+        ///   "DIGITAL"        -> Facturación digital / imprenta digital
+        ///   "MAQUINA_FISCAL" -> Máquina fiscal (habilita Corte X / Corte Z en caja)
+        /// </summary>
+        [Required, StringLength(30)]
+        public string FormatoEmision { get; set; } = "FORMA_LIBRE";
+
         // --- CLASIFICACIÓN FISCAL SENIAT ---
         // Porcentaje de retención de IVA que la empresa aplica como Agente de
         // Retención en sus compras. 0 = Contribuyente Ordinario (no retiene);

@@ -29,6 +29,7 @@ namespace Tyted.API.Middleware
                 // Diferenciamos el tipo de error para asignar el StatusCode
                 response.StatusCode = error switch
                 {
+                    InvalidOperationException => (int)HttpStatusCode.BadRequest, // 400 (reglas de negocio)
                     KeyNotFoundException => (int)HttpStatusCode.NotFound, // 404
                     ForbiddenAccessException => (int)HttpStatusCode.Forbidden, // 403 (autorización por empresa)
                     UnauthorizedAccessException => (int)HttpStatusCode.Unauthorized, // 401
