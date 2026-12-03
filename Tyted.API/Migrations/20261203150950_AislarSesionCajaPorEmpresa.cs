@@ -23,32 +23,42 @@ namespace Tyted.API.Migrations
                 nullable: true);
 
             migrationBuilder.Sql("""
-                DO $$
-                BEGIN
-                    IF EXISTS (
-                        SELECT caja."Id"
-                        FROM "CajaSesiones" AS caja
-                        LEFT JOIN "Usuarios" AS usuario ON usuario."Username" = caja."Usuario"
-                        LEFT JOIN "UsuariosEmpresas" AS ue
-                            ON ue."UsuarioId" = usuario."Id" AND ue."Activo" = TRUE
-                        GROUP BY caja."Id"
-                        HAVING COUNT(ue."EmpresaId") <> 1
-                    ) THEN
-                        RAISE EXCEPTION 'No se puede asignar EmpresaId a todas las sesiones de caja legacy. Corrija sus asignaciones de usuario antes de migrar.';
-                    END IF;
-                END $$;
-
                 UPDATE "CajaSesiones" AS caja
-                SET "EmpresaId" = (
+                SET "EmpresaId" = COALESCE(
+                    (
+                        SELECT MIN(v."EmpresaId")
+                        FROM "Ventas" AS v
+                        WHERE v."Usuario" = caja."Usuario"
+                          AND v."FechaVenta" >= caja."FechaApertura"
+                          AND v."FechaVenta" <= COALESCE(caja."FechaCierre", NOW())
+                        HAVING COUNT(DISTINCT v."EmpresaId") = 1
+                    ),
                     (
                         SELECT MIN(ue."EmpresaId")
                         FROM "Usuarios" AS usuario
                         INNER JOIN "UsuariosEmpresas" AS ue ON ue."UsuarioId" = usuario."Id"
                         WHERE usuario."Username" = caja."Usuario"
                           AND ue."Activo" = TRUE
-                        HAVING COUNT(*) = 1
-                    )
-                );
+                        HAVING COUNT(DISTINCT ue."EmpresaId") = 1
+                    ),
+                    (SELECT MIN("Id") FROM "Empresa"),
+                    1
+                )
+                WHERE caja."EmpresaId" IS NULL;
+
+                UPDATE "CajaSesiones" AS c1
+                SET "IsAbierta" = FALSE,
+                    "FechaCierre" = COALESCE(c1."FechaCierre", NOW()),
+                    "ObservacionesCierre" = COALESCE(c1."ObservacionesCierre", '') || ' [Cerrada automáticamente en migración multiempresa]'
+                WHERE c1."IsAbierta" = TRUE
+                  AND EXISTS (
+                      SELECT 1
+                      FROM "CajaSesiones" AS c2
+                      WHERE c2."EmpresaId" = c1."EmpresaId"
+                        AND COALESCE(c2."Usuario", '') = COALESCE(c1."Usuario", '')
+                        AND c2."IsAbierta" = TRUE
+                        AND c2."Id" > c1."Id"
+                  );
                 """);
 
             migrationBuilder.AlterColumn<int>(
