@@ -15,7 +15,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador")]
+    [Authorize]
     public class UsuariosController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -34,7 +34,36 @@ namespace Tyted.API.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<UsuarioListDto>>> GetUsuarios()
         {
-            var usuarios = await _context.Usuarios
+            var usuarioActualId = _access.GetUsuarioId(User);
+            if (!usuarioActualId.HasValue)
+                return Unauthorized();
+
+            var esSistema = await _access.EsAdminSistemaAsync(User);
+            var empresasAdministrables = new List<int>();
+            if (!esSistema)
+            {
+                var permitidas = await _access.EmpresasPermitidasAsync(usuarioActualId.Value) ?? new List<int>();
+                foreach (var empresaId in permitidas)
+                {
+                    try
+                    {
+                        await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa");
+                        empresasAdministrables.Add(empresaId);
+                    }
+                    catch (ForbiddenAccessException)
+                    {
+                    }
+                }
+                if (empresasAdministrables.Count == 0)
+                    return Forbid();
+            }
+
+            var query = _context.Usuarios.AsNoTracking().AsQueryable();
+            if (!esSistema)
+                query = query.Where(u => u.EmpresasAsignadas.Any(ue =>
+                    ue.Activo && empresasAdministrables.Contains(ue.EmpresaId)));
+
+            var usuarios = await query
                 .AsNoTracking()
                 .Select(u => new UsuarioListDto
                 {
@@ -70,9 +99,7 @@ namespace Tyted.API.Controllers
             // autenticado (evita que cualquiera cree cuentas con privilegios).
             if (hayUsuarios)
             {
-                var esAdmin = User?.Identity?.IsAuthenticated == true &&
-                              (User.IsInRole("AdministradorSistema") || User.IsInRole("Administrador"));
-                if (!esAdmin) return Forbid();
+                if (User?.Identity?.IsAuthenticated != true) return Forbid();
             }
 
             if (await _context.Usuarios.AnyAsync(u => u.Username == dto.Username))
@@ -110,7 +137,12 @@ namespace Tyted.API.Controllers
 
             // ANTI-ESCALACIÓN: un Administrador (no Sistema) no puede crear usuarios
             // con rol AdministradorSistema.
-            if (!User.IsInRole("AdministradorSistema") && dto.Rol == "AdministradorSistema")
+            var esSistema = User?.Identity?.IsAuthenticated == true
+                && await _access.EsAdminSistemaAsync(User);
+            if (hayUsuarios && !esSistema)
+                await ValidarAutoridadSobreEmpresasAsync(empresas);
+
+            if (!esSistema && dto.Rol == "AdministradorSistema")
                 return Forbid();
 
             var usuario = new Usuario
@@ -152,8 +184,15 @@ namespace Tyted.API.Controllers
 
             // ANTI-ESCALACIÓN: un Administrador (no Sistema) no puede asignar el
             // rol AdministradorSistema ni modificar a un AdministradorSistema.
-            if (!User.IsInRole("AdministradorSistema"))
+            var esSistema = await _access.EsAdminSistemaAsync(User);
+            if (!esSistema)
             {
+                var asignacionesActuales = await _context.UsuariosEmpresas
+                    .Where(ue => ue.UsuarioId == id)
+                    .Select(ue => ue.EmpresaId)
+                    .ToListAsync();
+                await ValidarAutoridadSobreEmpresasAsync(asignacionesActuales.Concat(empresas));
+
                 if (dto.Rol == "AdministradorSistema" || usuario.Rol == "AdministradorSistema")
                     return Forbid();
             }
@@ -199,6 +238,15 @@ namespace Tyted.API.Controllers
             var usuario = await _context.Usuarios.FindAsync(id);
             if (usuario == null) return NotFound("Usuario no encontrado.");
 
+            if (!await _access.EsAdminSistemaAsync(User))
+            {
+                var empresasAsignadas = await _context.UsuariosEmpresas
+                    .Where(ue => ue.UsuarioId == id)
+                    .Select(ue => ue.EmpresaId)
+                    .ToListAsync();
+                await ValidarAutoridadSobreEmpresasAsync(empresasAsignadas);
+            }
+
             // Opcional: Evitar que se borre a sí mismo o al admin principal
             // if (usuario.Username == "admin") return BadRequest("No se puede eliminar al admin principal.");
 
@@ -206,6 +254,16 @@ namespace Tyted.API.Controllers
             await _context.SaveChangesAsync();
 
             return Ok(new { message = "Usuario eliminado correctamente" });
+        }
+
+        private async Task ValidarAutoridadSobreEmpresasAsync(IEnumerable<int> empresas)
+        {
+            var ids = empresas.Distinct().ToList();
+            if (ids.Count == 0)
+                throw new ForbiddenAccessException("No hay empresas activas sobre las que pueda administrar usuarios.");
+
+            foreach (var empresaId in ids)
+                await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa");
         }
 
         // 5. LOGIN
@@ -261,7 +319,7 @@ namespace Tyted.API.Controllers
         {
             var ajuste = await _context.EmpresaConfigs
                 .AsNoTracking()
-                .FirstOrDefaultAsync(c => c.Clave == "EmpresaModeloId");
+                .FirstOrDefaultAsync(c => c.EmpresaId == null && c.Clave == "EmpresaModeloId");
 
             if (ajuste != null && int.TryParse(ajuste.Valor, out var id) && id > 0
                 && await _context.Empresa.AnyAsync(e => e.Id == id))

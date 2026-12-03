@@ -14,7 +14,7 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/declaraciones")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
+[Authorize]
 public class DeclaracionesController : ControllerBase
 {
     private readonly TytedContext _context;
@@ -45,7 +45,7 @@ public class DeclaracionesController : ControllerBase
             return BadRequest(new { message = "La quincena debe ser 1 (días 1-15) o 2 (días 16-fin de mes)." });
 
         // AISLAMIENTO POR EMPRESA
-        await _access.ValidarAccesoAsync(User, empresaId);
+        await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor");
         var empresa = await _context.Empresa.FindAsync(empresaId);
         if (empresa == null) return NotFound();
 
@@ -85,7 +85,7 @@ public class DeclaracionesController : ControllerBase
         var error = ValidarPeriodo(empresaId, anio, mes);
         if (error != null) return BadRequest(new { message = error });
 
-        await _access.ValidarAccesoAsync(User, empresaId);
+        await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor");
         var empresa = await _context.Empresa.FindAsync(empresaId);
         if (empresa == null) return NotFound();
 

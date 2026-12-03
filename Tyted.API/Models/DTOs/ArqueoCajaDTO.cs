@@ -2,7 +2,7 @@ namespace Tyted.API.Models
 {
     public class ArqueoCajaDTO
     {
-        public int? EmpresaId { get; set; }
+        public int EmpresaId { get; set; }
         public string Usuario { get; set; } = string.Empty;
         
         // Lo que el cajero cuenta físicamente

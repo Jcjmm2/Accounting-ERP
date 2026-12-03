@@ -10,31 +10,38 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista")]
+    [Authorize]
     public class ReportesController : ControllerBase
     {
         private readonly TytedContext _context;
         private readonly IReportService _reportService;
+        private readonly EmpresaAccessService _access;
 
-        public ReportesController(TytedContext context, IReportService reportService)
+        public ReportesController(TytedContext context, IReportService reportService, EmpresaAccessService access)
         {
             _context = context;
             _reportService = reportService;
+            _access = access;
         }
 
         [HttpGet("cierre-caja-hoy")]
-        public async Task<IActionResult> GetCierreCaja()
+        public async Task<IActionResult> GetCierreCaja([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
             var ahoraVzla = DateHelper.GetVenezuelaTime();
             var hoyInicio = ahoraVzla.Date;
             var hoyFin = hoyInicio.AddDays(1).AddTicks(-1);
-            var empresa = await _context.Empresa.FirstOrDefaultAsync();
+            var empresa = await _context.Empresa.FirstOrDefaultAsync(e => e.Id == empresaId);
 
             // IMPORTANTE: Incluimos Detalles y Producto para poder armar el Top Productos
             var ventasHoy = await _context.Ventas
                 .Include(v => v.Detalles)
                     .ThenInclude(d => d.Producto)
-                .Where(v => v.FechaVenta >= hoyInicio && v.FechaVenta <= hoyFin && !v.IsAnulada)
+                .Where(v => v.EmpresaId == empresaId
+                    && v.FechaVenta >= hoyInicio && v.FechaVenta <= hoyFin && !v.IsAnulada)
                 .ToListAsync();
 
             if (ventasHoy == null || !ventasHoy.Any())
@@ -85,8 +92,12 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("utilidad-hoy")]
-        public async Task<IActionResult> GetUtilidadHoy()
+        public async Task<IActionResult> GetUtilidadHoy([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor");
             var ahoraVzla = DateHelper.GetVenezuelaTime();
             var hoyInicio = ahoraVzla.Date;
             var hoyFin = hoyInicio.AddDays(1).AddTicks(-1);
@@ -95,7 +106,8 @@ namespace Tyted.API.Controllers
                 .Include(d => d.Venta)
                 .Include(d => d.Producto) 
                 .Include(d => d.ProductoUnidad) 
-                .Where(d => d.Venta.FechaVenta >= hoyInicio && d.Venta.FechaVenta <= hoyFin && !d.Venta.IsAnulada)
+                .Where(d => d.Venta.EmpresaId == empresaId
+                    && d.Venta.FechaVenta >= hoyInicio && d.Venta.FechaVenta <= hoyFin && !d.Venta.IsAnulada)
                 .ToListAsync();
 
             if (!detallesVentas.Any())
@@ -139,12 +151,17 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("productos-costos-precios")]
-        public async Task<IActionResult> GetReporteProductos()
+        public async Task<IActionResult> GetReporteProductos([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
             // Consulta: Productos por categoría con sus costos y precios de venta
             var productos = await _context.Productos
                 .Include(p => p.Categoria)
                 .Include(p => p.UnidadesDeVenta)
+                .Where(p => p.EmpresaId == empresaId)
                 .Select(p => new {
                     Categoria = p.Categoria.Nombre,
                     Codigo = p.CodigoProd,
@@ -161,11 +178,18 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("estadisticas-ventas")]
-        public async Task<IActionResult> GetEstadisticasVentas([FromQuery] DateTime inicio, [FromQuery] DateTime fin)
+        public async Task<IActionResult> GetEstadisticasVentas(
+            [FromQuery] DateTime inicio,
+            [FromQuery] DateTime fin,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor");
             // Agrupa ventas por fecha para estadísticas
             var stats = await _context.Ventas
-                .Where(v => v.FechaVenta >= inicio && v.FechaVenta <= fin && !v.IsAnulada)
+                .Where(v => v.EmpresaId == empresaId && v.FechaVenta >= inicio && v.FechaVenta <= fin && !v.IsAnulada)
                 .GroupBy(v => v.FechaVenta.Date)
                 .Select(g => new {
                     Fecha = g.Key,
@@ -177,31 +201,43 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("descargar-margenes-excel")]
-        public async Task<IActionResult> DescargarMargenes()
+        public async Task<IActionResult> DescargarMargenes([FromQuery] int empresaId)
         {
-            var archivo = await _reportService.GenerarExcelMargenesAsync();
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor");
+            var archivo = await _reportService.GenerarExcelMargenesAsync(empresaId);
             return File(archivo, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "MargenesGanancia.xlsx");
         }
-        [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Comprador,Cajero")]
         [HttpGet("descargar-cierre-pdf")]
-        public async Task<IActionResult> DescargarCierrePdf([FromQuery] DateTime? fecha)
+        public async Task<IActionResult> DescargarCierrePdf(
+            [FromQuery] DateTime? fecha,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
             // Si no envían fecha, usamos la de hoy
             DateTime fechaReporte = fecha ?? DateHelper.GetVenezuelaTime().Date;
     
-            var pdf = await _reportService.GenerarPdfCierreCajaAsync(fechaReporte);
+            var pdf = await _reportService.GenerarPdfCierreCajaAsync(fechaReporte, empresaId);
     
             string nombreArchivo = $"Cierre_{fechaReporte:yyyyMMdd}.pdf";
             return File(pdf, "application/pdf", nombreArchivo);
         }
 
         [HttpGet("stock-critico")]
-        public async Task<IActionResult> GetStockCritico()
+        public async Task<IActionResult> GetStockCritico([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
             // Buscamos productos donde el stock actual sea menor o igual al mínimo
             var productosCriticos = await _context.Productos
                 .Include(p => p.Categoria)
-                .Where(p => p.StockActual <= p.StockMinimo)
+                .Where(p => p.EmpresaId == empresaId && p.StockActual <= p.StockMinimo)
                 .OrderBy(p => p.StockActual)
                 .Select(p => new {
                     Codigo = p.CodigoProd,
@@ -228,11 +264,14 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("descargar-inventario-valorado")]
-        public async Task<IActionResult> DescargarInventarioValorado()
+        public async Task<IActionResult> DescargarInventarioValorado([FromQuery] int empresaId)
         {
-            try 
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
+            try
             {
-                var archivo = await _reportService.GenerarExcelInventarioValoradoAsync();
+                var archivo = await _reportService.GenerarExcelInventarioValoradoAsync(empresaId);
                 string nombreArchivo = $"Inventario_Valorizado_{DateHelper.GetVenezuelaTime():yyyyMMdd}.xlsx";
         
                 return File(archivo, 

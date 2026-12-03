@@ -12,10 +12,10 @@ namespace Tyted.API.Services
             _context = context;
         }
 
-        public async Task<string> GenerarSiguienteNumeroVenta()
+        public async Task<string> GenerarSiguienteNumeroVenta(int empresaId)
         {
-            // Buscamos la última venta realizada
             var ultimaVenta = await _context.Ventas
+                .Where(v => v.EmpresaId == empresaId)
                 .OrderByDescending(v => v.VentaId)
                 .FirstOrDefaultAsync();
 

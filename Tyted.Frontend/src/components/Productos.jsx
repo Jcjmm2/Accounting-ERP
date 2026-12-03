@@ -69,7 +69,10 @@ const Productos = () => {
     });
 
     // Asegúrate de llamarlo en el useEffect inicial
+    const empresaId = Number(empresaActiva?.id ?? 0);
+
     useEffect(() => {
+        if (empresaId <= 0) return;
         const cargarTodo = async () => {
             await Promise.all([
                 cargarProductos(),
@@ -80,13 +83,13 @@ const Productos = () => {
             ]);
         };
         cargarTodo();
-    }, []);
+    }, [empresaId, API_URL]);
 
 
     const cargarProductos = async () => {
         try {
             setLoading(true);
-            const empresaId = Number(empresaActiva?.id ?? 1);
+            if (empresaId <= 0) return;
             const res = await fetch(`${API_URL}/Productos?empresaId=${empresaId}`, { headers: getAuthHeaders() });
             if (res.ok) {
                 const data = await res.json();
@@ -101,7 +104,8 @@ const Productos = () => {
 
     const cargarUnidadesMedida = async () => {
         try {
-            const res = await fetch(`${API_URL}/UnidadesMedida`, { headers: getAuthHeaders() }); // Verifica que esta ruta sea correcta
+            if (empresaId <= 0) return;
+            const res = await fetch(`${API_URL}/UnidadesMedida?empresaId=${empresaId}`, { headers: getAuthHeaders() });
             if (res.ok) {
                 const data = await res.json();
                 setUnidadesMedida(data);
@@ -112,7 +116,8 @@ const Productos = () => {
     };
     const cargarCategorias = async () => {
         try {
-            const res = await fetch(`${API_URL}/Categorias`, { headers: getAuthHeaders() }); // Verifica que tu endpoint sea este
+            if (empresaId <= 0) return;
+            const res = await fetch(`${API_URL}/Categorias?empresaId=${empresaId}`, { headers: getAuthHeaders() });
             if (res.ok) {
                 const data = await res.json();
                 setCategorias(data);
@@ -124,7 +129,8 @@ const Productos = () => {
     const cargarTasasIva = async () => {
         try {
             // Nota: Se usa /TasasIVA según la ruta estándar de tu controlador
-            const res = await fetch(`${API_URL}/TasasIVA`, { headers: getAuthHeaders() });
+            if (empresaId <= 0) return;
+            const res = await fetch(`${API_URL}/TasasIVA?empresaId=${empresaId}`, { headers: getAuthHeaders() });
             if (res.ok) {
                 const data = await res.json();
                 setTasasIva(data);
@@ -453,6 +459,7 @@ const Productos = () => {
                 headers: getAuthHeaders(),
                 body: JSON.stringify({ 
                     idCategoria: categoriaForm.idCategoria,
+                    empresaId,
                     nombre: categoriaForm.nombreCategoria.toUpperCase()
                 })
             });
@@ -475,7 +482,7 @@ const Productos = () => {
     const borrarCategoriaCatalogo = async (id) => {
         if(!window.confirm("¿Seguro de eliminar esta categoría? Si tiene productos asociados, fallará.")) return;
         try {
-            const res = await fetch(`${API_URL}/Categorias/${id}`, { method: 'DELETE' });
+            const res = await fetch(`${API_URL}/Categorias/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
             if(res.ok) {
                 cargarCategorias();
                 alert("🗑️ Categoría eliminada");

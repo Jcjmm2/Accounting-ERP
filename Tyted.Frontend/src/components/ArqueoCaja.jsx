@@ -96,11 +96,15 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
   }, [esMaquinaFiscal, pestana]);
 
   const cargarDatos = async () => {
+    if (empresaId <= 0) {
+      setCajaAbierta(false);
+      return;
+    }
     try {
-      const qsEmpresa = empresaId > 0 ? `?empresaId=${empresaId}` : '';
+      const qsEmpresa = `?empresaId=${empresaId}`;
       const peticiones = [
-        fetch(`${API_URL}/Ventas/estado-caja`, { headers: headers() }),
-        fetch(`${API_URL}/Ventas/movimientos-caja`, { headers: headers() }),
+        fetch(`${API_URL}/Ventas/estado-caja${qsEmpresa}`, { headers: headers() }),
+        fetch(`${API_URL}/Ventas/movimientos-caja${qsEmpresa}`, { headers: headers() }),
         fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaId}`, { headers: headers() }),
         esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-diario${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null),
         esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-z${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null)
@@ -156,6 +160,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
     setCargando(true);
     try {
       const payload = {
+        empresaId,
         montoInicialUSD: fondoUSDn,
         montoInicialVES: fondoVESn,
         cuentaContableId: cuentaAperturaId ? Number(cuentaAperturaId) : null
@@ -185,7 +190,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
     setCargando(true);
     try {
       const payload = {
-        empresaId: empresaActiva?.id ?? null,
+        empresaId,
         usuario: user?.username || '',
         efectivoUSDDeclarado: num(declarado.efectivoUSD),
         efectivoVESDeclarado: num(declarado.efectivoVES),
@@ -214,7 +219,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
     setCargando(true);
     try {
       const payload = {
-        empresaId: empresaActiva?.id ?? null,
+        empresaId,
         usuario: user?.username || '',
         efectivoUSDDeclarado: num(declarado.efectivoUSD),
         efectivoVESDeclarado: num(declarado.efectivoVES),
@@ -248,7 +253,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
     if (!nuevoMov.concepto.trim()) { alert('Indique el concepto del movimiento.'); return; }
     setCargando(true);
     try {
-      const r = await fetch(`${API_URL}/Ventas/movimiento-caja`, {
+      const r = await fetch(`${API_URL}/Ventas/movimiento-caja?empresaId=${empresaId}`, {
         method: 'POST',
         headers: headers(),
         body: JSON.stringify({ tipo: nuevoMov.tipo, montoUSD, montoVES, concepto: nuevoMov.concepto.trim() })

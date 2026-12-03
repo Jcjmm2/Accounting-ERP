@@ -1,5 +1,5 @@
 // src/Context/ConfigContext.jsx
-import React, { createContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useRef } from 'react';
 
 // eslint-disable-next-line react-refresh/only-export-components -- Convención del proyecto: contexto y provider se exportan juntos
 export const ConfigContext = createContext();
@@ -123,8 +123,10 @@ export const ConfigProvider = ({ children }) => {
   // Mensaje visible cuando el contexto contable NO se pudo cargar (API caída, 401, etc.)
   const [contextoError, setContextoError] = useState(null);
   // Rol efectivo del usuario DENTRO de la empresa activa (RBAC por empresa, nivel 2).
-  // null => aún no resuelto; App.jsx cae al rol global (user.rol).
+  // null => aún no resuelto; la UI no concede módulos mientras está cargando.
   const [rolEnEmpresaActiva, setRolEnEmpresaActiva] = useState(null);
+  const [rolEnEmpresaCargando, setRolEnEmpresaCargando] = useState(true);
+  const permisosRequestRef = useRef(0);
 
   // Generador de cabeceras seguras con JWT para endpoints protegidos
   const getAuthHeaders = useCallback(() => ({
@@ -165,17 +167,22 @@ export const ConfigProvider = ({ children }) => {
 
   const seleccionarEmpresa = useCallback(async (empresaId) => {
     const id = Number(empresaId);
+    const requestId = ++permisosRequestRef.current;
     const empresa = empresas.find(e => Number(e.id) === id) || buildDefaultEmpresa();
 
     setEmpresaActiva(normalizarEmpresa(empresa));
-    // Reinicia el rol efectivo mientras se resuelve el de la nueva empresa; el
-    // menú cae temporalmente al rol global (user.rol) y luego se filtra con el
-    // rol real que el usuario ejerce en esta empresa.
+    setRolEnEmpresaCargando(true);
     setRolEnEmpresaActiva(null);
     guardarSeleccionLocal(id, null);
 
-    const rolEnEstaEmpresa = await cargarRolEnEmpresa(id);
-    setRolEnEmpresaActiva(rolEnEstaEmpresa);
+    try {
+      const rolEnEstaEmpresa = await cargarRolEnEmpresa(id);
+      if (requestId === permisosRequestRef.current)
+        setRolEnEmpresaActiva(rolEnEstaEmpresa);
+    } finally {
+      if (requestId === permisosRequestRef.current)
+        setRolEnEmpresaCargando(false);
+    }
 
     const listaAplanada = await cargarPeriodosDeEmpresa(id);
     setPeriodos(listaAplanada);
@@ -211,8 +218,10 @@ export const ConfigProvider = ({ children }) => {
   }, []);
 
   const cargarContextoContable = useCallback(async () => {
+    const requestId = ++permisosRequestRef.current;
     setContextoCargado(false);
     setContextoError(null);
+    setRolEnEmpresaCargando(true);
 
     // Sin token no tiene sentido llamar a la API: marcamos el contexto como cargado
     // para no dejar el módulo contable en "Cargando..." para siempre.
@@ -220,6 +229,7 @@ export const ConfigProvider = ({ children }) => {
       setEmpresas([]);
       setContextoError('No hay sesión activa. Inicie sesión para cargar la empresa y el periodo contables.');
       setContextoCargado(true);
+      setRolEnEmpresaCargando(false);
       return;
     }
 
@@ -298,6 +308,8 @@ export const ConfigProvider = ({ children }) => {
       setContextoError(`No se pudo conectar con la API (${API_URL}). Verifique que el backend esté corriendo. Detalle: ${error.message}`);
     } finally {
       setContextoCargado(true);
+      if (requestId === permisosRequestRef.current)
+        setRolEnEmpresaCargando(false);
     }
   }, [API_URL, getAuthHeaders, cargarPeriodosDeEmpresa, guardarSeleccionLocal, cargarRolEnEmpresa]);
 
@@ -319,10 +331,10 @@ export const ConfigProvider = ({ children }) => {
 
       try {
         const empresaId = Number(empresaActiva?.id ?? 0);
-        const url = empresaId > 0
-          ? `${API_URL}/TasaDeCambio/ultima?empresaId=${empresaId}`
-          : `${API_URL}/TasaDeCambio/ultima`;
-        const res = await fetch(url);
+        if (empresaId <= 0) return;
+        const res = await fetch(`${API_URL}/TasaDeCambio/ultima?empresaId=${empresaId}`, {
+          headers: getAuthHeaders()
+        });
         if (res.ok) {
           const data = await res.json();
           const valor = Number(data.valor ?? 0);
@@ -337,7 +349,7 @@ export const ConfigProvider = ({ children }) => {
     };
 
     cargarTasaActual();
-  }, [API_URL, empresaActiva]);
+  }, [API_URL, empresaActiva, getAuthHeaders]);
 
   const login = (userData) => {
     localStorage.setItem('token', userData.token);
@@ -376,6 +388,7 @@ export const ConfigProvider = ({ children }) => {
       periodoActivo,
       setPeriodoActivo,
       rolEnEmpresaActiva,
+      rolEnEmpresaCargando,
       contextoCargado,
       contextoError,
       seleccionarEmpresa,

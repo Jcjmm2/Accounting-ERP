@@ -17,7 +17,7 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/fiscal/gastos")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
+[Authorize]
 public class GastosFiscalesController : ControllerBase
 {
     private readonly TytedContext _context;
@@ -38,7 +38,7 @@ public class GastosFiscalesController : ControllerBase
         if (gasto == null) return NotFound(new { message = "Gasto fiscal no encontrado." });
         if (gasto.IsAnulada) return BadRequest(new { message = "No se puede editar un gasto anulado." });
 
-        await _access.ValidarAccesoAsync(User, gasto.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, gasto.EmpresaId, "AdminEmpresa", "Contador");
 
         // Protección contable: asiento contable o retención de ISLR vigente.
         var tieneRetencion = await _context.RetencionesIslrEmitidas

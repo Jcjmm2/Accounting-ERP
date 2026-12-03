@@ -14,7 +14,7 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/gastos")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
+[Authorize]
 public class GastosController : ControllerBase
 {
     private readonly GastoService _gastoService;
@@ -33,13 +33,15 @@ public class GastosController : ControllerBase
     /// <summary>Gastos del periodo/empresa activos (filtros opcionales).</summary>
     [HttpGet]
     public async Task<ActionResult<List<Gasto>>> GetGastos(
-        [FromQuery] int? empresaId,
+        [FromQuery] int empresaId,
         [FromQuery] DateTime? fechaInicio,
         [FromQuery] DateTime? fechaFin)
     {
         // AISLAMIENTO POR EMPRESA
-        if (empresaId.HasValue)
-            await _access.ValidarAccesoAsync(User, empresaId.Value);
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId,
+            "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
 
         var lista = await _gastoService.GetListAsync(empresaId, fechaInicio, fechaFin);
         return Ok(lista);
@@ -52,7 +54,8 @@ public class GastosController : ControllerBase
         if (gasto is null)
             return BadRequest(new { message = "El cuerpo de la petición no es un gasto válido." });
 
-        await _access.ValidarAccesoAsync(User, gasto.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, gasto.EmpresaId,
+            "AdminEmpresa", "Contador", "AlmacenCompras");
 
         try
         {
@@ -79,6 +82,7 @@ public class GastosController : ControllerBase
     {
         var gasto = await _context.Gastos.FirstOrDefaultAsync(g => g.Id == id);
         if (gasto == null) return NotFound(new { message = "El gasto no existe." });
+        await _access.ValidarAccesoYRolAsync(User, gasto.EmpresaId, "AdminEmpresa", "Contador");
 
         try
         {
@@ -93,11 +97,10 @@ public class GastosController : ControllerBase
     }
 
     /// <summary>Id real del usuario autenticado (auditoría y comprobantes).</summary>
-    private async Task<int> ObtenerUsuarioIdAsync()
+    private Task<int> ObtenerUsuarioIdAsync()
     {
-        var nombre = User.Identity?.Name;
-        if (string.IsNullOrEmpty(nombre)) return 1;
-        var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
-        return usuario?.Id ?? 1;
+        var usuarioId = _access.GetUsuarioId(User)
+            ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+        return Task.FromResult(usuarioId);
     }
 }

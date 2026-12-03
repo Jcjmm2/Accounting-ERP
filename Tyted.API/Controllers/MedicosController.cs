@@ -10,7 +10,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Cajero")]
+    [Authorize]
     public class MedicosController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -27,15 +27,12 @@ namespace Tyted.API.Controllers
         /// GET /api/Medicos?empresaId=… — ordenados alfabéticamente, activos y todos.
         /// </summary>
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<Medico>>> GetMedicos([FromQuery] int? empresaId)
+        public async Task<ActionResult<IEnumerable<Medico>>> GetMedicos([FromQuery] int empresaId)
         {
-            IQueryable<Medico> query = _context.Medicos;
-
-            if (empresaId.HasValue)
-            {
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
-                query = query.Where(m => m.EmpresaId == empresaId.Value);
-            }
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor");
+            IQueryable<Medico> query = _context.Medicos.Where(m => m.EmpresaId == empresaId);
 
             return await query.OrderBy(m => m.NombreCompleto).ToListAsync();
         }
@@ -46,7 +43,7 @@ namespace Tyted.API.Controllers
             var medico = await _context.Medicos.FindAsync(id);
             if (medico == null) return NotFound();
 
-            await _access.ValidarAccesoAsync(User, medico.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, medico.EmpresaId, "AdminEmpresa", "Contador", "Auditor");
             return medico;
         }
 
@@ -57,7 +54,7 @@ namespace Tyted.API.Controllers
             if (string.IsNullOrWhiteSpace(medico.NombreCompleto) || string.IsNullOrWhiteSpace(medico.Rif))
                 return BadRequest(new { message = "El nombre completo y el RIF del médico son obligatorios." });
 
-            await _access.ValidarAccesoYRolAsync(User, medico.EmpresaId, "AdminEmpresa", "Contador");
+            await _access.ValidarAccesoYRolAsync(User, medico.EmpresaId, "AdminEmpresa");
 
             // Evita duplicados por RIF dentro de la misma empresa.
             bool existe = await _context.Medicos.AnyAsync(m =>
@@ -76,9 +73,13 @@ namespace Tyted.API.Controllers
             if (id != medico.Id)
                 return BadRequest("El ID de la URL no coincide con el cuerpo de la petición.");
 
-            await _access.ValidarAccesoYRolAsync(User, medico.EmpresaId, "AdminEmpresa", "Contador");
+            var existente = await _context.Medicos.FirstOrDefaultAsync(m => m.Id == id);
+            if (existente == null) return NotFound();
+            await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa");
+            if (medico.EmpresaId != existente.EmpresaId)
+                return BadRequest("No se puede cambiar la empresa del médico.");
 
-            _context.Entry(medico).State = EntityState.Modified;
+            _context.Entry(existente).CurrentValues.SetValues(medico);
             try
             {
                 await _context.SaveChangesAsync();

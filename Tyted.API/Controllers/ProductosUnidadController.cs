@@ -3,26 +3,35 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Services;
 
 namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Comprador,Cajero,Analista")]
+    [Authorize]
     [ApiController]
     public class ProductosUnidadController : ControllerBase
     {
         private readonly TytedContext _context;
+        private readonly EmpresaAccessService _access;
 
-        public ProductosUnidadController(TytedContext context)
+        public ProductosUnidadController(TytedContext context, EmpresaAccessService access)
         {
             _context = context;
+            _access = access;
         }
 
         [HttpPost]
-        public async Task<ActionResult<ProductosUnidad>> PostProductosUnidad(ProductosUnidad unidad)
+        public async Task<ActionResult<ProductosUnidad>> PostProductosUnidad(
+            [FromBody] ProductosUnidad unidad, [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "AlmacenCompras");
+
             var infoProducto = await _context.Productos
-                .Where(p => p.CodigoProd == unidad.CodigoProd)
+                .Where(p => p.EmpresaId == empresaId && p.CodigoProd == unidad.CodigoProd)
                 .Select(p => new { p.CodigoProd, p.PermiteDesglose }) 
                 .FirstOrDefaultAsync();
 
@@ -36,7 +45,8 @@ namespace Tyted.API.Controllers
                 {
                     var bulto = await _context.ProductosUnidad
                         .AsNoTracking()
-                        .Where(u => u.CodigoProd == unidad.CodigoProd && u.CantidadEquivalente > 1)
+                        .Where(u => u.Producto!.EmpresaId == empresaId
+                            && u.CodigoProd == unidad.CodigoProd && u.CantidadEquivalente > 1)
                         .OrderByDescending(u => u.CantidadEquivalente)
                         .FirstOrDefaultAsync();
 
@@ -86,16 +96,25 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("Producto/{codigoProd}")]
-        public async Task<ActionResult<IEnumerable<ProductosUnidad>>> GetUnidadesPorProducto(String codigoProd)
+        public async Task<ActionResult<IEnumerable<ProductosUnidad>>> GetUnidadesPorProducto(
+            String codigoProd, [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
             return await _context.ProductosUnidad
-                .Where(u => u.CodigoProd == codigoProd)
+                .Where(u => u.Producto!.EmpresaId == empresaId && u.CodigoProd == codigoProd)
                 .ToListAsync();
         }
 
         [HttpPost("RecalcularPreciosBolivares")]
-        public async Task<IActionResult> RecalcularPrecios()
+        public async Task<IActionResult> RecalcularPrecios([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa");
+
             // 1. Obtener la tasa más reciente que acabas de crear (54.75)
             var tasaObj = await _context.TasaDeCambio
                 .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES")
@@ -107,7 +126,9 @@ namespace Tyted.API.Controllers
             decimal valorTasa = tasaObj.Tasa;
 
             // 2. Traer todas las unidades de productos
-            var unidades = await _context.ProductosUnidad.ToListAsync();
+            var unidades = await _context.ProductosUnidad
+                .Where(u => u.Producto!.EmpresaId == empresaId)
+                .ToListAsync();
 
             // 3. Actualizar los precios en moneda extranjera basándose en el precio en USD
             foreach (var u in unidades)

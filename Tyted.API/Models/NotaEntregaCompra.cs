@@ -8,6 +8,8 @@ namespace Tyted.API.Models
     public class NotaEntregaCompra
     {
         public int Id { get; set; }
+        [Required]
+        public int EmpresaId { get; set; }
         public string NumeroNota { get; set; } = string.Empty; // El número físico del papel
         public int ProveedorId { get; set; }
         public DateTime FechaRecepcion { get; set; }

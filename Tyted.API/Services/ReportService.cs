@@ -21,9 +21,9 @@ namespace Tyted.API.Services
         
         
         // REPORTE: Márgenes de Ganancia en Excel
-        public async Task<byte[]> GenerarExcelMargenesAsync()
+        public async Task<byte[]> GenerarExcelMargenesAsync(int empresaId)
         {
-            var empresa = await _context.Empresa.FirstOrDefaultAsync();
+            var empresa = await _context.Empresa.FirstOrDefaultAsync(e => e.Id == empresaId);
             using var workbook = new XLWorkbook();
             var worksheet = workbook.Worksheets.Add("Márgenes de Ganancia");
 
@@ -47,6 +47,7 @@ namespace Tyted.API.Services
             var productos = await _context.Productos
                 .Include(p => p.Categoria)
                 .Include(p => p.UnidadesDeVenta)
+                .Where(p => p.EmpresaId == empresaId)
                 .ToListAsync();
 
             int row = 7;
@@ -107,14 +108,14 @@ namespace Tyted.API.Services
             }
         }
         // REPORTE: Cierre de Caja en PDF (Estructura básica con QuestPDF)
-        public async Task<byte[]> GenerarPdfCierreCajaAsync(DateTime fecha)
+        public async Task<byte[]> GenerarPdfCierreCajaAsync(DateTime fecha, int empresaId)
         {
             // 1. OBTENER DATOS DE LA EMPRESA PRIMERO
-            var datosEmpresa = await _context.Empresa.FirstOrDefaultAsync() 
+            var datosEmpresa = await _context.Empresa.FirstOrDefaultAsync(e => e.Id == empresaId)
                 ?? new Empresa { RazonSocial = "Empresa No Configurada" };
             
             var ventas = await _context.Ventas
-                .Where(v => v.FechaVenta.Date == fecha.Date && !v.IsAnulada)
+                .Where(v => v.EmpresaId == empresaId && v.FechaVenta.Date == fecha.Date && !v.IsAnulada)
                 .ToListAsync();
 
             var documento = Document.Create(container =>
@@ -159,18 +160,18 @@ namespace Tyted.API.Services
             return documento.GeneratePdf();
         }
 
-        public async Task<byte[]> GenerarExcelInventarioValoradoAsync()
+        public async Task<byte[]> GenerarExcelInventarioValoradoAsync(int empresaId)
         {
             // 1. Verificación del Contexto
             if (_context == null) throw new Exception("El contexto de la base de datos no está inicializado.");
 
-            var empresa = await _context.Empresa.FirstOrDefaultAsync();
+            var empresa = await _context.Empresa.FirstOrDefaultAsync(e => e.Id == empresaId);
     
             // 2. Traer productos con Includes
             var listaProductos = await _context.Productos
                 .Include(p => p.Categoria)
                 .Include(p => p.UnidadesDeVenta) 
-                .Where(p => p.StockActual > 0)
+                .Where(p => p.EmpresaId == empresaId && p.StockActual > 0)
                 .ToListAsync();
 
             var productos = listaProductos ?? new List<Producto>();

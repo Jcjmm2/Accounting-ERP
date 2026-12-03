@@ -23,7 +23,7 @@ namespace Tyted.API.Services
 
         public async Task<Venta> RegistrarVentaAsync(Venta venta, int usuarioId = 1)
         {
-            venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta();
+            venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId);
             if (venta.FechaVenta == default)
                 venta.FechaVenta = DateHelper.GetVenezuelaTime();
             venta.TipoMoneda = "USD";
@@ -48,7 +48,7 @@ namespace Tyted.API.Services
                     // 1. Limpieza y búsqueda del producto
                     string codigoABuscar = detalle.CodigoProd?.ToString() ?? string.Empty;
                     var producto = await _context.Productos
-                        .FirstOrDefaultAsync(p => p.CodigoProd == codigoABuscar);
+                        .FirstOrDefaultAsync(p => p.CodigoProd == codigoABuscar && p.EmpresaId == venta.EmpresaId);
 
                     if (producto == null)
                         throw new InvalidOperationException($"Producto {codigoABuscar} no existe.");
@@ -56,7 +56,8 @@ namespace Tyted.API.Services
                     // 2. Búsqueda de la unidad y obtención del factor de equivalencia
                     int idUnidadBuscada = Convert.ToInt32(detalle.IdProductoUnidad);
                     var unidad = await _context.ProductosUnidad
-                        .FirstOrDefaultAsync(u => u.IdProductoUnidad == idUnidadBuscada);
+                        .FirstOrDefaultAsync(u => u.IdProductoUnidad == idUnidadBuscada
+                            && u.CodigoProd == codigoABuscar);
 
                     if (unidad == null)
                         throw new InvalidOperationException($"Unidad de medida no encontrada para el producto {codigoABuscar}.");
@@ -82,6 +83,7 @@ namespace Tyted.API.Services
                         producto.StockActual -= cantidadRealARestar;
                         _context.InventarioMovimientos.Add(new InventarioMovimiento
                         {
+                            EmpresaId = venta.EmpresaId,
                             CodigoProd = codigoABuscar,
                             Tipo = "SALIDA",
                             Concepto = $"Venta POS - Factura {venta.NumeroFactura}",
@@ -136,7 +138,8 @@ namespace Tyted.API.Services
                 // ============================================================
                 if (venta.PedidoId.HasValue && venta.PedidoId > 0)
                 {
-                    var pedido = await _context.Pedidos.FindAsync(venta.PedidoId.Value);
+                    var pedido = await _context.Pedidos
+                        .FirstOrDefaultAsync(p => p.Id == venta.PedidoId.Value && p.EmpresaId == venta.EmpresaId);
                     if (pedido != null)
                     {
                         pedido.Estado = "Facturado"; // Cambiamos el estado para que desaparezca del POS
@@ -240,7 +243,7 @@ namespace Tyted.API.Services
             try
             {
                 venta.Origen = "Fiscal";
-                venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta();
+                venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId);
                 // Respeta la moneda de captura enviada por el formulario fiscal
                 // (VES = Bs. con prioridad fiscal | USD); sólo defaultea a USD
                 // para clientes legados que no envían el campo.
@@ -297,11 +300,12 @@ namespace Tyted.API.Services
                         if (string.IsNullOrWhiteSpace(detalle.CodigoProd))
                             throw new Exception("La línea no tiene producto ni concepto de ingreso.");
                         var producto = await _context.Productos
-                            .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd)
-                            ?? throw new Exception($"Producto {detalle.CodigoProd} no existe.");
+                            .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd && p.EmpresaId == venta.EmpresaId)
+                            ?? throw new Exception($"Producto {detalle.CodigoProd} no existe en la empresa.");
                         var unidad = await _context.ProductosUnidad
-                            .FirstOrDefaultAsync(u => u.IdProductoUnidad == detalle.IdProductoUnidad)
-                            ?? throw new Exception($"Unidad no encontrada para {detalle.CodigoProd}.");
+                            .FirstOrDefaultAsync(u => u.IdProductoUnidad == detalle.IdProductoUnidad
+                                && u.CodigoProd == detalle.CodigoProd)
+                            ?? throw new Exception($"Unidad no encontrada para {detalle.CodigoProd} en esta empresa.");
                         detalle.NombreUnidad = unidad.NombreUnidad;
                     }
 
@@ -424,14 +428,15 @@ namespace Tyted.API.Services
                 {
                     // Buscamos el producto maestro
                     var producto = await _context.Productos
-                        .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd);
+                        .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd && p.EmpresaId == venta.EmpresaId);
 
                     if (producto != null)
                     {
                         // 2. RECUPERAR EQUIVALENCIA
                         // Buscamos la unidad específica que se usó en esa línea de venta
                         var unidad = await _context.ProductosUnidad
-                            .FirstOrDefaultAsync(u => u.IdProductoUnidad == detalle.IdProductoUnidad);
+                            .FirstOrDefaultAsync(u => u.IdProductoUnidad == detalle.IdProductoUnidad
+                                && u.CodigoProd == detalle.CodigoProd);
 
                         // Si no se encuentra la unidad por alguna razón, asumimos factor 1 (seguridad)
                         decimal equivalencia = unidad?.CantidadEquivalente ?? 1;
@@ -443,6 +448,7 @@ namespace Tyted.API.Services
                         // 4. REGISTRO EN KARDEX (Entrada por devolución)
                         var movimientoAnulacion = new InventarioMovimiento
                         {
+                            EmpresaId = venta.EmpresaId,
                             CodigoProd = detalle.CodigoProd,
                             Tipo = "ENTRADA",
                             Concepto = $"Anulación Venta Fact #{venta.NumeroFactura}",
@@ -457,7 +463,8 @@ namespace Tyted.API.Services
 
                 // 5. BLINDAJE DE CUENTAS POR COBRAR (CxC)
                 // Si la venta fue a crédito, el cliente ya no debe ese dinero
-                var cxc = await _context.CuentasPorCobrar.FirstOrDefaultAsync(c => c.VentaId == IdVenta);
+                var cxc = await _context.CuentasPorCobrar
+                    .FirstOrDefaultAsync(c => c.VentaId == IdVenta && c.EmpresaId == venta.EmpresaId);
                 if (cxc != null)
                 {
                     cxc.Estado = "Anulada";
@@ -481,11 +488,13 @@ namespace Tyted.API.Services
             }
         }
 
-        public async Task<ReporteCajaDTO> GetReporteDiarioAsync(DateTime? fechaParametro, string? usuario = null, int? empresaId = null)
+        public async Task<ReporteCajaDTO> GetReporteDiarioAsync(DateTime? fechaParametro, string? usuario, int empresaId)
         {
             var hoyVenezuela = fechaParametro ?? DateHelper.GetVenezuelaTime();
 
-            var querySesion = _context.CajaSesiones.AsNoTracking().Where(s => s.IsAbierta);
+            var querySesion = _context.CajaSesiones
+                .AsNoTracking()
+                .Where(s => s.IsAbierta && s.EmpresaId == empresaId);
             if (!string.IsNullOrWhiteSpace(usuario))
                 querySesion = querySesion.Where(s => s.Usuario == usuario);
 
@@ -496,18 +505,13 @@ namespace Tyted.API.Services
             if (sesionActiva == null)
                 return new ReporteCajaDTO { Fecha = hoyVenezuela };
 
-            var fechaInicioBusqueda = sesionActiva.FechaApertura.AddSeconds(-10);
-
             var queryVentas = _context.Ventas
                 .AsNoTracking()
                 .Include(v => v.Pagos)
                 .Include(v => v.Detalles)
-                .Where(v => v.FechaVenta >= fechaInicioBusqueda && !v.IsAnulada && (v.Origen == null || v.Origen != "Fiscal"));
-
-            if (!string.IsNullOrWhiteSpace(usuario))
-                queryVentas = queryVentas.Where(v => v.Usuario == usuario);
-            if (empresaId.HasValue && empresaId.Value > 0)
-                queryVentas = queryVentas.Where(v => v.EmpresaId == empresaId.Value);
+                .Where(v => v.CajaSesionId == sesionActiva.Id
+                    && !v.IsAnulada
+                    && (v.Origen == null || v.Origen != "Fiscal"));
 
             var ventas = await queryVentas.ToListAsync();
 
@@ -519,7 +523,7 @@ namespace Tyted.API.Services
         /// Separa ingresos propios vs. honorarios de terceros (Art. 10 LIVA) y
         /// expone los métodos de pago de la clínica (PUNTO_VENTA / ZELLE).
         /// </summary>
-        public async Task<ReporteCajaDTO> GetReporteZAsync(DateTime? fechaParametro, int? empresaId = null)
+        public async Task<ReporteCajaDTO> GetReporteZAsync(DateTime? fechaParametro, int empresaId)
         {
             var dia = (fechaParametro ?? DateHelper.GetVenezuelaTime()).Date;
             var inicio = dia;
@@ -531,8 +535,7 @@ namespace Tyted.API.Services
                 .Include(v => v.Detalles)
                 .Where(v => v.FechaVenta >= inicio && v.FechaVenta < fin && !v.IsAnulada && (v.Origen == null || v.Origen != "Fiscal"));
 
-            if (empresaId.HasValue && empresaId.Value > 0)
-                queryVentas = queryVentas.Where(v => v.EmpresaId == empresaId.Value);
+            queryVentas = queryVentas.Where(v => v.EmpresaId == empresaId);
 
             var ventas = await queryVentas.ToListAsync();
 

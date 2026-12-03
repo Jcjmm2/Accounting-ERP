@@ -30,6 +30,7 @@ const FilaComparacion = ({ titulo, esperado, campo, color, declarado, setDeclara
 
 const ModalArqueo = ({ isOpen, onClose, API_URL }) => {
     const { tasa, empresaActiva } = useContext(ConfigContext);
+    const empresaId = Number(empresaActiva?.id ?? 0);
     const userString = localStorage.getItem("user");
     const user = userString ? JSON.parse(userString) : { username: "Desconocido" };
     
@@ -85,7 +86,7 @@ const getAuthHeaders = () => ({
 
     const obtenerTotalesSistema = async () => {
         try {
-            const res = await fetch(`${API_URL}/Ventas/reporte-diario`, {
+            const res = await fetch(`${API_URL}/Ventas/reporte-diario?empresaId=${empresaId}`, {
                 headers: { 'Authorization': `Bearer ${localStorage.getItem("token")}` }
             });
             if (res.ok) {
@@ -107,6 +108,7 @@ const getAuthHeaders = () => ({
         setCargando(true);
         try {
             const payload = {
+                empresaId,
                 usuario: user.username,
                 efectivoUSDDeclarado: parseFloat(declarado.efectivoUSD) || 0,
                 efectivoVESDeclarado: parseFloat(declarado.efectivoVES) || 0,
@@ -135,6 +137,7 @@ const getAuthHeaders = () => ({
         setCargando(true);
         try {
             const payload = {
+                empresaId,
                 usuario: user.username,
                 montoCierreEfectivoUSD: parseFloat(declarado.efectivoUSD) || 0,
                 montoCierreEfectivoVES: parseFloat(declarado.efectivoVES) || 0,

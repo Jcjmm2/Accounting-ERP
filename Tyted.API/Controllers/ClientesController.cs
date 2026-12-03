@@ -9,7 +9,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Cajero")]
+    [Authorize]
     public class ClientesController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -22,21 +22,18 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("buscar/{termino}")]
-        public async Task<IActionResult> Buscar(string termino, [FromQuery] int? empresaId)
+        public async Task<IActionResult> Buscar(string termino, [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
             // Busca por RIF o Nombre para agilidad en el POS.
             if (string.IsNullOrWhiteSpace(termino))
                 return Ok(new List<Cliente>());
 
-            IQueryable<Cliente> query = _context.Clientes;
-
-            // Aislamiento multiempresa opcional: si la clínica lo envía, se filtra
-            // estrictamente por empresa (aislamiento estricto).
-            if (empresaId.HasValue)
-            {
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
-                query = query.Where(c => c.EmpresaId == empresaId.Value);
-            }
+            IQueryable<Cliente> query = _context.Clientes.Where(c => c.EmpresaId == empresaId);
 
             var clientes = await query
                 .Where(c => c.Rif.Contains(termino) || c.Nombre.Contains(termino))
@@ -61,7 +58,8 @@ namespace Tyted.API.Controllers
             if (cliente.Rif == null && string.IsNullOrWhiteSpace(cliente.NumeroHistoriaClinica))
                 return BadRequest(new { message = "Indique el RIF o el N° de Historia Clínica." });
 
-            await _access.ValidarAccesoAsync(User, cliente.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, cliente.EmpresaId,
+                "AdminEmpresa", "Contador", "FacturacionCaja");
 
             // Duplicado de RIF validado POR EMPRESA (solo cuando hay RIF: NULL no colisiona).
             if (cliente.Rif != null &&
@@ -80,7 +78,8 @@ namespace Tyted.API.Controllers
             var existente = await _context.Clientes.FindAsync(id);
             if (existente == null) return NotFound("El cliente no existe.");
 
-            await _access.ValidarAccesoAsync(User, existente.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId,
+                "AdminEmpresa", "Contador", "FacturacionCaja");
 
             // Datos maestros. El RIF y la EmpresaId NO se modifican (integridad
             // contable/fiscal y aislamiento multiempresa).
@@ -101,25 +100,22 @@ namespace Tyted.API.Controllers
             return Ok(new { message = "Cliente actualizado correctamente." });
         }
         [HttpGet]
-        public async Task<IActionResult> GetAll([FromQuery] int? empresaId, [FromQuery] bool? soloPacientes)
+        public async Task<IActionResult> GetAll([FromQuery] int empresaId, [FromQuery] bool? soloPacientes)
         {
-            var query = _context.Clientes.AsQueryable();
-
-            // Aislamiento multiempresa opcional.
-            if (empresaId.HasValue)
-            {
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
-                query = query.Where(c => c.EmpresaId == empresaId.Value);
-            }
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+            var query = _context.Clientes.Where(c => c.EmpresaId == empresaId);
 
             if (soloPacientes == true)
             {
                 // Pacientes (personas naturales V-/E-/P-) y registros marcados
                 // explícitamente como pacientes del módulo clínico.
                 query = query.Where(c => c.EsPaciente
-                    || c.Rif.StartsWith("V") || c.Rif.StartsWith("v")
+                    || (c.Rif != null && (c.Rif.StartsWith("V") || c.Rif.StartsWith("v")
                     || c.Rif.StartsWith("E") || c.Rif.StartsWith("e")
-                    || c.Rif.StartsWith("P") || c.Rif.StartsWith("p"));
+                    || c.Rif.StartsWith("P") || c.Rif.StartsWith("p"))));
             }
             else
             {
@@ -140,7 +136,8 @@ namespace Tyted.API.Controllers
                 return NotFound("El cliente no existe.");
             }
 
-            await _access.ValidarAccesoAsync(User, cliente.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, cliente.EmpresaId,
+                "AdminEmpresa", "Contador");
 
             try
             {

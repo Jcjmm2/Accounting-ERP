@@ -4,12 +4,13 @@ using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
 using Tyted.API.Models;
 using Tyted.API.Services;
+using System.Security.Claims;
 
 namespace Tyted.API.Controllers.Contabilidad;
 
 [Route("api/contabilidad")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista")]
+[Authorize]
 public class AsientosController : ControllerBase
 {
     private readonly AsientoContableService _service;
@@ -36,13 +37,15 @@ public class AsientosController : ControllerBase
     [HttpGet("asientos")]
     public async Task<ActionResult<List<AsientoContable>>> GetAsientos(
         [FromQuery] int? periodoContableId,
-        [FromQuery] int? empresaId,
+        [FromQuery] int empresaId,
         [FromQuery] bool incluirSubperiodos = false,
         [FromQuery] bool incluirAnulados = false)
     {
         // AISLAMIENTO POR EMPRESA
-        if (empresaId.HasValue)
-            await _access.ValidarAccesoAsync(User, empresaId.Value);
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId,
+            "AdminEmpresa", "Contador", "Auditor");
 
         // Filtros opcionales: el frontend puede traer los asientos de un periodo y/o de la empresa activa
         var asientos = await _service.GetAsientosAsync(periodoContableId, empresaId, incluirSubperiodos, incluirAnulados);
@@ -72,6 +75,8 @@ public class AsientosController : ControllerBase
         asiento.PeriodoOrigen = null;
 
         await _access.ValidarAccesoYRolAsync(User, asiento.EmpresaId, "AdminEmpresa", "Contador");
+        asiento.UsuarioId = _access.GetUsuarioId(User)
+            ?? throw new ForbiddenAccessException("Token sin usuario válido.");
 
         try
         {
@@ -99,7 +104,12 @@ public class AsientosController : ControllerBase
             return BadRequest(new { message = "Inconsistencia de datos: El ID de la ruta no coincide con el cuerpo de la petición." });
         }
 
-        await _access.ValidarAccesoAsync(User, asiento.EmpresaId);
+        var existente = await _context.AsientosContables.AsNoTracking()
+            .FirstOrDefaultAsync(a => a.Id == id);
+        if (existente == null) return NotFound(new { message = $"No se encontró el asiento con ID {id}." });
+        await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "Contador");
+        if (asiento.EmpresaId != existente.EmpresaId)
+            return BadRequest(new { message = "No se puede cambiar la empresa del asiento." });
 
         // Auditoría de la edición manual: se conserva quién modificó el asiento
         // para habilitar la restauración del original en el frontend.
@@ -139,7 +149,7 @@ public class AsientosController : ControllerBase
         if (!empresaId.HasValue)
             return NotFound(new { message = $"No se encontró el asiento con ID {id}." });
 
-        await _access.ValidarAccesoAsync(User, empresaId.Value);
+        await _access.ValidarAccesoYRolAsync(User, empresaId.Value, "AdminEmpresa", "Contador");
 
         try
         {
@@ -165,16 +175,17 @@ public class AsientosController : ControllerBase
     /// coincidente. Se registra auditoría de la eliminación.
     /// </summary>
     [HttpDelete("asientos/{id}")]
-    public async Task<IActionResult> EliminarAsiento(int id, [FromQuery] int empresaId, [FromQuery] string? usuario = null)
+    public async Task<IActionResult> EliminarAsiento(int id, [FromQuery] int empresaId)
     {
         if (empresaId <= 0)
             return BadRequest(new { message = "Indique la empresa (empresaId)." });
 
-        await _access.ValidarAccesoAsync(User, empresaId);
+        await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador");
 
         try
         {
-            var eliminado = await _service.EliminarAsientoAsync(id, empresaId, usuario ?? "Sistema");
+            var nombre = User.Identity?.Name ?? User.FindFirstValue("unique_name") ?? "Usuario";
+            var eliminado = await _service.EliminarAsientoAsync(id, empresaId, nombre);
             if (!eliminado)
                 return NotFound(new { message = $"No se encontró el asiento con ID {id}." });
 
@@ -209,13 +220,13 @@ public class AsientosController : ControllerBase
         if (!empresaId.HasValue)
             return NotFound(new { message = $"No se encontró el asiento con ID {id}." });
 
-        await _access.ValidarAccesoAsync(User, empresaId.Value);
+        await _access.ValidarAccesoYRolAsync(User, empresaId.Value, "AdminEmpresa", "Contador");
 
         try
         {
             var resultado = await _periodos.RevertirTrasladoAperturaAsync(
                 id,
-                request?.Usuario ?? "Sistema");
+                User.Identity?.Name ?? User.FindFirstValue("unique_name") ?? "Usuario");
             return Ok(resultado);
         }
         catch (Exception ex)
@@ -246,8 +257,8 @@ public class AsientosController : ControllerBase
             var resultado = await _service.GenerarAsientoCierreResultadosAsync(
                 request.PeriodoId,
                 request.EmpresaId,
-                request.UsuarioId,
-                request.Usuario,
+                _access.GetUsuarioId(User) ?? throw new ForbiddenAccessException("Token sin usuario válido."),
+                User.Identity?.Name ?? User.FindFirstValue("unique_name") ?? "Usuario",
                 request.Regenerar,
                 request.CuentaResultadosId);
 
@@ -267,7 +278,6 @@ public class AsientosController : ControllerBase
     // para la fecha del documento; los periodos cerrados no se tocan.
     // -------------------------------------------------------------------------
     [HttpPost("asientos/regenerar-fiscal")]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
     public async Task<ActionResult<RegenerarFiscalResponse>> RegenerarFiscal([FromBody] RegenerarFiscalRequest request)
     {
         if (request is null || request.EmpresaId <= 0)
@@ -279,7 +289,8 @@ public class AsientosController : ControllerBase
 
         var inicio = request.FechaInicio.Date;
         var finExclusivo = request.FechaFin.Date.AddDays(1);
-        var usuarioId = await ObtenerUsuarioIdAsync();
+        var usuarioId = _access.GetUsuarioId(User)
+            ?? throw new ForbiddenAccessException("Token sin usuario válido.");
         var respuesta = new RegenerarFiscalResponse();
 
         var ventas = await _context.Ventas
@@ -411,14 +422,6 @@ public class AsientosController : ControllerBase
         }
     }
 
-    /// <summary>Id real del usuario autenticado (auditoría y comprobantes).</summary>
-    private async Task<int> ObtenerUsuarioIdAsync()
-    {
-        var nombre = User.Identity?.Name;
-        if (string.IsNullOrEmpty(nombre)) return 1;
-        var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
-        return usuario?.Id ?? 1;
-    }
 }
 
 /// <summary>Solicitud de regeneración de comprobantes fiscales en Bolívares.</summary>

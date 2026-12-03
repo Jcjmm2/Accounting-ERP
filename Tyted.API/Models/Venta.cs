@@ -97,6 +97,10 @@ namespace Tyted.API.Models
         /// <summary>Empresa a la que pertenece la venta (selector global empresaActiva).</summary>
         public int EmpresaId { get; set; } = 1;
 
+        /// <summary>Turno de caja que emitió la venta POS; null para documentos fiscales.</summary>
+        public int? CajaSesionId { get; set; }
+        public CajaSesion? CajaSesion { get; set; }
+
         /// <summary>Tipo de transacción SENIAT: 01-Registro, 02-Complemento, 03-Anulación.</summary>
         [StringLength(2)]
         public string TipoTransaccion { get; set; } = "01";

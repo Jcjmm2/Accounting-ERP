@@ -258,7 +258,7 @@ export default function FacturacionClinica() {
     let activo = true;
     async function chequearCaja() {
       try {
-        const r = await fetch(API_URL + '/Ventas/estado-caja', { headers: headers() });
+        const r = await fetch(`${API_URL}/Ventas/estado-caja?empresaId=${empresaId}`, { headers: headers() });
         const abierta = r.ok ? Boolean(await r.json()) : false;
         if (activo) setCajaAbierta(abierta);
       } catch { if (activo) setCajaAbierta(false); }
@@ -551,7 +551,7 @@ export default function FacturacionClinica() {
   // =========================================================================
   const cargarPedidosEspera = async () => {
     try {
-      const r = await fetch(API_URL + '/Pedidos', { headers: headers() });
+      const r = await fetch(`${API_URL}/Pedidos?empresaId=${empresaId}`, { headers: headers() });
       if (!r.ok) return;
       const data = await r.json();
       setPedidosEspera(Array.isArray(data) ? data : (data?.$values || []));

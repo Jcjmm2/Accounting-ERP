@@ -3,25 +3,31 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Services;
 
 [Route("api/[controller]")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Analista")]
+[Authorize]
 public class UnidadesMedidaController : ControllerBase
 {
     private readonly TytedContext _context;
+    private readonly EmpresaAccessService _access;
 
-    public UnidadesMedidaController(TytedContext context)
+    public UnidadesMedidaController(TytedContext context, EmpresaAccessService access)
     {
         _context = context;
+        _access = access;
     }
 
     // GET: api/UnidadesMedida
     // Endpoint simple para obtener la lista completa del catálogo
     [HttpGet]
-    public async Task<ActionResult<IEnumerable<UnidadMedida>>> GetUnidadesMedida()
+    public async Task<ActionResult<IEnumerable<UnidadMedida>>> GetUnidadesMedida([FromQuery] int empresaId)
     {
-        // Se puede añadir lógica de autenticación o paginación si es necesario, pero por ahora se mantiene simple.
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId,
+            "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
         return await _context.UnidadesMedida.ToListAsync();
     }
 
@@ -29,6 +35,8 @@ public class UnidadesMedidaController : ControllerBase
         [HttpPost]
         public async Task<ActionResult<UnidadMedida>> PostUnidad(UnidadMedida unidad)
         {
+            if (!await _access.EsAdminSistemaAsync(User))
+                return Forbid();
             _context.UnidadesMedida.Add(unidad);
             await _context.SaveChangesAsync();
             return CreatedAtAction(nameof(GetUnidadesMedida), new { id = unidad.IdUnidad }, unidad);
@@ -38,6 +46,8 @@ public class UnidadesMedidaController : ControllerBase
         [HttpPut("{id}")]
         public async Task<IActionResult> PutUnidad(int id, UnidadMedida unidad)
         {
+            if (!await _access.EsAdminSistemaAsync(User))
+                return Forbid();
             if (id != unidad.IdUnidad) return BadRequest();
 
             // REGLA: Verificar si la unidad ya está en uso en ProductosUnidad
@@ -58,6 +68,8 @@ public class UnidadesMedidaController : ControllerBase
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteUnidad(int id)
         {
+            if (!await _access.EsAdminSistemaAsync(User))
+                return Forbid();
             var unidad = await _context.UnidadesMedida.FindAsync(id);
             if (unidad == null) return NotFound();
 

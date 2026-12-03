@@ -15,7 +15,7 @@ namespace Tyted.API.Controllers
     /// </summary>
     [Route("api/resumenes-ventas-fiscal")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Cajero")]
+    [Authorize]
     public class ResumenesVentasFiscalController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -35,11 +35,12 @@ namespace Tyted.API.Controllers
         public async Task<ActionResult<IEnumerable<ResumenVentaFiscal>>> GetResumenes(
             [FromQuery] DateTime? fechaInicio,
             [FromQuery] DateTime? fechaFin,
-            [FromQuery] int? empresaId)
+            [FromQuery] int empresaId)
         {
-            // AISLAMIENTO POR EMPRESA
-            if (empresaId.HasValue)
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor");
 
             var query = _context.ResumenesVentasFiscales
                 // Desglose por alícuota del cierre Z (tasas 8/16/31) para la
@@ -48,8 +49,7 @@ namespace Tyted.API.Controllers
                 .AsNoTracking()
                 .AsQueryable();
 
-            if (empresaId.HasValue)
-                query = query.Where(r => r.EmpresaId == empresaId.Value);
+            query = query.Where(r => r.EmpresaId == empresaId);
 
             if (fechaInicio.HasValue)
                 query = query.Where(r => r.Fecha >= fechaInicio.Value);
@@ -76,7 +76,7 @@ namespace Tyted.API.Controllers
             if (resumen.EmpresaId <= 0)
                 return BadRequest(new { message = "Indique la empresa a la que pertenece el resumen." });
 
-            await _access.ValidarAccesoAsync(User, resumen.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, resumen.EmpresaId, "AdminEmpresa", "Contador");
 
             // El rango debe ser coherente (comparación numérica; los números
             // vienen con relleno de ceros, p. ej. 00000940 <= 00000952).
@@ -152,8 +152,8 @@ namespace Tyted.API.Controllers
             resumen.Origen = "Fiscal";
             resumen.IsAnulada = false;
             resumen.AsientoContableId = null;
-            if (string.IsNullOrWhiteSpace(resumen.Usuario))
-                resumen.Usuario = "FISCAL";
+            resumen.Usuario = User.Identity?.Name
+                ?? throw new ForbiddenAccessException("Token sin usuario válido.");
             if (resumen.Fecha == default)
                 resumen.Fecha = DateTime.UtcNow;
 
@@ -181,6 +181,7 @@ namespace Tyted.API.Controllers
             var resumen = await _context.ResumenesVentasFiscales.FindAsync(id);
             if (resumen == null)
                 return NotFound(new { message = "El resumen de ventas no existe." });
+            await _access.ValidarAccesoYRolAsync(User, resumen.EmpresaId, "AdminEmpresa", "Contador");
 
             try
             {

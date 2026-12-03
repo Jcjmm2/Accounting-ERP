@@ -6,6 +6,7 @@ namespace Tyted.API.Models
     /// </summary>
     public class AbrirCajaDto
     {
+        public int EmpresaId { get; set; }
         public decimal MontoInicialUSD { get; set; }
         public decimal MontoInicialVES { get; set; }
         public int? CuentaContableId { get; set; }

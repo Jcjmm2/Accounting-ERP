@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-const ModalApertura = ({ isOpen, onOpenSuccess, API_URL }) => {
+const ModalApertura = ({ isOpen, onOpenSuccess, API_URL, empresaId }) => {
     const [montoInicial, setMontoInicial] = useState(0);
     const [cargando, setCargando] = useState(false);
 
@@ -20,7 +20,11 @@ const ModalApertura = ({ isOpen, onOpenSuccess, API_URL }) => {
                 headers: { 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${token}`
                  },
-                body: JSON.stringify(parseFloat(montoInicial))
+                body: JSON.stringify({
+                    empresaId: Number(empresaId),
+                    montoInicialUSD: parseFloat(montoInicial),
+                    montoInicialVES: 0
+                })
             });
 
             if (res.ok) {

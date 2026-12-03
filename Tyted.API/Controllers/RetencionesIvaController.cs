@@ -15,30 +15,30 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/retenciones-iva")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
+[Authorize]
 public class RetencionesIvaController : ControllerBase
 {
     private readonly RetencionIvaService _service;
     private readonly EmpresaAccessService _access;
-    private readonly TytedContext _context;
 
-    public RetencionesIvaController(RetencionIvaService service, EmpresaAccessService access, TytedContext context)
+    public RetencionesIvaController(RetencionIvaService service, EmpresaAccessService access)
     {
         _service = service;
         _access = access;
-        _context = context;
     }
 
     /// <summary>Retenciones del periodo/empresa activos (filtros opcionales).</summary>
     [HttpGet]
     public async Task<ActionResult<List<RetencionIvaEmitida>>> GetRetenciones(
-        [FromQuery] int? empresaId,
+        [FromQuery] int empresaId,
         [FromQuery] DateTime? fechaInicio,
         [FromQuery] DateTime? fechaFin)
     {
         // AISLAMIENTO POR EMPRESA: si se pide una empresa concreta, validar acceso.
-        if (empresaId.HasValue)
-            await _access.ValidarAccesoAsync(User, empresaId.Value);
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId,
+            "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
 
         var lista = await _service.GetListAsync(empresaId, fechaInicio, fechaFin);
         return Ok(lista);
@@ -53,7 +53,7 @@ public class RetencionesIvaController : ControllerBase
         if (request.EmpresaId <= 0)
             return BadRequest(new { message = "Indique la empresa activa (empresaId)." });
 
-        await _access.ValidarAccesoAsync(User, request.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, request.EmpresaId, "AdminEmpresa", "Contador", "AlmacenCompras");
 
         try
         {
@@ -78,7 +78,7 @@ public class RetencionesIvaController : ControllerBase
         var retencion = await _service.GetPorIdAsync(id);
         if (retencion == null) return NotFound(new { message = "La retención de IVA no existe." });
 
-        await _access.ValidarAccesoAsync(User, retencion.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, retencion.EmpresaId, "AdminEmpresa", "Contador");
 
         try
         {
@@ -93,12 +93,11 @@ public class RetencionesIvaController : ControllerBase
     }
 
     /// <summary>Id real del usuario autenticado (auditoría y comprobantes).</summary>
-    private async Task<int> ObtenerUsuarioIdAsync()
+    private Task<int> ObtenerUsuarioIdAsync()
     {
-        var nombre = User.Identity?.Name;
-        if (string.IsNullOrEmpty(nombre)) return 1;
-        var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
-        return usuario?.Id ?? 1;
+        var usuarioId = _access.GetUsuarioId(User)
+            ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+        return Task.FromResult(usuarioId);
     }
 }
 

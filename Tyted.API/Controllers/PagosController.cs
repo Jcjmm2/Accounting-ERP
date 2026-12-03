@@ -5,30 +5,38 @@ using Tyted.API.Data;
 using Tyted.API.Models;
 using Tyted.API.DTOs;
 using Tyted.API.Services;
+using System.Security.Claims;
 
 namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Comprador,Cajero,Analista")]
+    [Authorize]
     public class PagosController : ControllerBase
     {
         private readonly TytedContext _context;
         private readonly MotorAsientosAutomaticos _motor;
+        private readonly EmpresaAccessService _access;
 
-        public PagosController(TytedContext context, MotorAsientosAutomaticos motor)
+        public PagosController(TytedContext context, MotorAsientosAutomaticos motor, EmpresaAccessService access)
         {
             _context = context;
             _motor = motor;
+            _access = access;
         }
 
         // ==========================================
         // 1. ABONAR A CUENTA POR COBRAR (Clientes)
         // ==========================================
         [HttpPost("cxc/abono")]
-        public async Task<IActionResult> AbonarCXC([FromBody] RegistrarAbonoDto dto)
+        public async Task<IActionResult> AbonarCXC([FromBody] RegistrarAbonoDto dto, [FromQuery] int empresaId)
         {
-            var cuenta = await _context.CuentasPorCobrar.FindAsync(dto.IdCuenta);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "FacturacionCaja");
+            var cuenta = await _context.CuentasPorCobrar
+                .FirstOrDefaultAsync(c => c.Id == dto.IdCuenta && c.EmpresaId == empresaId);
             
             if (cuenta == null) return NotFound("La cuenta por cobrar no existe.");
             if (cuenta.Estado == "Pagada") return BadRequest("Esta cuenta ya está totalmente pagada.");
@@ -80,9 +88,14 @@ namespace Tyted.API.Controllers
         // 2. ABONAR A CUENTA POR PAGAR (Proveedores)
         // ==========================================
         [HttpPost("cxp/abono")]
-        public async Task<IActionResult> AbonarCXP([FromBody] RegistrarAbonoDto dto)
+        public async Task<IActionResult> AbonarCXP([FromBody] RegistrarAbonoDto dto, [FromQuery] int empresaId)
         {
-            var cuenta = await _context.CuentasPorPagar.FindAsync(dto.IdCuenta);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "AlmacenCompras");
+            var cuenta = await _context.CuentasPorPagar
+                .FirstOrDefaultAsync(c => c.Id == dto.IdCuenta && c.EmpresaId == empresaId);
 
             if (cuenta == null) return NotFound("La cuenta por pagar no existe.");
             if (cuenta.Estado == "Pagada") return BadRequest("Esta deuda ya ha sido liquidada.");
@@ -112,10 +125,14 @@ namespace Tyted.API.Controllers
         // 3. VER TODAS LAS DEUDAS PENDIENTES (CXC)
         // ==========================================
         [HttpGet("cxc/pendientes")]
-        public async Task<ActionResult> GetCXCPendientes()
+        public async Task<ActionResult> GetCXCPendientes([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
             var pendientes = await _context.CuentasPorCobrar
-                .Where(c => c.Estado == "Pendiente")
+                .Where(c => c.EmpresaId == empresaId && c.Estado == "Pendiente")
                 .Include(c => c.Venta)
                 .Select(c => new {
                     c.Id,
@@ -132,12 +149,11 @@ namespace Tyted.API.Controllers
         }
 
         /// <summary>Id real del usuario autenticado (auditoria).</summary>
-        private async Task<int> ObtenerUsuarioIdAsync()
+        private Task<int> ObtenerUsuarioIdAsync()
         {
-            var nombre = User.Identity?.Name;
-            if (string.IsNullOrEmpty(nombre)) return 1;
-            var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
-            return usuario?.Id ?? 1;
+            var usuarioId = _access.GetUsuarioId(User)
+                ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+            return Task.FromResult(usuarioId);
         }
     }
 }

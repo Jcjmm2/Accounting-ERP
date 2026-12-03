@@ -9,7 +9,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador")]
+    [Authorize]
     public class CategoriasController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -23,16 +23,25 @@ namespace Tyted.API.Controllers
 
         // GET: api/Categorias
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<Categoria>>> GetCategorias()
+        public async Task<ActionResult<IEnumerable<Categoria>>> GetCategorias([FromQuery] int empresaId)
         {
-            return await _context.Categorias.ToListAsync();
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
+            return await _context.Categorias.Where(c => c.EmpresaId == empresaId).ToListAsync();
         }
 
         // GET: api/Categorias/5
         [HttpGet("{id}")]
-        public async Task<ActionResult<Categoria>> GetCategoria(int id)
+        public async Task<ActionResult<Categoria>> GetCategoria(int id, [FromQuery] int empresaId)
         {
-            var categoria = await _context.Categorias.FindAsync(id);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
+            var categoria = await _context.Categorias
+                .FirstOrDefaultAsync(c => c.IdCategoria == id && c.EmpresaId == empresaId);
 
             if (categoria == null)
             {
@@ -47,10 +56,13 @@ namespace Tyted.API.Controllers
         public async Task<ActionResult<Categoria>> PostCategoria(Categoria categoria)
         {
             if (categoria == null) return BadRequest("Datos inválidos");
+            if (categoria.EmpresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, categoria.EmpresaId, "AdminEmpresa", "AlmacenCompras");
 
             // Validar que no exista el nombre duplicado
             bool existe = await _context.Categorias
-                .AnyAsync(c => c.Nombre == categoria.Nombre);
+                .AnyAsync(c => c.EmpresaId == categoria.EmpresaId && c.Nombre == categoria.Nombre);
             
             if (existe)
             {
@@ -60,7 +72,8 @@ namespace Tyted.API.Controllers
             _context.Categorias.Add(categoria);
             await _context.SaveChangesAsync();
 
-            return CreatedAtAction("GetCategoria", new { id = categoria.IdCategoria }, categoria);
+            return CreatedAtAction("GetCategoria",
+                new { id = categoria.IdCategoria, empresaId = categoria.EmpresaId }, categoria);
         }
 
         // PUT: api/Categorias/5
@@ -72,7 +85,12 @@ namespace Tyted.API.Controllers
                 return BadRequest("El ID de la URL no coincide con el cuerpo de la petición.");
             }
 
-            _context.Entry(categoria).State = EntityState.Modified;
+            var existente = await _context.Categorias.FirstOrDefaultAsync(c => c.IdCategoria == id);
+            if (existente == null) return NotFound();
+            await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "AlmacenCompras");
+            if (categoria.EmpresaId != existente.EmpresaId)
+                return BadRequest("No se puede cambiar la empresa de la categoría.");
+            _context.Entry(existente).CurrentValues.SetValues(categoria);
 
             try
             {
@@ -98,15 +116,16 @@ namespace Tyted.API.Controllers
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteCategoria(int id)
         {
-            var categoria = await _context.Categorias.FindAsync(id);
+            var categoria = await _context.Categorias.FirstOrDefaultAsync(c => c.IdCategoria == id);
             if (categoria == null)
             {
                 return NotFound();
             }
 
+            await _access.ValidarAccesoYRolAsync(User, categoria.EmpresaId, "AdminEmpresa", "AlmacenCompras");
             // VALIDACIÓN: No borrar si hay productos usando esta categoría
             // Asume que tu tabla de productos se llama _context.Productos y tiene el campo IdCategoria
-            bool enUso = await _context.Productos.AnyAsync(p => p.IdCategoria == id);
+            bool enUso = await _context.Productos.AnyAsync(p => p.IdCategoria == id && p.EmpresaId == categoria.EmpresaId);
             
             if (enUso)
             {

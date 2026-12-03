@@ -30,7 +30,7 @@ public class ReportesContablesServiceTests
         await using var context = CreateContext();
 
         var service = new ReportesContablesService(context);
-        var resumen = await service.GetResumenAsync();
+        var resumen = await service.GetResumenAsync(1);
 
         Assert.NotNull(resumen);
     }

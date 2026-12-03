@@ -15,7 +15,7 @@ namespace Tyted.API.Services
         {
             // Cambiamos _context.EmpresaConfig por _context.EmpresaConfigs
             var config = await _context.EmpresaConfigs
-                .FirstOrDefaultAsync(c => c.Clave == "PermitirStockNegativo");
+                .FirstOrDefaultAsync(c => c.EmpresaId == null && c.Clave == "PermitirStockNegativo");
     
             return config?.Valor?.ToLower() == "true";
         }
@@ -34,7 +34,7 @@ namespace Tyted.API.Services
         {
             var config = await _context.EmpresaConfigs
                 .AsNoTracking()
-                .FirstOrDefaultAsync(c => c.Clave == ClaveUnidadTributaria);
+                .FirstOrDefaultAsync(c => c.EmpresaId == null && c.Clave == ClaveUnidadTributaria);
 
             if (config is null || !decimal.TryParse(config.Valor, out var valor) || valor <= 0)
                 return (CatalogoIslr.UnidadTributariaDefault, config?.Descripcion);
@@ -52,7 +52,7 @@ namespace Tyted.API.Services
                 throw new InvalidOperationException("La Unidad Tributaria vigente debe ser mayor a cero.");
 
             var config = await _context.EmpresaConfigs
-                .FirstOrDefaultAsync(c => c.Clave == ClaveUnidadTributaria);
+                .FirstOrDefaultAsync(c => c.EmpresaId == null && c.Clave == ClaveUnidadTributaria);
 
             if (config is null)
             {
