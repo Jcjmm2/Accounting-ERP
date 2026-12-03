@@ -13,7 +13,7 @@ namespace Tyted.API.Services
             _context = context;
         }
 
-        public async Task<DashboardGerencialDTO> GetDashboardAsync()
+        public async Task<DashboardGerencialDTO> GetDashboardAsync(int empresaId)
         {
             // 1. Configuración de tiempo (Inicio del día actual)
             var hoy = DateTime.Today;
@@ -21,20 +21,21 @@ namespace Tyted.API.Services
             // 2. Valor del Inventario
             // Filtramos costos negativos o absurdamente altos (corrupción de datos)
             var valorInventario = await _context.Productos
-                .Where(p => p.StockActual > 0 && p.CostoUnitarioBase > 0 && p.CostoUnitarioBase < 100000)
+                .Where(p => p.EmpresaId == empresaId
+                    && p.StockActual > 0 && p.CostoUnitarioBase > 0 && p.CostoUnitarioBase < 100000)
                 .SumAsync(p => (decimal)p.StockActual * p.CostoUnitarioBase);
 
             // 3. Ventas del día (Carga optimizada)
             var ventasHoy = await _context.Ventas
                 .Include(v => v.Detalles)
                     .ThenInclude(d => d.Producto)
-                .Where(v => v.FechaVenta >= hoy && !v.IsAnulada)
+                .Where(v => v.EmpresaId == empresaId && v.FechaVenta >= hoy && !v.IsAnulada)
                 .AsNoTracking()
                 .ToListAsync();
 
             // 4. Histórico de tasas del día
             var tasasDetalle = await _context.TasaDeCambio
-                .Where(t => t.FechaVigencia >= hoy)
+                .Where(t => (t.EmpresaId == empresaId || t.EmpresaId == null) && t.FechaVigencia >= hoy)
                 .OrderBy(t => t.FechaVigencia)
                 .Select(t => new HistoricoTasaDTO
                 {
@@ -76,6 +77,7 @@ namespace Tyted.API.Services
             // 7. Alertas de Stock Crítico
             var inventarioBajo = await _context.Productos
                 .Where(p => p.StockActual <= p.StockMinimo && p.StockMinimo > 0)
+                .Where(p => p.EmpresaId == empresaId)
                 .OrderBy(p => p.StockActual)
                 .Take(10)
                 .Select(p => new ProductoBajoStockDTO

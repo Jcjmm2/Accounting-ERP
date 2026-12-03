@@ -9,7 +9,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Comprador")]
+    [Authorize]
     public class ComprasController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -32,12 +32,14 @@ namespace Tyted.API.Controllers
         public async Task<ActionResult<IEnumerable<Compra>>> GetCompras(
             [FromQuery] DateTime? fechaInicio,
             [FromQuery] DateTime? fechaFin,
-            [FromQuery] int? empresaId,
+            [FromQuery] int empresaId,
             [FromQuery] string? origen)
         {
             // AISLAMIENTO POR EMPRESA
-            if (empresaId.HasValue)
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
 
             // Filtros opcionales del Libro de Compras fiscal: rango del periodo
             // contable activo, aislamiento multiempresa y origen del documento.
@@ -46,8 +48,7 @@ namespace Tyted.API.Controllers
                 .Include(c => c.Detalles)
                 .AsQueryable();
 
-            if (empresaId.HasValue)
-                query = query.Where(c => c.EmpresaId == empresaId.Value);
+            query = query.Where(c => c.EmpresaId == empresaId);
 
             if (!string.IsNullOrWhiteSpace(origen))
                 query = query.Where(c => c.Origen == origen);
@@ -76,7 +77,9 @@ namespace Tyted.API.Controllers
             if (compra is null)
                 return BadRequest(new { message = "El cuerpo de la petición no es una compra válida." });
 
-            await _access.ValidarAccesoAsync(User, compra.EmpresaId);
+            if (compra.EmpresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, compra.EmpresaId, "AdminEmpresa", "Contador");
 
             try
             {
@@ -91,12 +94,16 @@ namespace Tyted.API.Controllers
 
         // GET: api/Compras/5
         [HttpGet("{id}")]
-        public async Task<ActionResult<Compra>> GetCompra(int id)
+        public async Task<ActionResult<Compra>> GetCompra(int id, [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
             var compra = await _context.Compras
                 .Include(c => c.Proveedor)
                 .Include(c => c.Detalles)
-                .FirstOrDefaultAsync(c => c.Id == id);
+                .FirstOrDefaultAsync(c => c.Id == id && c.EmpresaId == empresaId);
 
             if (compra == null) return NotFound();
 
@@ -113,13 +120,16 @@ namespace Tyted.API.Controllers
             }
 
             // AISLAMIENTO POR EMPRESA + periodo abierto
-            await _access.ValidarAccesoAsync(User, compra.EmpresaId);
+            if (compra.EmpresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, compra.EmpresaId, "AdminEmpresa", "AlmacenCompras");
             await _access.ValidarPeriodoAbiertoAsync(compra.EmpresaId, compra.FechaCompra);
 
             try
             {
                 var nuevaCompra = await _compraService.RegistrarCompraAsync(compra);
-                return CreatedAtAction(nameof(GetCompra), new { id = nuevaCompra.Id }, nuevaCompra);
+                return CreatedAtAction(nameof(GetCompra),
+                    new { id = nuevaCompra.Id, empresaId = nuevaCompra.EmpresaId }, nuevaCompra);
             }
             catch (Exception ex)
             {
@@ -160,6 +170,7 @@ namespace Tyted.API.Controllers
         {
             var compra = await _context.Compras.FirstOrDefaultAsync(c => c.Id == id);
             if (compra == null) return NotFound(new { message = "La compra no existe." });
+            await _access.ValidarAccesoYRolAsync(User, compra.EmpresaId, "AdminEmpresa", "Contador");
 
             var tiposValidos = new[] { "01", "02", "03" };
             if (dto is null || string.IsNullOrWhiteSpace(dto.TipoTransaccion) || !tiposValidos.Contains(dto.TipoTransaccion))
@@ -176,7 +187,12 @@ namespace Tyted.API.Controllers
                 if (dto.Fecha.HasValue)
                     compra.FechaCompra = dto.Fecha.Value;
                 if (dto.ProveedorId.HasValue && dto.ProveedorId.Value > 0)
+                {
+                    if (!await _context.Proveedores.AnyAsync(p =>
+                            p.CodigoProv == dto.ProveedorId.Value && p.EmpresaId == compra.EmpresaId))
+                        return BadRequest("El proveedor no pertenece a la empresa de la compra.");
                     compra.CodigoProv = dto.ProveedorId.Value;
+                }
             }
 
             await _context.SaveChangesAsync();
@@ -195,6 +211,7 @@ namespace Tyted.API.Controllers
                 .Include(c => c.Proveedor)
                 .FirstOrDefaultAsync(c => c.Id == id);
             if (compra == null) return NotFound(new { message = "La compra no existe." });
+            await _access.ValidarAccesoYRolAsync(User, compra.EmpresaId, "AdminEmpresa", "Contador");
 
             try
             {
@@ -222,7 +239,7 @@ namespace Tyted.API.Controllers
             var compra = await _context.Compras.FindAsync(id);
             if (compra == null) return NotFound(new { message = "La compra no existe." });
 
-            await _access.ValidarAccesoAsync(User, compra.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, compra.EmpresaId, "AdminEmpresa", "Contador", "AlmacenCompras");
 
             var fecha = request?.Fecha ?? DateTime.Now;
             try
@@ -240,45 +257,55 @@ namespace Tyted.API.Controllers
         }
 
         /// <summary>Id real del usuario autenticado (auditoría y comprobantes).</summary>
-        private async Task<int> ObtenerUsuarioIdAsync()
+        private Task<int> ObtenerUsuarioIdAsync()
         {
-            var nombre = User.Identity?.Name;
-            if (string.IsNullOrEmpty(nombre)) return 1;
-            var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
-            return usuario?.Id ?? 1;
+            var usuarioId = _access.GetUsuarioId(User)
+                ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+            return Task.FromResult(usuarioId);
         }
 
         // ==========================================================
         // ACTUALIZADO: AHORA GUARDA PRECIO 1, 2 Y 3
         // ==========================================================
         [HttpPost("confirmar-precios")]
-        public async Task<IActionResult> ConfirmarPrecios([FromBody] List<ConfirmarPrecioDto> propuestas)
+        public async Task<IActionResult> ConfirmarPrecios(
+            [FromBody] List<ConfirmarPrecioDto> propuestas,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "AlmacenCompras");
             if (propuestas == null || !propuestas.Any()) 
                 return BadRequest("No hay propuestas para procesar.");
 
             try
             {
                 var tasaActual = await _context.TasaDeCambio
-                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES")
-                    .OrderByDescending(t => t.FechaVigencia)
+                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                        && (t.EmpresaId == empresaId || t.EmpresaId == null))
+                    .OrderByDescending(t => t.EmpresaId == empresaId)
+                    .ThenByDescending(t => t.FechaVigencia)
                     .Select(t => t.Tasa)
                     .FirstOrDefaultAsync();
 
                 foreach (var item in propuestas)
                 {
-                    var unidad = await _context.ProductosUnidad.FirstOrDefaultAsync(u => u.IdProductoUnidad == item.IdProductoUnidad);
+                    var unidad = await _context.ProductosUnidad
+                        .Include(u => u.Producto)
+                        .FirstOrDefaultAsync(u => u.IdProductoUnidad == item.IdProductoUnidad
+                            && u.Producto.EmpresaId == empresaId);
+                    if (unidad == null)
+                        return BadRequest($"La unidad {item.IdProductoUnidad} no pertenece a la empresa autorizada.");
                     if (unidad != null)
                     {
                         // VERIFICACIÓN DE PERTENENCIA MULTIEMPRESA: la unidad debe
                         // corresponder a un producto de una empresa a la que el
                         // usuario autenticado tenga acceso activo.
-                        var producto = await _context.Productos
-                            .AsNoTracking()
-                            .FirstOrDefaultAsync(p => p.CodigoProd == unidad.CodigoProd);
+                        var producto = unidad.Producto;
                         if (producto != null)
                         {
-                            await _access.ValidarAccesoAsync(User, producto.EmpresaId);
+                            if (producto.EmpresaId != empresaId)
+                                return BadRequest($"El producto de la unidad {item.IdProductoUnidad} no pertenece a la empresa autorizada.");
                         }
 
                         // Actualizar Valores Base (USD)

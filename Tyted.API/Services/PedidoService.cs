@@ -22,11 +22,11 @@ namespace Tyted.API.Services
         // 1. MÉTODOS DE CONSULTA (LECTURA)
         // ==========================================
 
-        public async Task<IEnumerable<Pedido>> ObtenerPedidosPendientesAsync()
+        public async Task<IEnumerable<Pedido>> ObtenerPedidosPendientesAsync(int empresaId)
         {
             return await _context.Pedidos
                 .Include(p => p.Cliente)
-                .Where(p => p.Estado == "Pendiente")
+                .Where(p => p.EmpresaId == empresaId && p.Estado == "Pendiente")
                 .OrderByDescending(p => p.Fecha)
                 .ToListAsync();
         }
@@ -57,6 +57,28 @@ namespace Tyted.API.Services
         {
             if (pedido.Detalles == null || !pedido.Detalles.Any())
                 throw new Exception("El pedido no puede estar vacío.");
+            if (!await _context.Clientes.AnyAsync(c =>
+                    c.Id == pedido.ClienteId && c.EmpresaId == pedido.EmpresaId))
+                throw new InvalidOperationException("El cliente no pertenece a la empresa del pedido.");
+
+            var productosIds = pedido.Detalles
+                .Where(d => d.CodigoProd != null)
+                .Select(d => d.CodigoProd!)
+                .Distinct()
+                .ToList();
+            var cantidadProductos = await _context.Productos
+                .CountAsync(p => p.EmpresaId == pedido.EmpresaId && productosIds.Contains(p.CodigoProd));
+            if (cantidadProductos != productosIds.Count)
+                throw new InvalidOperationException("Uno o más productos no pertenecen a la empresa del pedido.");
+
+            foreach (var detalle in pedido.Detalles)
+            {
+                var unidadValida = await _context.ProductosUnidad.AnyAsync(u =>
+                    u.IdProductoUnidad == detalle.IdProductoUnidad
+                    && u.CodigoProd == detalle.CodigoProd);
+                if (!unidadValida)
+                    throw new InvalidOperationException("Una unidad de producto no pertenece al pedido.");
+            }
 
             // Configuración inicial del pedido
             pedido.Fecha = DateHelper.GetVenezuelaTime();
@@ -70,9 +92,9 @@ namespace Tyted.API.Services
             return pedido;
         }
 
-        public async Task AnularPedidoAsync(int id)
+        public async Task AnularPedidoAsync(int id, int empresaId)
         {
-            var pedido = await _context.Pedidos.FindAsync(id);
+            var pedido = await _context.Pedidos.FirstOrDefaultAsync(p => p.Id == id && p.EmpresaId == empresaId);
             if (pedido == null) throw new Exception("Pedido no encontrado");
             if (pedido.Estado != "Pendiente") throw new Exception("Solo se pueden anular pedidos pendientes");
 
@@ -84,14 +106,21 @@ namespace Tyted.API.Services
         // 3. PROCESAMIENTO (CONVERSIÓN A VENTA)
         // ==========================================
 
-        public async Task<Venta> ConvertirPedidoAVentaAsync(int pedidoId, string metodoPago, bool esCredito)
+        public async Task<Venta> ConvertirPedidoAVentaAsync(
+            int pedidoId,
+            string metodoPago,
+            bool esCredito,
+            int empresaId,
+            string usuario,
+            int usuarioId,
+            int cajaSesionId)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
                 var pedido = await _context.Pedidos
                     .Include(p => p.Detalles)
-                    .FirstOrDefaultAsync(p => p.Id == pedidoId);
+                    .FirstOrDefaultAsync(p => p.Id == pedidoId && p.EmpresaId == empresaId);
 
                 if (pedido == null) throw new Exception("Pedido no encontrado.");
                 if (pedido.Estado != "Pendiente") throw new Exception("El pedido ya no está pendiente.");
@@ -103,6 +132,9 @@ namespace Tyted.API.Services
                 var nuevaVenta = new Venta
                 {
                     ClienteId = pedido.ClienteId,
+                    EmpresaId = empresaId,
+                    Usuario = usuario,
+                    CajaSesionId = cajaSesionId,
                     FechaVenta = DateHelper.GetVenezuelaTime(),
                     MetodoPago = metodoPago,
                     EsCredito = esCredito,
@@ -139,7 +171,7 @@ namespace Tyted.API.Services
                 };
 
                 // Registrar venta (Afecta Stock, Caja y CxC mediante VentaService)
-                var ventaProcesada = await _ventaService.RegistrarVentaAsync(nuevaVenta);
+                var ventaProcesada = await _ventaService.RegistrarVentaAsync(nuevaVenta, usuarioId);
 
                 // Marcar pedido como finalizado
                 pedido.Estado = "Facturado";

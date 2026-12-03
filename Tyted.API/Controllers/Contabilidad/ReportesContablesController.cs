@@ -9,7 +9,7 @@ namespace Tyted.API.Controllers.Contabilidad;
 // (si no se expone, todas las llamadas devolvían 404 y la página los convertía en listas vacías).
 [Route("api/contabilidad/reportescontables")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista")]
+[Authorize]
 public class ReportesContablesController : ControllerBase
 {
     private readonly ReportesContablesService _service;
@@ -22,24 +22,27 @@ public class ReportesContablesController : ControllerBase
     }
 
     [HttpGet("resumen")]
-    public async Task<ActionResult> GetResumen()
+    public async Task<ActionResult> GetResumen([FromQuery] int empresaId)
     {
-        var resumen = await _service.GetResumenAsync();
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId,
+            "AdminEmpresa", "Contador", "Auditor");
+        var resumen = await _service.GetResumenAsync(empresaId);
         return Ok(resumen);
     }
 
     [HttpGet("balance-comprobacion")]
     public async Task<ActionResult<List<BalanceComprobacionDto>>> GetBalanceComprobacion(
         [FromQuery] int periodoId,
-        [FromQuery] int? empresaId = null)
+        [FromQuery] int empresaId)
     {
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
         try
         {
-            // AISLAMIENTO POR EMPRESA
-            if (empresaId.HasValue)
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
-
-            // empresaId (opcional) valida que el periodo pertenezca a la empresa activa
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor");
             var data = await _service.GetBalanceComprobacionAsync(periodoId, empresaId);
             return Ok(data);
         }
@@ -57,15 +60,14 @@ public class ReportesContablesController : ControllerBase
     [HttpGet("asiento-temporal-situacion")]
     public async Task<ActionResult<AsientoTemporalSituacionDto>> GetAsientoTemporalSituacion(
         [FromQuery] int periodoId,
-        [FromQuery] int? empresaId = null)
+        [FromQuery] int empresaId)
     {
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
         try
         {
-            // AISLAMIENTO POR EMPRESA
-            if (empresaId.HasValue)
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
-
-            // empresaId (opcional) valida que el periodo pertenezca a la empresa activa
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor");
             var asiento = await _service.GetAsientoTemporalSituacionFinancieraAsync(periodoId, empresaId);
             return Ok(asiento);
         }
@@ -78,15 +80,15 @@ public class ReportesContablesController : ControllerBase
     [HttpGet("libro-mayor")]
     public async Task<ActionResult<List<LibroMayorDto>>> GetLibroMayor(
         [FromQuery] int cuentaId,
+        [FromQuery] int empresaId,
         [FromQuery] DateTime? fechaInicio = null,
-        [FromQuery] DateTime? fechaFin = null,
-        [FromQuery] int? empresaId = null)
+        [FromQuery] DateTime? fechaFin = null)
     {
-        // AISLAMIENTO POR EMPRESA
-        if (empresaId.HasValue)
-            await _access.ValidarAccesoAsync(User, empresaId.Value);
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId,
+            "AdminEmpresa", "Contador", "Auditor");
 
-        // empresaId (opcional) acota los movimientos a la empresa activa
         var data = await _service.GetLibroMayorAsync(cuentaId, fechaInicio, fechaFin, empresaId);
         return Ok(data);
     }

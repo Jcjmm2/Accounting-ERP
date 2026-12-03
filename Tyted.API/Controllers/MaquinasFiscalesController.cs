@@ -18,7 +18,7 @@ namespace Tyted.API.Controllers
     /// </summary>
     [Route("api/maquinas-fiscales")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Cajero")]
+    [Authorize]
     public class MaquinasFiscalesController : ControllerBase
     {
         private readonly TytedContext _db;
@@ -48,7 +48,8 @@ namespace Tyted.API.Controllers
             if (empresaId <= 0) return BadRequest(new { message = "EmpresaId inválido." });
 
             // AISLAMIENTO POR EMPRESA
-            await _access.ValidarAccesoAsync(User, empresaId);
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
 
             // 1. Auto-registro de máquinas históricas presentes en ResumenesVentasFiscales
             var serialesRegistrados = await _db.MaquinasFiscales
@@ -150,7 +151,7 @@ namespace Tyted.API.Controllers
             if (dto.EmpresaId <= 0 || string.IsNullOrWhiteSpace(serial))
                 return BadRequest(new { message = "Debe indicar la empresa y el N° de Control de la máquina fiscal." });
 
-            await _access.ValidarAccesoAsync(User, dto.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa");
 
             var existe = await _db.MaquinasFiscales
                 .AnyAsync(m => m.EmpresaId == dto.EmpresaId && m.NumeroControl == serial);
@@ -184,7 +185,7 @@ namespace Tyted.API.Controllers
             var entidad = await _db.MaquinasFiscales.FindAsync(id);
             if (entidad == null) return NotFound(new { message = "Máquina fiscal no encontrada." });
 
-            await _access.ValidarAccesoAsync(User, entidad.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, entidad.EmpresaId, "AdminEmpresa");
 
             var serial = (dto.NumeroControl ?? "").Trim().ToUpper();
             if (string.IsNullOrWhiteSpace(serial))

@@ -7,6 +7,10 @@ namespace Tyted.API.Models
     public class CajaSesion
     {
         public int Id { get; set; }
+
+        [Required]
+        public int EmpresaId { get; set; }
+
         public DateTime FechaApertura { get; set; }
         public DateTime? FechaCierre { get; set; }
         public decimal MontoAperturaUSD { get; set; }

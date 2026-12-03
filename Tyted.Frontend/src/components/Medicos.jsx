@@ -20,7 +20,7 @@ const FORM_VACIO = {
 
 const Medicos = () => {
     const { API_URL, empresaActiva } = useContext(ConfigContext);
-    const empresaId = Number(empresaActiva?.id ?? 1);
+    const empresaId = Number(empresaActiva?.id ?? 0);
 
     const [medicos, setMedicos] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -58,6 +58,7 @@ const Medicos = () => {
     };
 
     useEffect(() => {
+        if (empresaId <= 0) return;
         cargarMedicos();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [empresaId]);

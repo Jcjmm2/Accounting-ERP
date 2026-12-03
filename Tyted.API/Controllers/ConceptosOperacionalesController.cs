@@ -15,7 +15,7 @@ namespace Tyted.API.Controllers
     /// </summary>
     [Route("api/conceptos-operacionales")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador,Cajero")]
+    [Authorize]
     public class ConceptosOperacionalesController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -113,19 +113,19 @@ namespace Tyted.API.Controllers
         // GET: api/conceptos-operacionales?empresaId=1&tipo=GASTO
         [HttpGet]
         public async Task<ActionResult<IEnumerable<ConceptoOperacional>>> GetConceptos(
-            [FromQuery] int? empresaId,
+            [FromQuery] int empresaId,
             [FromQuery] string? tipo)
         {
-            // AISLAMIENTO POR EMPRESA
-            if (empresaId.HasValue)
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
 
             var query = _context.ConceptosOperacionales
                 .AsNoTracking()
                 .AsQueryable();
 
-            if (empresaId.HasValue)
-                query = query.Where(c => c.EmpresaId == empresaId.Value);
+            query = query.Where(c => c.EmpresaId == empresaId);
 
             if (!string.IsNullOrWhiteSpace(tipo))
                 query = query.Where(c => c.TipoOperacion == tipo.ToUpper());
@@ -136,7 +136,6 @@ namespace Tyted.API.Controllers
         // POST: api/conceptos-operacionales/importar
         [HttpPost("importar")]
         [HttpPost("/api/Fiscal/ConceptosOperacionales/importar")]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
         public async Task<IActionResult> ImportarConceptos([FromBody] ImportarConceptosRequest request)
         {
             if (request is null || request.EmpresaOrigenId <= 0 || request.EmpresaDestinoId <= 0)
@@ -145,8 +144,8 @@ namespace Tyted.API.Controllers
             if (request.EmpresaOrigenId == request.EmpresaDestinoId)
                 return BadRequest(new { message = "La empresa origen y la empresa destino deben ser distintas." });
 
-            await _access.ValidarAccesoAsync(User, request.EmpresaOrigenId);
-            await _access.ValidarAccesoAsync(User, request.EmpresaDestinoId);
+            await _access.ValidarAccesoYRolAsync(User, request.EmpresaOrigenId, "AdminEmpresa");
+            await _access.ValidarAccesoYRolAsync(User, request.EmpresaDestinoId, "AdminEmpresa");
 
             var origen = await _context.ConceptosOperacionales
                 .AsNoTracking()
@@ -242,19 +241,19 @@ namespace Tyted.API.Controllers
             if (concepto == null) return NotFound();
 
             // AISLAMIENTO POR EMPRESA: la empresa se toma de la fila en BD.
-            await _access.ValidarAccesoAsync(User, concepto.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, concepto.EmpresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
             return concepto;
         }
 
         // POST: api/conceptos-operacionales
         [HttpPost]
-        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<ActionResult<ConceptoOperacional>> PostConcepto(ConceptoOperacional concepto)
         {
             if (concepto is null || string.IsNullOrWhiteSpace(concepto.NombreConcepto))
                 return BadRequest(new { message = "El nombre del concepto es obligatorio." });
 
-            await _access.ValidarAccesoAsync(User, concepto.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, concepto.EmpresaId, "AdminEmpresa", "Contador");
 
             concepto.TipoOperacion = (concepto.TipoOperacion ?? "GASTO").ToUpper();
             if (!TiposValidos.Contains(concepto.TipoOperacion))
@@ -285,7 +284,6 @@ namespace Tyted.API.Controllers
 
         // PUT: api/conceptos-operacionales/5
         [HttpPut("{id}")]
-        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<IActionResult> PutConcepto(int id, ConceptoOperacional datos)
         {
             var concepto = await _context.ConceptosOperacionales.FindAsync(id);
@@ -293,7 +291,7 @@ namespace Tyted.API.Controllers
 
             // AISLAMIENTO POR EMPRESA (misma regla que GET/POST): la empresa se
             // toma de la fila en BD, nunca del payload del cliente.
-            await _access.ValidarAccesoAsync(User, concepto.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, concepto.EmpresaId, "AdminEmpresa", "Contador");
 
             concepto.NombreConcepto = datos.NombreConcepto?.Trim() ?? concepto.NombreConcepto;
             concepto.CuentaContable = datos.CuentaContable?.Trim() ?? concepto.CuentaContable;
@@ -347,14 +345,13 @@ namespace Tyted.API.Controllers
 
         // DELETE: api/conceptos-operacionales/5 (bloqueado si ya está en uso)
         [HttpDelete("{id}")]
-        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<IActionResult> DeleteConcepto(int id)
         {
             var concepto = await _context.ConceptosOperacionales.FindAsync(id);
             if (concepto == null) return NotFound();
 
             // AISLAMIENTO POR EMPRESA: la empresa se toma de la fila en BD.
-            await _access.ValidarAccesoAsync(User, concepto.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, concepto.EmpresaId, "AdminEmpresa", "Contador");
 
             var enUso = await _context.Gastos.AnyAsync(g => g.ConceptoOperacionalId == id)
                 || await _context.VentasDetalle.AnyAsync(d => d.ConceptoOperacionalId == id);
@@ -376,13 +373,12 @@ namespace Tyted.API.Controllers
         // administrador puede reasignarla desde el panel.
         // -------------------------------------------------------------------------
         [HttpPost("seed-islr")]
-        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<IActionResult> SeedIslr([FromQuery] int empresaId)
         {
             if (empresaId <= 0)
                 return BadRequest(new { message = "Indique la empresa (empresaId)." });
 
-            await _access.ValidarAccesoAsync(User, empresaId);
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador");
 
             var cuentaDefault = _config["Contabilidad:Mapping:IslrRetenidoPorPagar"] ?? "2.1.1.02";
 
@@ -442,9 +438,10 @@ namespace Tyted.API.Controllers
         }
 
         [HttpPut("ut-vigente")]
-        [Authorize(Roles = "AdministradorSistema,Administrador,Contador")]
         public async Task<IActionResult> SetUtVigente([FromBody] ActualizarUtVigenteRequest request)
         {
+            if (!await _access.EsAdminSistemaAsync(User))
+                return Forbid();
             if (request is null || request.Valor <= 0)
                 return BadRequest(new { message = "Indique el valor de la Unidad Tributaria vigente (mayor a cero)." });
 

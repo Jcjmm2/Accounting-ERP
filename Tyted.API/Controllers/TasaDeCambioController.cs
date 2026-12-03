@@ -18,11 +18,16 @@ namespace Tyted.API.Controllers
     {
         private readonly TytedContext _context;
         private readonly BcvTasaService _bcv;
+        private readonly EmpresaAccessService _access;
 
-        public TasaDeCambioController(TytedContext context, BcvTasaService bcvService)
+        public TasaDeCambioController(
+            TytedContext context,
+            BcvTasaService bcvService,
+            EmpresaAccessService access)
         {
             _context = context;
             _bcv = bcvService;
+            _access = access;
         }
 
         private DateTime GetVenezuelaTime()
@@ -34,10 +39,17 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet]
-        [AllowAnonymous]
-        public async Task<ActionResult<IEnumerable<TasaDeCambio>>> GetHistorial()
+        [Authorize]
+        public async Task<ActionResult<IEnumerable<TasaDeCambio>>> GetHistorial([FromQuery] int empresaId)
         {
-            return await _context.TasaDeCambio.OrderByDescending(t => t.FechaVigencia).ToListAsync();
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
+            return await _context.TasaDeCambio
+                .Where(t => t.EmpresaId == empresaId || t.EmpresaId == null)
+                .OrderByDescending(t => t.FechaVigencia)
+                .ToListAsync();
         }
 
         [HttpPost("registrar-nueva-tasa")]
@@ -45,8 +57,21 @@ namespace Tyted.API.Controllers
         public async Task<IActionResult> RegistrarTasa([FromBody] TasaRegistroDTO modelo)
         {
             // Validación de entrada para evitar registros en cero
-            if (modelo == null || modelo.ValorTasa <= 0) 
+            if (modelo == null || modelo.ValorTasa <= 0)
                 return BadRequest("Tasa inválida");
+            if (modelo.EmpresaId.HasValue)
+            {
+                if (modelo.EmpresaId.Value <= 0)
+                    return BadRequest("empresaId debe ser mayor que cero.");
+                await _access.ValidarAccesoYRolAsync(User, modelo.EmpresaId.Value, "AdminEmpresa");
+            }
+            else if (!await _access.EsAdminSistemaAsync(User))
+            {
+                return Forbid();
+            }
+            if (string.Equals(modelo.NombreTasa, "USDT", StringComparison.OrdinalIgnoreCase)
+                && !modelo.EmpresaId.HasValue)
+                return BadRequest("Una tasa USDT debe pertenecer a una empresa.");
 
             var nuevaTasa = new TasaDeCambio
             {
@@ -59,9 +84,9 @@ namespace Tyted.API.Controllers
                 NombreTasa = modelo.NombreTasa ?? "General",
                 MonedaOrigen = "USD",
                 MonedaDestino = modelo.MonedaDestino ?? "VES",
-                UsuarioRegistro = modelo.Usuario ?? "Admin_POS",
+                UsuarioRegistro = User.Identity?.Name ?? "Usuario",
                 FechaRegistro = DateTime.UtcNow,
-                EmpresaId = modelo.EmpresaId ?? 0
+                EmpresaId = modelo.EmpresaId
             };
 
             _context.TasaDeCambio.Add(nuevaTasa);
@@ -70,7 +95,7 @@ namespace Tyted.API.Controllers
             // Solo sincronizamos el inventario completo si la tasa es la base USDT
             if (nuevaTasa.NombreTasa.ToUpper() == "USDT")
             {
-                await SincronizarPreciosVes(nuevaTasa.Tasa);
+                await SincronizarPreciosVes(nuevaTasa.Tasa, nuevaTasa.EmpresaId.Value);
             }
 
             return Ok(new { 
@@ -81,20 +106,23 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("ultima")]
-        [AllowAnonymous]
-        public async Task<IActionResult> GetUltimaTasa([FromQuery] int? empresaId)
+        [Authorize]
+        public async Task<IActionResult> GetUltimaTasa([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoAsync(User, empresaId);
             // Tasa global de arranque: último registro activo de la empresa (o global)
             // entre BCV y USDT, ordenado por FechaVigencia/Id desc. Ya no restringe a
             // USDT, para que la tasa BCV guardada no se pierda al recargar la app.
             var query = _context.TasaDeCambio
                 .Where(t => t.Tasa > 0 && (t.NombreTasa == "BCV" || t.NombreTasa == "USDT"));
 
-            if (empresaId.HasValue && empresaId.Value > 0)
-                query = query.Where(t => t.EmpresaId == empresaId.Value || t.EmpresaId == null || t.EmpresaId == 0);
+            query = query.Where(t => t.EmpresaId == empresaId || t.EmpresaId == null);
 
             var tasaActual = await query
                 .OrderByDescending(t => t.FechaVigencia)
+                .ThenByDescending(t => t.EmpresaId == empresaId)
                 .ThenByDescending(t => t.IdTasa)
                 .FirstOrDefaultAsync();
 
@@ -206,12 +234,14 @@ namespace Tyted.API.Controllers
         }
 
         [HttpPost("importar-historico-bcv")]
-        [Authorize(Roles = "AdministradorSistema,Administrador,Analista")]
+        [Authorize]
         public async Task<IActionResult> ImportarHistoricoBcv(
             [FromQuery] DateTime? desde,
             [FromQuery] DateTime? hasta,
             [FromBody] RangoHistoricoDto? body)
         {
+            if (!await _access.EsAdminSistemaAsync(User))
+                return Forbid();
             var hoyVzla = DateTime.UtcNow.AddHours(-4).Date;
             var mesInicioTrimestre = ((hoyVzla.Month - 1) / 3) * 3 + 1;
 
@@ -309,13 +339,17 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("comparativa-compras")]
-        [AllowAnonymous]
-        public async Task<IActionResult> GetComparativa()
+        [Authorize]
+        public async Task<IActionResult> GetComparativa([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor");
             try 
             {
                 var listaTasas = await _context.TasaDeCambio
-                    .Where(t => t.Tasa > 0)
+                    .Where(t => t.Tasa > 0 && (t.EmpresaId == empresaId || t.EmpresaId == null))
                     .OrderByDescending(t => t.FechaVigencia)
                     .Take(15)
                     .ToListAsync();
@@ -337,9 +371,11 @@ namespace Tyted.API.Controllers
             }
         }
 
-        private async Task SincronizarPreciosVes(decimal tasa)
+        private async Task SincronizarPreciosVes(decimal tasa, int empresaId)
         {
-            var unidades = await _context.ProductosUnidad.ToListAsync();
+            var unidades = await _context.ProductosUnidad
+                .Where(u => u.Producto.EmpresaId == empresaId)
+                .ToListAsync();
             foreach (var u in unidades)
             {
                 u.CostoUnitarioMonedaExt = u.CostoUnitarioMonedaBase * tasa;

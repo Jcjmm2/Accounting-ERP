@@ -134,7 +134,7 @@ namespace Tyted.API.Services
             //     que sembrarlas).
             var empresaModelo = context.Empresa.FirstOrDefault(e => e.RIF == "J-12345678-9")
                 ?? context.Empresa.OrderBy(e => e.Id).FirstOrDefault();
-            if (empresaModelo != null && !context.EmpresaConfigs.Any(c => c.Clave == "EmpresaModeloId"))
+            if (empresaModelo != null && !context.EmpresaConfigs.Any(c => c.EmpresaId == null && c.Clave == "EmpresaModeloId"))
             {
                 context.EmpresaConfigs.Add(new EmpresaConfig
                 {
@@ -143,7 +143,7 @@ namespace Tyted.API.Services
                     Descripcion = "Empresa modelo/plantilla: se asigna por defecto a los usuarios nuevos."
                 });
             }
-            if (!context.EmpresaConfigs.Any(c => c.Clave == "ModoImpresionFactura"))
+            if (!context.EmpresaConfigs.Any(c => c.EmpresaId == null && c.Clave == "ModoImpresionFactura"))
             {
                 context.EmpresaConfigs.Add(new EmpresaConfig
                 {

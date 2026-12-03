@@ -5,8 +5,8 @@ namespace Tyted.API.Services
 {
     public interface IReportService
     {
-        Task<byte[]> GenerarExcelMargenesAsync();
-        Task<byte[]> GenerarPdfCierreCajaAsync(DateTime fecha);
-        Task<byte[]> GenerarExcelInventarioValoradoAsync();
+        Task<byte[]> GenerarExcelMargenesAsync(int empresaId);
+        Task<byte[]> GenerarPdfCierreCajaAsync(DateTime fecha, int empresaId);
+        Task<byte[]> GenerarExcelInventarioValoradoAsync(int empresaId);
     }
 }

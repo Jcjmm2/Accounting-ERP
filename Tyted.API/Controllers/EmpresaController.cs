@@ -83,7 +83,6 @@ namespace Tyted.API.Controllers
         /// que trabajo"). Un Administrador (no Sistema) sólo ve aquí las suyas.
         /// </summary>
         [HttpGet("todas")]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
         public async Task<ActionResult<IEnumerable<Empresa>>> GetTodasLasEmpresas()
         {
             var usuarioId = _access.GetUsuarioId(User);
@@ -96,6 +95,22 @@ namespace Tyted.API.Controllers
                 query = query.Where(e => permitidas.Contains(e.Id));
 
             var empresas = await query.OrderBy(e => e.RazonSocial).ToListAsync();
+            if (!await _access.EsAdminSistemaAsync(User))
+            {
+                var administrables = new List<Empresa>();
+                foreach (var empresa in empresas)
+                {
+                    try
+                    {
+                        await _access.ValidarAccesoYRolAsync(User, empresa.Id, "AdminEmpresa");
+                        administrables.Add(empresa);
+                    }
+                    catch (ForbiddenAccessException)
+                    {
+                    }
+                }
+                empresas = administrables;
+            }
             return Ok(empresas);
         }
 
@@ -111,9 +126,10 @@ namespace Tyted.API.Controllers
         {
             var usuarioId = _access.GetUsuarioId(User);
             if (usuarioId == null) return Unauthorized();
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
 
-            if (!await _access.TieneAccesoAsync(usuarioId.Value, empresaId))
-                return Forbid();
+            await _access.ValidarAccesoAsync(User, empresaId);
 
             var rolGlobal = await _context.Usuarios
                 .AsNoTracking()
@@ -155,12 +171,12 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("contexto")]
-        public async Task<ActionResult<object>> GetContexto([FromQuery] int? empresaId)
+        public async Task<ActionResult<object>> GetContexto([FromQuery] int empresaId)
         {
-            if (!empresaId.HasValue)
+            if (empresaId <= 0)
                 return BadRequest(new { message = "Indique la empresa (empresaId)." });
 
-            var empresa = await _context.Empresa.FirstOrDefaultAsync(e => e.Id == empresaId.Value);
+            var empresa = await _context.Empresa.FirstOrDefaultAsync(e => e.Id == empresaId);
 
             if (empresa == null)
             {
@@ -182,7 +198,6 @@ namespace Tyted.API.Controllers
         }
 
         [HttpPut("configuracion")]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
         public async Task<IActionResult> UpdateEmpresa([FromBody] Empresa empresa)
         {
             if (empresa == null)
@@ -211,21 +226,16 @@ namespace Tyted.API.Controllers
                 empresa.FormatoEmision = "FORMA_LIBRE";
             }
 
+            if (empresa.Id <= 0)
+                return BadRequest("Debe indicar una empresa existente.");
+
             var empresaExistente = await _context.Empresa.FindAsync(empresa.Id);
 
             if (empresaExistente == null)
-            {
-                if (empresa.Id <= 0)
-                {
-                    _context.Empresa.Add(empresa);
-                }
-                else
-                {
-                    _context.Empresa.Add(empresa);
-                }
-            }
+                return NotFound("La empresa no existe.");
             else
             {
+                await _access.ValidarAccesoYRolAsync(User, empresaExistente.Id, "AdminEmpresa");
                 _context.Entry(empresaExistente).CurrentValues.SetValues(empresa);
             }
 
@@ -244,21 +254,40 @@ namespace Tyted.API.Controllers
 
         // Obtener todas las configuraciones (útil para una pantalla de ajustes)
         [HttpGet("ajustes")]
-        public async Task<ActionResult<IEnumerable<EmpresaConfig>>> GetAjustes()
+        public async Task<ActionResult<IEnumerable<EmpresaConfig>>> GetAjustes([FromQuery] int empresaId)
         {
-            return await _context.EmpresaConfigs.ToListAsync();
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoAsync(User, empresaId);
+            return await _context.EmpresaConfigs
+                .Where(c => c.EmpresaId == empresaId || c.EmpresaId == null)
+                .OrderByDescending(c => c.EmpresaId == empresaId)
+                .ToListAsync();
         }
 
         // Actualizar una configuración específica por su Clave
         [HttpPut("ajustes/{clave}")]
-        [Authorize(Roles = "AdministradorSistema,Administrador")]
-        public async Task<IActionResult> UpdateAjuste(string clave, [FromBody] string nuevoValor)
+        public async Task<IActionResult> UpdateAjuste(
+            string clave,
+            [FromBody] string nuevoValor,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa");
             var config = await _context.EmpresaConfigs
-                .FirstOrDefaultAsync(c => c.Clave == clave);
+                .FirstOrDefaultAsync(c => c.Clave == clave && c.EmpresaId == empresaId);
 
-            if (config == null) 
-                return NotFound($"La configuración '{clave}' no existe.");
+            if (config == null)
+            {
+                config = new EmpresaConfig
+                {
+                    EmpresaId = empresaId,
+                    Clave = clave,
+                    Valor = nuevoValor
+                };
+                _context.EmpresaConfigs.Add(config);
+            }
 
             // Validaciones específicas para el Modo de Impresión
             if (clave == "ModoImpresionFactura")
@@ -280,11 +309,33 @@ namespace Tyted.API.Controllers
         }
         // --- NUEVO MÉTODO PARA CREAR EMPRESAS ---
     [HttpPost]
-    [Authorize(Roles = "AdministradorSistema,Administrador")]
     public async Task<ActionResult<Empresa>> CreateEmpresa([FromBody] Empresa empresa)
     {
         if (empresa == null)
             return BadRequest("La información de la empresa es requerida.");
+
+        var creadorId = _access.GetUsuarioId(User);
+        if (!creadorId.HasValue)
+            return Unauthorized();
+
+        if (!await _access.EsAdminSistemaAsync(User))
+        {
+            var empresasDelCreador = await _access.EmpresasPermitidasAsync(creadorId.Value) ?? new List<int>();
+            var puedeCrear = false;
+            foreach (var empresaId in empresasDelCreador)
+            {
+                try
+                {
+                    await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa");
+                    puedeCrear = true;
+                    break;
+                }
+                catch (ForbiddenAccessException)
+                {
+                }
+            }
+            if (!puedeCrear) return Forbid();
+        }
 
         // VALIDACIÓN DEL PERFIL DE ENTORNO (default: CONTABLE para no romper el
         // comportamiento de las empresas históricas).
@@ -316,6 +367,15 @@ namespace Tyted.API.Controllers
             return BadRequest("Ya existe una empresa registrada con ese RIF.");
 
         _context.Empresa.Add(empresa);
+        await _context.SaveChangesAsync();
+
+        _context.UsuariosEmpresas.Add(new UsuarioEmpresa
+        {
+            UsuarioId = creadorId.Value,
+            EmpresaId = empresa.Id,
+            RolEnEmpresa = "AdminEmpresa",
+            Activo = true
+        });
         await _context.SaveChangesAsync();
 
         return Ok(empresa);

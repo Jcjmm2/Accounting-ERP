@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Tyted.API.Models;
 using Tyted.API.Services;
 
@@ -14,30 +13,30 @@ namespace Tyted.API.Controllers;
 /// </summary>
 [Route("api/retenciones-islr")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista,Comprador")]
+[Authorize]
 public class RetencionIslrController : ControllerBase
 {
     private readonly RetencionIslrService _service;
     private readonly EmpresaAccessService _access;
-    private readonly Tyted.API.Data.TytedContext _context;
 
-    public RetencionIslrController(RetencionIslrService service, EmpresaAccessService access, Tyted.API.Data.TytedContext context)
+    public RetencionIslrController(RetencionIslrService service, EmpresaAccessService access)
     {
         _service = service;
         _access = access;
-        _context = context;
     }
 
     /// <summary>Retenciones ISLR del periodo/empresa activos (filtros opcionales).</summary>
     [HttpGet]
     public async Task<ActionResult<List<RetencionIslrEmitida>>> GetRetenciones(
-        [FromQuery] int? empresaId,
+        [FromQuery] int empresaId,
         [FromQuery] DateTime? fechaInicio,
         [FromQuery] DateTime? fechaFin)
     {
         // AISLAMIENTO POR EMPRESA: si se pide una empresa concreta, validar acceso.
-        if (empresaId.HasValue)
-            await _access.ValidarAccesoAsync(User, empresaId.Value);
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId,
+            "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
 
         var lista = await _service.GetListAsync(empresaId, fechaInicio, fechaFin);
         return Ok(lista);
@@ -56,7 +55,7 @@ public class RetencionIslrController : ControllerBase
         if (request.PorcentajeRetencion <= 0)
             return BadRequest(new { message = "Indique el porcentaje de retención de ISLR." });
 
-        await _access.ValidarAccesoAsync(User, request.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, request.EmpresaId, "AdminEmpresa", "Contador", "AlmacenCompras");
 
         try
         {
@@ -90,7 +89,7 @@ public class RetencionIslrController : ControllerBase
         var retencion = await _service.GetPorIdAsync(id);
         if (retencion == null) return NotFound(new { message = "La retención de ISLR no existe." });
 
-        await _access.ValidarAccesoAsync(User, retencion.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, retencion.EmpresaId, "AdminEmpresa", "Contador");
 
         try
         {
@@ -114,7 +113,7 @@ public class RetencionIslrController : ControllerBase
         var retencion = await _service.GetPorIdAsync(id);
         if (retencion == null) return NotFound(new { message = "La retención de ISLR no existe." });
 
-        await _access.ValidarAccesoAsync(User, retencion.EmpresaId);
+        await _access.ValidarAccesoYRolAsync(User, retencion.EmpresaId, "AdminEmpresa", "Contador");
 
         try
         {
@@ -129,12 +128,11 @@ public class RetencionIslrController : ControllerBase
     }
 
     /// <summary>Id real del usuario autenticado (auditoría y comprobantes).</summary>
-    private async Task<int> ObtenerUsuarioIdAsync()
+    private Task<int> ObtenerUsuarioIdAsync()
     {
-        var nombre = User.Identity?.Name;
-        if (string.IsNullOrEmpty(nombre)) return 1;
-        var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
-        return usuario?.Id ?? 1;
+        var usuarioId = _access.GetUsuarioId(User)
+            ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+        return Task.FromResult(usuarioId);
     }
 }
 

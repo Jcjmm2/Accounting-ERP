@@ -10,7 +10,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Comprador,Cajero,Analista")]
+    [Authorize]
     public class ProductosController : ControllerBase
     {
         private readonly TytedContext _context;
@@ -25,16 +25,19 @@ namespace Tyted.API.Controllers
 
         // GET: api/Productos
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<Producto>>> GetProductos([FromQuery] int? empresaId, [FromQuery] bool soloInventariables = false)
+        public async Task<ActionResult<IEnumerable<Producto>>> GetProductos([FromQuery] int empresaId, [FromQuery] bool soloInventariables = false)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
             var query = _context.Productos
                 .Include(p => p.Categoria)
                 .Include(p => p.TasaIVA)
                 .Include(p => p.UnidadesDeVenta)
                 .AsQueryable();
 
-            if (empresaId.HasValue)
-                query = query.Where(p => p.EmpresaId == empresaId.Value);
+            query = query.Where(p => p.EmpresaId == empresaId);
 
             if (soloInventariables)
                 query = query.Where(p => p.ControlaInventario && p.NaturalezaItem == "PRODUCTO");
@@ -44,16 +47,18 @@ namespace Tyted.API.Controllers
 
         // GET: api/Productos/5
         [HttpGet("{id}")]
-        public async Task<ActionResult<Producto>> GetProducto(string id)
+        public async Task<ActionResult<Producto>> GetProducto(string id, [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
             var producto = await _context.Productos
                 .Include(p => p.UnidadesDeVenta)
                 .Include(p => p.Categoria)
-                .FirstOrDefaultAsync(p => p.CodigoProd == id);
+                .FirstOrDefaultAsync(p => p.CodigoProd == id && p.EmpresaId == empresaId);
 
             if (producto == null) return NotFound();
-
-            await _access.ValidarAccesoAsync(User, producto.EmpresaId);
 
             return producto;
         }
@@ -80,14 +85,20 @@ namespace Tyted.API.Controllers
             if (!producto.ConceptoOperacionalId.HasValue)
                 return BadRequest("ConceptoOperacionalId es obligatorio.");
 
-            await _access.ValidarAccesoAsync(User, producto.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, producto.EmpresaId, "AdminEmpresa", "AlmacenCompras");
+            if (!await _context.Categorias.AnyAsync(c =>
+                    c.IdCategoria == producto.IdCategoria && c.EmpresaId == producto.EmpresaId))
+                return BadRequest("La categoría no pertenece a la empresa activa.");
+            if (!await _context.ConceptosOperacionales.AnyAsync(c =>
+                    c.Id == producto.ConceptoOperacionalId && c.EmpresaId == producto.EmpresaId))
+                return BadRequest("El concepto operacional no pertenece a la empresa activa.");
 
             // Si tu línea 51 era algo como _context.Productos.Add(producto), 
             // ahora no fallará porque verificamos el nulo antes.
             _context.Productos.Add(producto);
             await _context.SaveChangesAsync();
 
-            return CreatedAtAction("GetProducto", new { id = producto.CodigoProd }, producto);
+            return CreatedAtAction("GetProducto", new { id = producto.CodigoProd, empresaId = producto.EmpresaId }, producto);
         }
 
         // PUT: api/Productos/5
@@ -99,7 +110,9 @@ namespace Tyted.API.Controllers
             // AISLAMIENTO POR EMPRESA: se valida sobre el producto existente.
             var existente = await _context.Productos.AsNoTracking().FirstOrDefaultAsync(p => p.CodigoProd == id);
             if (existente == null) return NotFound();
-            await _access.ValidarAccesoAsync(User, existente.EmpresaId);
+            await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "AlmacenCompras");
+            if (producto.EmpresaId != existente.EmpresaId)
+                return BadRequest("No se puede cambiar la empresa del producto.");
 
             // 1. Limpiamos navegaciones para evitar Error 500
             producto.Categoria = null;
@@ -139,14 +152,15 @@ namespace Tyted.API.Controllers
                 .FirstOrDefaultAsync(p => p.CodigoProd == id);
 
             if (producto == null) return NotFound(new { message = "El producto no existe." });
+            await _access.ValidarAccesoYRolAsync(User, producto.EmpresaId, "AdminEmpresa", "AlmacenCompras");
 
             try
             {
                 // 2. VALIDACIÓN DE SEGURIDAD: 
                 // Verificamos si existen registros en Compras o Ventas (ajusta los nombres de tablas según tu contexto)
                 // Usamos AnyAsync para que sea ultra rápido
-                bool tieneVentas = await _context.VentasDetalle.AnyAsync(v => v.CodigoProd == id);
-                bool tieneCompras = await _context.ComprasDetalle.AnyAsync(c => c.CodigoProd == id);
+                bool tieneVentas = await _context.VentasDetalle.AnyAsync(v => v.CodigoProd == id && v.Venta.EmpresaId == producto.EmpresaId);
+                bool tieneCompras = await _context.ComprasDetalle.AnyAsync(c => c.CodigoProd == id && c.Compra.EmpresaId == producto.EmpresaId);
                 // Si manejas una tabla de movimientos de inventario general (Kardex), revísala también:
                 // bool tieneKardex = await _context.Kardex.AnyAsync(k => k.CodigoProd == id);
 
@@ -175,13 +189,19 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("buscar-pos/{codigoBarras}")]
-        public async Task<IActionResult> BuscarProductoPOS(string codigoBarras, [FromQuery] decimal tasaDelDia)
+        public async Task<IActionResult> BuscarProductoPOS(
+            string codigoBarras,
+            [FromQuery] decimal tasaDelDia,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "FacturacionCaja", "AlmacenCompras");
             // 1. Buscamos la unidad que coincida con el código de barras
             // Incluimos el Producto maestro para tener la descripción y el StockActual
             var unidad = await _context.ProductosUnidad
                 .Include(u => u.Producto)
-                .FirstOrDefaultAsync(u => u.CodigoBarras == codigoBarras);
+                .FirstOrDefaultAsync(u => u.CodigoBarras == codigoBarras && u.Producto.EmpresaId == empresaId);
 
             if (unidad == null)
                 return NotFound(new { message = "Producto no encontrado con ese código de barras." });
@@ -191,7 +211,7 @@ namespace Tyted.API.Controllers
             // 2. Buscamos TODAS las presentaciones de ese mismo producto 
             // Para que el cajero pueda elegir (Caja, Detal, etc.)
             var todasLasUnidades = await _context.ProductosUnidad
-                .Where(u => u.CodigoProd == producto.CodigoProd)
+                .Where(u => u.CodigoProd == producto.CodigoProd && u.Producto.EmpresaId == empresaId)
                 .ToListAsync();
 
             // 3. Construimos la respuesta con los precios calculados en VES
@@ -216,8 +236,14 @@ namespace Tyted.API.Controllers
         }
 
         [HttpPut("ActualizarPreciosMasivo")]
-        public async Task<IActionResult> ActualizarPreciosMasivo([FromBody] List<ActualizarPrecioDTO> preciosDto)
+        public async Task<IActionResult> ActualizarPreciosMasivo(
+            [FromBody] List<ActualizarPrecioDTO> preciosDto,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "AlmacenCompras");
+
             // 1. Validación de entrada
             if (preciosDto == null || !preciosDto.Any())
             {
@@ -226,8 +252,10 @@ namespace Tyted.API.Controllers
 
             // 2. Obtener tasa para sincronizar Bolívares (VES)
             var tasaObj = await _context.TasaDeCambio
-                .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES")
-                .OrderByDescending(t => t.FechaVigencia)
+                .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                    && (t.EmpresaId == empresaId || t.EmpresaId == null))
+                .OrderByDescending(t => t.EmpresaId == empresaId)
+                .ThenByDescending(t => t.FechaVigencia)
                 .FirstOrDefaultAsync();
 
             decimal valorTasa = tasaObj?.Tasa ?? 1.0m;
@@ -237,7 +265,10 @@ namespace Tyted.API.Controllers
             {
                 foreach (var item in preciosDto)
                 {
-                    var unidad = await _context.ProductosUnidad.FindAsync(item.IdProductoUnidad);
+                    var unidad = await _context.ProductosUnidad
+                        .Include(u => u.Producto)
+                        .FirstOrDefaultAsync(u => u.IdProductoUnidad == item.IdProductoUnidad
+                            && u.Producto.EmpresaId == empresaId);
 
                     if (unidad != null)
                     {
@@ -253,7 +284,7 @@ namespace Tyted.API.Controllers
                         unidad.Precio3MonedaExt = Math.Round(item.Precio3 * valorTasa, 2);
 
                         // C. Sincronizar con el Costo del Producto Maestro (Importante para reportes de utilidad)
-                        var maestro = await _context.Productos.FindAsync(unidad.CodigoProd);
+                        var maestro = unidad.Producto;
                         if (maestro != null)
                         {
                             unidad.CostoUnitarioMonedaBase = maestro.CostoUnitarioBase;
@@ -281,12 +312,16 @@ namespace Tyted.API.Controllers
         
         // GET: api/Productos/stock-critico
         [HttpGet("stock-critico")]
-        public async Task<ActionResult> GetStockCritico()
+        public async Task<ActionResult> GetStockCritico([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
             // Buscamos productos donde el stock actual sea igual o menor al mínimo
             // Excluimos servicios si tienes (ej. productos que no manejan stock)
             var productosCriticos = await _context.Productos
-                .Where(p => p.StockActual <= p.StockMinimo)
+                .Where(p => p.EmpresaId == empresaId && p.StockActual <= p.StockMinimo)
                 .Select(p => new {
                     p.CodigoProd,
                     p.Descripcion,
@@ -309,22 +344,24 @@ namespace Tyted.API.Controllers
         }
         
         [HttpGet("buscar")]
-        public async Task<IActionResult> Buscar([FromQuery] string termino, [FromQuery] decimal tasaDelDia)
+        public async Task<IActionResult> Buscar(
+            [FromQuery] string termino,
+            [FromQuery] decimal tasaDelDia,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
             if (string.IsNullOrWhiteSpace(termino)) return BadRequest("El término de búsqueda está vacío.");
 
             try
             {
-                // AISLAMIENTO MULTIEMPRESA: limitar la búsqueda a las empresas
-                // permitidas del usuario (null => AdministradorSistema, todas).
-                var usuarioId = _access.GetUsuarioId(User);
-                var permitidas = usuarioId == null ? null : await _access.EmpresasPermitidasAsync(usuarioId.Value);
-
                 // Unificamos la lógica: traemos la unidad, el producto maestro y la tasa de IVA
                 var resultados = await _context.ProductosUnidad
                     .Include(u => u.Producto)
                         .ThenInclude(p => p.TasaIVA)
-                    .Where(u => (permitidas == null || permitidas.Contains(u.Producto.EmpresaId)) &&
+                    .Where(u => u.Producto.EmpresaId == empresaId &&
                                 (u.Producto.Descripcion.Contains(termino) || 
                                 u.NombreUnidad.Contains(termino) || 
                                 u.CodigoBarras == termino ||
@@ -363,8 +400,13 @@ namespace Tyted.API.Controllers
         }
 
         [HttpPost]
-        public async Task<ActionResult<UnidadMedida>> PostUnidad(UnidadMedida unidad)
+        public async Task<ActionResult<UnidadMedida>> PostUnidad(
+            UnidadMedida unidad,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa");
             _context.UnidadesMedida.Add(unidad);
             await _context.SaveChangesAsync();
             return Ok(unidad);
@@ -375,12 +417,15 @@ namespace Tyted.API.Controllers
         {
             // 1. Evitar que el servidor explote si el DTO llega mal
             if (dto == null) return BadRequest(new { message = "Los datos enviados son inválidos o están incompletos." });
+            if (dto.EmpresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "AlmacenCompras");
 
             try
             {
                 var producto = await _context.Productos
                     .Include(p => p.UnidadesDeVenta)
-                    .FirstOrDefaultAsync(p => p.CodigoProd == dto.CodigoProd);
+                    .FirstOrDefaultAsync(p => p.CodigoProd == dto.CodigoProd && p.EmpresaId == dto.EmpresaId);
 
                 if (producto == null) return NotFound(new { message = $"Producto {dto.CodigoProd} no encontrado." });
 
@@ -403,11 +448,17 @@ namespace Tyted.API.Controllers
                 if (!new[] { "PRODUCTO", "SERVICIO", "HONORARIO", "HOSPEDAJE", "COMIDA" }.Contains(naturaleza))
                     return BadRequest(new { message = "NaturalezaItem no válida." });
 
-                producto.EmpresaId = dto.EmpresaId > 0 ? dto.EmpresaId : producto.EmpresaId;
+                if (!await _context.Categorias.AnyAsync(c =>
+                        c.IdCategoria == dto.IdCategoria && c.EmpresaId == producto.EmpresaId))
+                    return BadRequest(new { message = "La categoría no pertenece a la empresa activa." });
                 producto.NaturalezaItem = naturaleza;
                 producto.ControlaInventario = naturaleza == "PRODUCTO";
                 producto.EsServicio = naturaleza != "PRODUCTO";
                 producto.ConceptoOperacionalId = dto.ConceptoOperacionalId;
+                if (dto.ConceptoOperacionalId.HasValue &&
+                    !await _context.ConceptosOperacionales.AnyAsync(c =>
+                        c.Id == dto.ConceptoOperacionalId.Value && c.EmpresaId == producto.EmpresaId))
+                    return BadRequest(new { message = "El concepto operacional no pertenece a la empresa activa." });
                 producto.CostoServicioBase = dto.CostoServicioBase;
                 producto.PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto;
 
@@ -415,8 +466,10 @@ namespace Tyted.API.Controllers
 
                 // 3. Tasa para precios
                 var tasaActual = await _context.TasaDeCambio
-                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES")
-                    .OrderByDescending(t => t.FechaVigencia)
+                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                        && (t.EmpresaId == producto.EmpresaId || t.EmpresaId == null))
+                    .OrderByDescending(t => t.EmpresaId == producto.EmpresaId)
+                    .ThenByDescending(t => t.FechaVigencia)
                     .Select(t => (decimal?)t.Tasa)
                     .FirstOrDefaultAsync() ?? 1.0m;
 

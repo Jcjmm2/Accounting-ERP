@@ -33,7 +33,8 @@ public class EmpresaAccessService
             ["Administrador"] = "AdminEmpresa",
             ["Cajero"] = "FacturacionCaja",
             ["Analista"] = "Auditor",
-            ["Comprador"] = "AlmacenCompras"
+            ["Comprador"] = "AlmacenCompras",
+            ["Almacen"] = "AlmacenCompras"
         };
 
     public EmpresaAccessService(TytedContext context)
@@ -51,8 +52,16 @@ public class EmpresaAccessService
     }
 
     /// <summary>True si el usuario autenticado tiene el rolAdministradorSistema.</summary>
-    public bool EsAdminSistema(ClaimsPrincipal user)
-        => user?.IsInRole("AdministradorSistema") == true;
+    public async Task<bool> EsAdminSistemaAsync(ClaimsPrincipal? user)
+    {
+        var usuarioId = GetUsuarioId(user ?? new ClaimsPrincipal());
+        if (!usuarioId.HasValue)
+            return false;
+
+        return await _context.Usuarios
+            .AsNoTracking()
+            .AnyAsync(u => u.Id == usuarioId.Value && u.Activo && u.Rol == "AdministradorSistema");
+    }
 
     /// <summary>
     /// IDs de empresas permitidas para el usuario. Devuelve null cuando es
@@ -67,8 +76,11 @@ public class EmpresaAccessService
             .AsNoTracking()
             .FirstOrDefaultAsync(u => u.Id == usuarioId);
 
+        if (usuario == null || !usuario.Activo)
+            return new List<int>();
+
         // AdministradorSistema: acceso total, sin depender de la tabla intermedia.
-        if (usuario != null && usuario.Rol == "AdministradorSistema")
+        if (usuario.Rol == "AdministradorSistema")
             return null;
 
         return await _context.UsuariosEmpresas
@@ -118,7 +130,7 @@ public class EmpresaAccessService
             await ValidarAccesoAsync(user, empresaId);
 
             // Superusuario: AdministradorSistema pasa sin chequear rol.
-            if (EsAdminSistema(user!)) return;
+            if (await EsAdminSistemaAsync(user)) return;
 
             var usuarioId = GetUsuarioId(user!)
                 ?? throw new ForbiddenAccessException("Token sin usuario válido.");

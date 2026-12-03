@@ -844,7 +844,7 @@ const _diferencia = totalUSD - totalPagadoUSD;
   const verificarEstadoCaja = async () => {
       const _token = localStorage.getItem("token");
       try {
-          const res = await fetch(`${API_URL}/Ventas/estado-caja`, {
+          const res = await fetch(`${API_URL}/Ventas/estado-caja?empresaId=${Number(empresaActiva?.id ?? 0)}`, {
               method: 'GET',
               headers: getAuthHeaders()
           });
@@ -1314,6 +1314,7 @@ return (
       <ModalApertura 
           isOpen={!cajaAbierta} 
           API_URL={API_URL} 
+          empresaId={empresaActiva?.id}
           onOpenSuccess={() => {
               setCajaAbierta(true);
               setTimeout(() => inputBusquedaRef.current?.focus(), 500);
@@ -1432,19 +1433,12 @@ const ModalHistorialVentas = ({ isOpen, onClose, API_URL, notificar, empresaId }
     }, [isOpen]);
 
     const handleAnular = async (id, numero) => {
-        const clave = prompt(`⚠️ SEGURIDAD: Ingrese clave de ADMINISTRADOR para anular la factura #${numero}:`);
-        
-        if (!clave) return;
-
         if (!window.confirm(`¿Confirmar anulación de la factura ${numero}? El stock será revertido.`)) return;
 
         try {
             const res = await fetch(`${API_URL}/Ventas/anular/${id}`, { 
                 method: 'POST', 
-                headers: {
-                    ...getAuthHeaders(),
-                    'X-Admin-Key': clave
-                }
+                headers: getAuthHeaders()
             });
             if (res.ok) {
                 notificar("Factura anulada y stock actualizado.", "success");

@@ -15,6 +15,12 @@ namespace Tyted.API.Services
 
         public async Task<NotaEntregaCompra> RegistrarEntradaAsync(NotaEntregaCompra nota)
         {
+            if (nota.EmpresaId <= 0)
+                throw new InvalidOperationException("empresaId es obligatorio.");
+            await _context.ValidarPeriodoAbiertoParaDocumentoAsync(nota.EmpresaId, nota.FechaRecepcion, "la nota de entrega");
+            if (!await _context.Proveedores.AnyAsync(p =>
+                p.CodigoProv == nota.ProveedorId && p.EmpresaId == nota.EmpresaId))
+                throw new InvalidOperationException("El proveedor no pertenece a la empresa indicada.");
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -24,9 +30,11 @@ namespace Tyted.API.Services
                 {
                     // 1. Buscamos el producto principal
                     var producto = await _context.Productos
-                        .FirstOrDefaultAsync(p => p.CodigoProd == item.CodigoProd);
+                        .FirstOrDefaultAsync(p => p.EmpresaId == nota.EmpresaId && p.CodigoProd == item.CodigoProd);
 
-                    if (producto != null)
+                    if (producto == null)
+                        throw new InvalidOperationException($"El producto {item.CodigoProd} no pertenece a la empresa indicada.");
+                    else
                     {
                         // NOTA: Como NotaEntregaCompraDetalle no tiene IdProductoUnidad,
                         // asumimos que la cantidad recibida ya viene en la unidad base 
@@ -43,6 +51,7 @@ namespace Tyted.API.Services
                         // 3. REGISTRO EN KARDEX
                         var movimiento = new InventarioMovimiento
                         {
+                            EmpresaId = nota.EmpresaId,
                             CodigoProd = item.CodigoProd,
                             Tipo = "ENTRADA",
                             Concepto = $"Nota de Entrega Compra #{nota.NumeroNota ?? "S/N"}",
@@ -64,23 +73,26 @@ namespace Tyted.API.Services
                 throw new Exception($"Error al procesar nota de entrega: {ex.Message}");
             }
         }
-        public async Task AnularNotaEntregaAsync(int id)
+        public async Task AnularNotaEntregaAsync(int id, int empresaId)
         {
+            if (empresaId <= 0)
+                throw new InvalidOperationException("empresaId es obligatorio.");
             using var transaction = await _context.Database.BeginTransactionAsync();
             try 
             {
                 // 1. Buscamos la nota con sus detalles para saber qué revertir
                 var nota = await _context.NotasEntregaCompra
                     .Include(n => n.Detalles)
-                    .FirstOrDefaultAsync(n => n.Id == id);
+                    .FirstOrDefaultAsync(n => n.Id == id && n.EmpresaId == empresaId);
 
                 if (nota == null) throw new Exception("Nota de entrega no encontrada.");
                 if (nota.ProcesadoAFactura) throw new Exception("No se puede anular una nota ya procesada a factura.");
+                await _context.ValidarPeriodoAbiertoParaDocumentoAsync(empresaId, nota.FechaRecepcion, "la anulación de la nota de entrega");
 
                 foreach (var item in nota.Detalles) 
                 {
                     var producto = await _context.Productos
-                        .FirstOrDefaultAsync(p => p.CodigoProd == item.CodigoProd);
+                        .FirstOrDefaultAsync(p => p.EmpresaId == empresaId && p.CodigoProd == item.CodigoProd);
 
                     if (producto != null) 
                     {
@@ -91,7 +103,7 @@ namespace Tyted.API.Services
                         // 3. RESTAURACIÓN DE COSTO
                         // Buscamos el último costo de una entrada válida que NO sea la que estamos anulando
                         var ultimoMovimientoValido = await _context.InventarioMovimientos
-                            .Where(m => m.CodigoProd == item.CodigoProd && 
+                            .Where(m => m.EmpresaId == empresaId && m.CodigoProd == item.CodigoProd &&
                                         m.Tipo == "ENTRADA" && 
                                         m.Concepto != $"Nota de Entrega Compra #{nota.NumeroNota}")
                             .OrderByDescending(m => m.Fecha)
@@ -107,6 +119,7 @@ namespace Tyted.API.Services
                         // Ahora guardamos el costo que se está anulando para que la auditoría sea clara
                         _context.InventarioMovimientos.Add(new InventarioMovimiento 
                         {
+                            EmpresaId = empresaId,
                             CodigoProd = item.CodigoProd,
                             Tipo = "SALIDA",
                             Concepto = $"ANULACIÓN Nota de Entrega #{nota.NumeroNota}",

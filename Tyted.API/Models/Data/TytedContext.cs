@@ -143,6 +143,9 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<Categoria>()
                 .Property(e => e.PorcentajeMargen).HasColumnType("decimal(5, 2)");
 
+            modelBuilder.Entity<EmpresaConfig>()
+                .HasIndex(c => new { c.EmpresaId, c.Clave });
+
             modelBuilder.Entity<TasaIVA>()
                 .Property(e => e.Porcentaje).HasColumnType("decimal(5, 2)");
 
@@ -308,6 +311,20 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .HasIndex(v => new { v.EmpresaId, v.NumeroControl })
                 .IsUnique()
                 .HasFilter("\"NumeroControl\" IS NOT NULL");
+
+            modelBuilder.Entity<CajaSesion>()
+                .HasIndex(c => new { c.EmpresaId, c.Usuario, c.IsAbierta })
+                .IsUnique()
+                .HasFilter("\"IsAbierta\" = TRUE");
+
+            modelBuilder.Entity<Venta>()
+                .HasIndex(v => v.CajaSesionId);
+
+            modelBuilder.Entity<Venta>()
+                .HasOne(v => v.CajaSesion)
+                .WithMany()
+                .HasForeignKey(v => v.CajaSesionId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             // 3. CONFIGURACIÓN DE RELACIONES Y SEEDING (Omitido para brevedad, mantener igual)
             // ... (Tus relaciones y DataSeed de Usuario, Empresa, etc.)

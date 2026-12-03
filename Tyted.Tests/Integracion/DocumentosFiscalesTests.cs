@@ -252,11 +252,23 @@ public class DocumentosFiscalesTests
             IsAbierta = true
         });
 
+        // El reporte diario se calcula para la sesión de caja activa exacta.
+        var sesion = new CajaSesion
+        {
+            EmpresaId = 1,
+            Usuario = "CAJERO1",
+            MontoAperturaUSD = 50m,
+            IsAbierta = true
+        };
+        context.CajaSesiones.Add(sesion);
+        await context.SaveChangesAsync();
+
         // Venta POS directa (origen por defecto)
         context.Ventas.Add(new Venta
         {
             EmpresaId = 1,
             ClienteId = 1,
+            CajaSesionId = sesion.Id,
             FechaVenta = DateTime.Now.AddMinutes(-30),
             NumeroFactura = "000-POS",
             Origen = "POS",
@@ -275,7 +287,7 @@ public class DocumentosFiscalesTests
             Detalles = new List<VentaDetalle> { LineaVenta(uid) } // total 23.20
         });
 
-        var reporte = await service.GetReporteDiarioAsync(null);
+        var reporte = await service.GetReporteDiarioAsync(null, null, 1);
         Assert.Equal(1, reporte.CantidadVentas);
         Assert.Equal(100m, reporte.TotalVendidoUSD); // sólo la POS
         Assert.Equal("Fiscal", fiscal.Origen);

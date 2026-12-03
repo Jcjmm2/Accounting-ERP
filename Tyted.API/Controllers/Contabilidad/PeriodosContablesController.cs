@@ -4,12 +4,13 @@ using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
 using Tyted.API.Models;
 using Tyted.API.Services;
+using System.Security.Claims;
 
 namespace Tyted.API.Controllers.Contabilidad;
 
 [Route("api/contabilidad")]
 [ApiController]
-[Authorize(Roles = "AdministradorSistema,Administrador,Contador,Analista")]
+[Authorize]
 public class PeriodosContablesController : ControllerBase
 {
     private readonly PeriodoContableService _service;
@@ -24,11 +25,12 @@ public class PeriodosContablesController : ControllerBase
     }
 
     [HttpGet("periodos")]
-    public async Task<ActionResult<List<PeriodoContable>>> GetPeriodos([FromQuery] int? empresaId)
+    public async Task<ActionResult<List<PeriodoContable>>> GetPeriodos([FromQuery] int empresaId)
     {
-        // AISLAMIENTO POR EMPRESA
-        if (empresaId.HasValue)
-            await _access.ValidarAccesoAsync(User, empresaId.Value);
+        if (empresaId <= 0)
+            return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId,
+            "AdminEmpresa", "Contador", "Auditor");
 
         // Ahora pasa el empresaId al servicio para aislar la data
         var periodos = await _service.GetPeriodosAsync(empresaId);
@@ -41,11 +43,10 @@ public class PeriodosContablesController : ControllerBase
         try
         {
             if (periodo is null)
-            {
-                throw new InvalidOperationException("El cuerpo de la petición no puede estar vacío.");
-            }
-
-            await _access.ValidarAccesoAsync(User, periodo.EmpresaId);
+                    return BadRequest(new { message = "El cuerpo de la petición no puede estar vacío." });
+                if (periodo.EmpresaId <= 0)
+                    return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+                await _access.ValidarAccesoYRolAsync(User, periodo.EmpresaId, "AdminEmpresa", "Contador");
 
             PeriodoContable creado;
 
@@ -71,10 +72,9 @@ public class PeriodosContablesController : ControllerBase
 
             return Ok(creado);
         }
-        catch (Exception ex)
+        catch (InvalidOperationException ex)
         {
-            Console.WriteLine($"[CREAR_PERIODO] {ex}");
-            return BadRequest(new { message = ex.Message, stack = ex.StackTrace });
+            return BadRequest(new { message = ex.Message });
         }
     }
 
@@ -88,8 +88,9 @@ public class PeriodosContablesController : ControllerBase
 
         try
         {
-            var usuario = request?.Usuario ?? "Sistema";
-            var usuarioId = request?.UsuarioId ?? 1;
+            var usuario = User.Identity?.Name ?? User.FindFirstValue("unique_name") ?? "Usuario";
+            var usuarioId = _access.GetUsuarioId(User)
+                ?? throw new ForbiddenAccessException("Token sin usuario válido.");
             // Por defecto el cierre TRASLADA los saldos de activo, pasivo y
             // patrimonio al periodo siguiente (asiento de apertura de balance).
             var trasladar = request?.TrasladarSaldos ?? true;
@@ -112,7 +113,7 @@ public class PeriodosContablesController : ControllerBase
 
         try
         {
-            var usuario = request?.Usuario ?? "Sistema";
+            var usuario = User.Identity?.Name ?? User.FindFirstValue("unique_name") ?? "Usuario";
             var periodo = await _service.AbrirPeriodoAsync(periodoId, usuario);
             return Ok(periodo);
         }
@@ -140,7 +141,7 @@ public class PeriodosContablesController : ControllerBase
 
         try
         {
-            var usuario = request?.Usuario ?? "Sistema";
+            var usuario = User.Identity?.Name ?? User.FindFirstValue("unique_name") ?? "Usuario";
             var respuesta = await _service.ReabrirParaCorreccionAsync(periodoId, usuario);
             return Ok(respuesta);
         }
@@ -153,6 +154,14 @@ public class PeriodosContablesController : ControllerBase
     [HttpGet("periodos/{periodoId}/tiene-movimientos")]
     public async Task<ActionResult<object>> TieneMovimientos(int periodoId)
     {
+        var empresaId = await _context.PeriodosContables
+            .AsNoTracking()
+            .Where(p => p.Id == periodoId)
+            .Select(p => (int?)p.EmpresaId)
+            .FirstOrDefaultAsync();
+        if (!empresaId.HasValue) return NotFound(new { message = "El periodo contable no existe." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId.Value,
+            "AdminEmpresa", "Contador", "Auditor");
         try
         {
             var tiene = await _service.TieneMovimientosAsync(periodoId);
@@ -167,6 +176,12 @@ public class PeriodosContablesController : ControllerBase
     [HttpPut("periodos/{periodoId}")]
     public async Task<ActionResult<PeriodoContable>> ModificarPeriodo(int periodoId, [FromBody] PeriodoContable periodo)
     {
+        var existente = await _context.PeriodosContables.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == periodoId);
+        if (existente == null) return NotFound(new { message = "El periodo contable no existe." });
+        await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "Contador");
+        if (periodo.EmpresaId != existente.EmpresaId)
+            return BadRequest(new { message = "No se puede cambiar la empresa del periodo." });
         try
         {
             var modificado = await _service.ModificarPeriodoAsync(periodoId, periodo);
@@ -187,12 +202,19 @@ public class PeriodosContablesController : ControllerBase
     /// </summary>
     [HttpDelete("periodos/{periodoId}")]
     public async Task<ActionResult<EliminacionPeriodoResponse>> EliminarPeriodo(
-        int periodoId,
-        [FromQuery] string? usuario = null)
+        int periodoId)
     {
+        var empresaId = await _context.PeriodosContables
+            .AsNoTracking()
+            .Where(p => p.Id == periodoId)
+            .Select(p => (int?)p.EmpresaId)
+            .FirstOrDefaultAsync();
+        if (!empresaId.HasValue) return NotFound(new { message = "El periodo contable no existe." });
+        await _access.ValidarAccesoYRolAsync(User, empresaId.Value, "AdminEmpresa", "Contador");
         try
         {
-            var resultado = await _service.EliminarPeriodoAsync(periodoId, usuario ?? "Sistema");
+            var nombre = User.Identity?.Name ?? User.FindFirstValue("unique_name") ?? "Usuario";
+            var resultado = await _service.EliminarPeriodoAsync(periodoId, nombre);
             return Ok(resultado);
         }
         catch (InvalidOperationException ex)

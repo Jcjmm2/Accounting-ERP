@@ -202,6 +202,7 @@ function App() {
     empresas,
     periodos,
     rolEnEmpresaActiva,
+    rolEnEmpresaCargando,
     seleccionarEmpresa,
     seleccionarPeriodo
   } = useContext(ConfigContext);
@@ -210,13 +211,11 @@ function App() {
   // AISLAMIENTO MULTI-EMPRESA Y RBAC — resolvación del menú y guard de vistas
   // =========================================================================
   const perfilEmpresa = empresaActiva?.tipoPerfil || 'CONTABLE';
-  // Rol efectivo: el que el usuario ejerce DENTRO de la empresa activa
-  // (RolEnEmpresa); si no está definido, cae al rol global del usuario.
-  const rolUsuario = rolEnEmpresaActiva || user?.rol || 'AdministradorSistema';
+  const rolUsuario = rolEnEmpresaActiva;
 
   // Menú lateral ya filtrado por perfil de empresa + rol del usuario.
   const menuFiltrado = useMemo(
-    () => obtenerMenuFiltrado(GRUPOS_MENU, perfilEmpresa, rolUsuario),
+    () => rolUsuario ? obtenerMenuFiltrado(GRUPOS_MENU, perfilEmpresa, rolUsuario) : [],
     [perfilEmpresa, rolUsuario]
   );
 
@@ -268,6 +267,10 @@ function App() {
 
   if (!user) {
     return <Login />;
+  }
+
+  if (rolEnEmpresaCargando) {
+    return <div style={{ padding: '40px', color: '#94a3b8', textAlign: 'center' }}>Cargando permisos de la empresa...</div>;
   }
 
   // Sin módulos habilitados para este perfil+rol (p. ej. rol operativo asignado

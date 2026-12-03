@@ -20,7 +20,7 @@ const Compras = () => {
     // 1. Contexto y Configuración (empresaActiva: la compra se registra en la
     // empresa activa del selector global)
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
-    const empresaId = Number(empresaActiva?.id ?? 1);
+    const empresaId = Number(empresaActiva?.id ?? 0);
 
     // Catálogos
     const [proveedores, setProveedores] = useState([]);
@@ -136,7 +136,7 @@ useEffect(() => {
         try {
             const res = await fetch(`${API_URL}/TasaDeCambio/comparativa-compras`, {
                 method: 'GET',
-                headers: getAuthHeaders(false)
+                headers: getAuthHeaders(false),
             });
             if (res.ok) {
                 const data = await res.json();
@@ -458,7 +458,7 @@ const enviarNuevosPrecios = async () => {
         if (guardando) return;
         try {
             setGuardando(true);
-            const res = await fetch(`${API_URL}/Compras/confirmar-precios`, {
+            const res = await fetch(`${API_URL}/Compras/confirmar-precios?empresaId=${empresaId}`, {
                 method: 'POST',
                 headers: getAuthHeaders(true),
                 body: JSON.stringify(propuestas)

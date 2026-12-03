@@ -7,6 +7,8 @@ namespace Tyted.API.Models
         [Key]
         public int Id { get; set; }
 
+        public int? EmpresaId { get; set; }
+
         [Required]
         [StringLength(50)]
         public string Clave { get; set; } = string.Empty; // Ejemplo: 'PermitirStockNegativo'

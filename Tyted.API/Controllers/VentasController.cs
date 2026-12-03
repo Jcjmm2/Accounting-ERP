@@ -11,7 +11,7 @@ namespace Tyted.API.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "AdministradorSistema,Administrador,Contador,Cajero")] 
+    [Authorize]
     public class VentasController : ControllerBase
     {
         private readonly VentaService _ventaService;
@@ -34,24 +34,20 @@ namespace Tyted.API.Controllers
         public async Task<ActionResult<IEnumerable<Venta>>> GetVentas(
             [FromQuery] DateTime? fechaInicio,
             [FromQuery] DateTime? fechaFin,
-            [FromQuery] int? empresaId,
+            [FromQuery] int empresaId,
             [FromQuery] string? origen)
         {
-            // AISLAMIENTO POR EMPRESA
-            if (empresaId.HasValue)
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja", "AlmacenCompras");
 
             // Filtros opcionales del Libro de Ventas fiscal: rango del periodo
             // contable activo, aislamiento multiempresa y origen del documento
             // ("POS" para el historial del caja, sin parámetros = todas).
-            if (fechaInicio.HasValue || fechaFin.HasValue || empresaId.HasValue || !string.IsNullOrWhiteSpace(origen))
-            {
-                var ventasFiltradas = await _ventaService.ObtenerFiltradasAsync(fechaInicio, fechaFin, empresaId, origen);
-                return Ok(ventasFiltradas);
-            }
-
-            var ventas = await _ventaService.ObtenerTodasAsync();
-            return Ok(ventas);
+            var ventasFiltradas = await _ventaService.ObtenerFiltradasAsync(fechaInicio, fechaFin, empresaId, origen);
+            return Ok(ventasFiltradas);
         }
 
         /// <summary>
@@ -65,7 +61,10 @@ namespace Tyted.API.Controllers
             if (venta is null)
                 return BadRequest(new { message = "El cuerpo de la petición no es una venta válida." });
 
-            await _access.ValidarAccesoAsync(User, venta.EmpresaId);
+            if (venta.EmpresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador");
+            venta.Usuario = ObtenerUsuarioAutenticado();
 
             try
             {
@@ -84,6 +83,10 @@ namespace Tyted.API.Controllers
             if (venta is null)
                 return BadRequest("El cuerpo de la petición no es una venta válida.");
 
+            if (venta.EmpresaId <= 0)
+                return BadRequest("empresaId es obligatorio y debe ser mayor que cero.");
+            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "FacturacionCaja");
+
             string? usuarioActual = ObtenerUsuarioAutenticado();
             if (string.IsNullOrWhiteSpace(usuarioActual))
                 return Unauthorized("No se pudo identificar al usuario.");
@@ -92,13 +95,14 @@ namespace Tyted.API.Controllers
             venta.Usuario = usuarioActual;
 
             var caja = await _context.CajaSesiones
-                .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+                .FirstOrDefaultAsync(c => c.IsAbierta
+                    && c.EmpresaId == venta.EmpresaId
+                    && c.Usuario == usuarioActual);
 
             if (caja == null)
-                return BadRequest($"OPERACIÓN DENEGADA: El usuario {usuarioActual} no tiene una sesión de caja abierta. Debe realizar una apertura.");
+                return BadRequest($"OPERACIÓN DENEGADA: El usuario {usuarioActual} no tiene una sesión de caja abierta en esta empresa.");
 
-            // AISLAMIENTO POR EMPRESA
-            await _access.ValidarAccesoAsync(User, venta.EmpresaId);
+            venta.CajaSesionId = caja.Id;
 
             if (venta.TasaDeCambio <= 0)
                 return BadRequest("La tasa de cambio debe ser mayor que cero.");
@@ -243,16 +247,8 @@ namespace Tyted.API.Controllers
         }
 
         [HttpPost("anular/{id}")]
-        public async Task<IActionResult> AnularVenta(int id, [FromHeader(Name = "X-Admin-Key")] string adminKey)
+        public async Task<IActionResult> AnularVenta(int id)
         {
-            // En producción, esto debería venir de una configuración en la DB
-            const string CLAVE_SEGURIDAD = "admin123";
-
-            if (adminKey != CLAVE_SEGURIDAD)
-            {
-                return Unauthorized(new { message = "Clave de autorización de administrador inválida." });
-            }
-
             var venta = await _context.Ventas.FindAsync(id);
             if (venta == null) return NotFound(new { message = "La venta no existe." });
 
@@ -281,6 +277,7 @@ namespace Tyted.API.Controllers
         {
             var venta = await _context.Ventas.FirstOrDefaultAsync(v => v.VentaId == id);
             if (venta == null) return NotFound(new { message = "La venta no existe." });
+            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador");
 
             var tiposValidos = new[] { "01", "02", "03" };
             if (dto is null || string.IsNullOrWhiteSpace(dto.TipoTransaccion) || !tiposValidos.Contains(dto.TipoTransaccion))
@@ -306,6 +303,7 @@ namespace Tyted.API.Controllers
                 .Include(v => v.Detalles)
                 .FirstOrDefaultAsync(v => v.VentaId == id);
             if (venta == null) return NotFound(new { message = "La venta no existe." });
+            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador");
 
             try
             {
@@ -330,23 +328,22 @@ namespace Tyted.API.Controllers
         }
 
         /// <summary>Id real del usuario autenticado (auditoría y comprobantes).</summary>
-        private async Task<int> ObtenerUsuarioIdAsync()
+        private Task<int> ObtenerUsuarioIdAsync()
         {
-            var idClaim = _access.GetUsuarioId(User);
-            if (idClaim.HasValue) return idClaim.Value;
-            var nombre = ObtenerUsuarioAutenticado();
-            if (string.IsNullOrEmpty(nombre)) return 1;
-            var usuario = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Username == nombre);
-            return usuario?.Id ?? 1;
+            var usuarioId = _access.GetUsuarioId(User)
+                ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+            return Task.FromResult(usuarioId);
         }
 
         // --- ARQUEO Y CIERRE DE CAJA ---
     
         [HttpGet("reporte-diario")]
-        public async Task<IActionResult> GetReporteDiario([FromQuery] int? empresaId)
+        public async Task<IActionResult> GetReporteDiario([FromQuery] int empresaId)
         {
-            if (empresaId.HasValue && empresaId.Value > 0)
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
 
             var usuarioActual = ObtenerUsuarioAutenticado();
             var reporte = await _ventaService.GetReporteDiarioAsync(null, usuarioActual, empresaId);
@@ -358,10 +355,12 @@ namespace Tyted.API.Controllers
         /// separación de ingresos propios vs. honorarios de terceros (Art. 10 LIVA).
         /// </summary>
         [HttpGet("reporte-z")]
-        public async Task<IActionResult> GetReporteZ([FromQuery] DateTime? fecha, [FromQuery] int? empresaId)
+        public async Task<IActionResult> GetReporteZ([FromQuery] DateTime? fecha, [FromQuery] int empresaId)
         {
-            if (empresaId.HasValue && empresaId.Value > 0)
-                await _access.ValidarAccesoAsync(User, empresaId.Value);
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
 
             var reporte = await _ventaService.GetReporteZAsync(fecha, empresaId);
             return Ok(reporte);
@@ -372,32 +371,30 @@ namespace Tyted.API.Controllers
         {
             if (arqueo is null)
                 return BadRequest("Debe enviar los montos declarados para el arqueo.");
+            if (arqueo.EmpresaId <= 0)
+                return BadRequest("empresaId es obligatorio y debe ser mayor que cero.");
 
             var usuarioActual = ObtenerUsuarioAutenticado();
             if (string.IsNullOrWhiteSpace(usuarioActual))
                 return Unauthorized("No se pudo identificar al usuario.");
 
-            if (arqueo.EmpresaId.HasValue && arqueo.EmpresaId.Value > 0)
-                await _access.ValidarAccesoAsync(User, arqueo.EmpresaId.Value);
+            await _access.ValidarAccesoYRolAsync(User, arqueo.EmpresaId, "AdminEmpresa", "FacturacionCaja");
 
             var sesionActiva = await _context.CajaSesiones
                 .AsNoTracking()
                 .OrderByDescending(s => s.FechaApertura)
-                .FirstOrDefaultAsync(s => s.IsAbierta && s.Usuario == usuarioActual);
+                .FirstOrDefaultAsync(s => s.IsAbierta
+                    && s.EmpresaId == arqueo.EmpresaId
+                    && s.Usuario == usuarioActual);
 
             List<Venta> ventasTurno = new();
             if (sesionActiva != null)
             {
-                var fechaInicio = sesionActiva.FechaApertura.AddSeconds(-10);
                 var queryVentas = _context.Ventas
                     .AsNoTracking()
                     .Include(v => v.Pagos)
-                    .Where(v => v.FechaVenta >= fechaInicio
-                        && (v.Origen == null || v.Origen != "Fiscal")
-                        && v.Usuario == usuarioActual);
-
-                if (arqueo.EmpresaId.HasValue && arqueo.EmpresaId.Value > 0)
-                    queryVentas = queryVentas.Where(v => v.EmpresaId == arqueo.EmpresaId.Value);
+                    .Where(v => v.CajaSesionId == sesionActiva.Id
+                        && (v.Origen == null || v.Origen != "Fiscal"));
 
                 ventasTurno = await queryVentas.OrderBy(v => v.VentaId).ToListAsync();
             }
@@ -509,14 +506,18 @@ namespace Tyted.API.Controllers
         [HttpPost("abrir-caja")]
         public async Task<IActionResult> AbrirCaja([FromBody] AbrirCajaDto dto)
         {
-            string usuarioActual = ObtenerUsuarioAutenticado(); // <--- OBTENER DEL TOKEN
+            string usuarioActual = ObtenerUsuarioAutenticado();
             if (string.IsNullOrEmpty(usuarioActual)) return Unauthorized();
 
-            if (dto is null || (dto.MontoInicialUSD <= 0 && dto.MontoInicialVES <= 0))
+            if (dto is null || dto.EmpresaId <= 0)
+                return BadRequest("empresaId es obligatorio y debe ser mayor que cero.");
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "FacturacionCaja");
+
+            if (dto.MontoInicialUSD <= 0 && dto.MontoInicialVES <= 0)
                 return BadRequest("Debe indicar el fondo inicial de apertura (USD y/o Bs).");
 
             var existeMismaCaja = await _context.CajaSesiones
-                .AnyAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+                .AnyAsync(c => c.IsAbierta && c.EmpresaId == dto.EmpresaId && c.Usuario == usuarioActual);
                 
             if (existeMismaCaja) return BadRequest($"El usuario {usuarioActual} ya tiene una caja abierta.");
 
@@ -526,6 +527,7 @@ namespace Tyted.API.Controllers
 
             var nuevaCaja = new CajaSesion
             {
+                EmpresaId = dto.EmpresaId,
                 FechaApertura = DateTime.Now,
                 MontoAperturaUSD = dto.MontoInicialUSD,
                 MontoAperturaVES = dto.MontoInicialVES,
@@ -542,10 +544,16 @@ namespace Tyted.API.Controllers
         [HttpPost("cerrar-caja")]
         public async Task<IActionResult> CerrarCaja([FromBody] ArqueoCajaDTO arqueo)
         {
+            if (arqueo is null || arqueo.EmpresaId <= 0)
+                return BadRequest("empresaId es obligatorio y debe ser mayor que cero.");
+            await _access.ValidarAccesoYRolAsync(User, arqueo.EmpresaId, "AdminEmpresa", "FacturacionCaja");
+
             string usuarioActual = ObtenerUsuarioAutenticado();
 
             var caja = await _context.CajaSesiones
-                .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+                .FirstOrDefaultAsync(c => c.IsAbierta
+                    && c.EmpresaId == arqueo.EmpresaId
+                    && c.Usuario == usuarioActual);
 
             if (caja == null) return BadRequest("No hay una caja abierta para cerrar.");
 
@@ -557,24 +565,37 @@ namespace Tyted.API.Controllers
             caja.IsAbierta = false; 
 
             await _context.SaveChangesAsync();
-            return Ok(new { message = "Caja cerrada exitosamente" });
+            var formato = await _context.Empresa
+                .AsNoTracking()
+                .Where(e => e.Id == caja.EmpresaId)
+                .Select(e => e.FormatoEmision)
+                .FirstOrDefaultAsync();
+            return Ok(new { message = "Caja cerrada exitosamente", formatoEmision = formato });
         }
 
         [HttpGet("estado-caja")]
-        public async Task<IActionResult> GetEstadoCaja()
+        public async Task<IActionResult> GetEstadoCaja([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "FacturacionCaja");
             string usuarioActual = ObtenerUsuarioAutenticado();
-            if (string.IsNullOrEmpty(usuarioActual)) return Ok(false);
+            if (string.IsNullOrEmpty(usuarioActual)) return Unauthorized();
             var abierta = await _context.CajaSesiones
-                .AnyAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+                .AnyAsync(c => c.IsAbierta && c.EmpresaId == empresaId && c.Usuario == usuarioActual);
             return Ok(abierta);
         }
 
         // --- MOVIMIENTOS DE CAJA CHICA (ingresos/egresos del turno) ---
 
         [HttpPost("movimiento-caja")]
-        public async Task<IActionResult> RegistrarMovimientoCaja([FromBody] MovimientoCaja movimiento)
+        public async Task<IActionResult> RegistrarMovimientoCaja(
+            [FromBody] MovimientoCaja movimiento,
+            [FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "FacturacionCaja");
             string usuarioActual = ObtenerUsuarioAutenticado();
             if (string.IsNullOrEmpty(usuarioActual)) return Unauthorized();
 
@@ -582,7 +603,9 @@ namespace Tyted.API.Controllers
                 return BadRequest("Indique el tipo de movimiento (INGRESO/EGRESO).");
 
             var caja = await _context.CajaSesiones
-                .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+                .FirstOrDefaultAsync(c => c.IsAbierta
+                    && c.EmpresaId == empresaId
+                    && c.Usuario == usuarioActual);
 
             if (caja == null)
                 return BadRequest("No hay una caja abierta para registrar movimientos.");
@@ -598,12 +621,15 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("movimientos-caja")]
-        public async Task<IActionResult> GetMovimientosCaja()
+        public async Task<IActionResult> GetMovimientosCaja([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "FacturacionCaja");
             string usuarioActual = ObtenerUsuarioAutenticado();
             var caja = await _context.CajaSesiones
                 .OrderByDescending(c => c.FechaApertura)
-                .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+                .FirstOrDefaultAsync(c => c.IsAbierta && c.EmpresaId == empresaId && c.Usuario == usuarioActual);
 
             if (caja == null) return Ok(new List<MovimientoCaja>());
 
@@ -617,17 +643,21 @@ namespace Tyted.API.Controllers
         // --- REPORTES ---
 
         [HttpGet("reporte-productos")]
-        public async Task<IActionResult> GetVentasPorProducto()
+        public async Task<IActionResult> GetVentasPorProducto([FromQuery] int empresaId)
         {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
             string usuarioActual = ObtenerUsuarioAutenticado();
             
             var cajaActiva = await _context.CajaSesiones
-                .FirstOrDefaultAsync(c => c.IsAbierta && c.Usuario == usuarioActual);
+                .FirstOrDefaultAsync(c => c.IsAbierta && c.EmpresaId == empresaId && c.Usuario == usuarioActual);
 
             if (cajaActiva == null) return Ok(new List<object>());
 
             var reporte = await _context.VentasDetalle
-                .Where(d => d.Venta.FechaVenta >= cajaActiva.FechaApertura && !d.Venta.IsAnulada)
+                .Where(d => d.Venta.CajaSesionId == cajaActiva.Id && !d.Venta.IsAnulada)
                 .GroupBy(d => new { d.CodigoProd, d.NombreUnidad })
                 .Select(g => new
                 {

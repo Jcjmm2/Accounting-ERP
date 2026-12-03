@@ -7,7 +7,8 @@ const getAuthHeaders = () => ({
 });
     
 const Reportes = () => {
-    const { API_URL, tasa } = useContext(ConfigContext);
+    const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
+    const empresaId = Number(empresaActiva?.id ?? 0);
     const [loading, setLoading] = useState(false);
     const [tab, setTab] = useState('cierre'); // 'cierre', 'stock', 'estadisticas', 'precios'
     const [cierre, setCierre] = useState(null);
@@ -21,11 +22,12 @@ const Reportes = () => {
     });
     // --- EFECTOS ---
     useEffect(() => {
+        if (empresaId <= 0) return;
         if (tab === 'cierre') cargarCierreDiario();
         if (tab === 'stock') cargarStockCritico();
         if (tab === 'precios') cargarListaPrecios();
         // Estadísticas se carga manual al dar click en buscar
-    }, [tab]);
+    }, [tab, empresaId]);
 
     // --- CARGA DE DATOS (Consumiendo todos los endpoints del Controller) ---
 
@@ -34,8 +36,8 @@ const Reportes = () => {
         try {
             // Hacemos ambas peticiones en paralelo para velocidad
             const [resCierre, resUtilidad] = await Promise.all([
-                fetch(`${API_URL}/Reportes/cierre-caja-hoy`, { headers: getAuthHeaders() }),
-                fetch(`${API_URL}/Reportes/utilidad-hoy`, { headers: getAuthHeaders() })
+                fetch(`${API_URL}/Reportes/cierre-caja-hoy?empresaId=${empresaId}`, { headers: getAuthHeaders() }),
+                fetch(`${API_URL}/Reportes/utilidad-hoy?empresaId=${empresaId}`, { headers: getAuthHeaders() })
             ]);
 
             if (resCierre.ok) setCierre(await resCierre.json());
@@ -51,7 +53,7 @@ const Reportes = () => {
     const cargarStockCritico = async () => {
         setLoading(true);
         try {
-            const res = await fetch(`${API_URL}/Reportes/stock-critico`, { headers: getAuthHeaders() });
+            const res = await fetch(`${API_URL}/Reportes/stock-critico?empresaId=${empresaId}`, { headers: getAuthHeaders() });
             const data = await res.json();
             // El endpoint devuelve { items: [...] } o un mensaje
             setStockCritico(data.items || []); 
@@ -65,7 +67,7 @@ const Reportes = () => {
     const cargarListaPrecios = async () => {
         setLoading(true);
         try {
-            const res = await fetch(`${API_URL}/Reportes/productos-costos-precios`
+            const res = await fetch(`${API_URL}/Reportes/productos-costos-precios?empresaId=${empresaId}`
                 , { headers: getAuthHeaders() });
             if(res.ok) setListaPrecios(await res.json());
         } catch (error) {
@@ -78,7 +80,7 @@ const Reportes = () => {
     const buscarEstadisticas = async () => {
         setLoading(true);
         try {
-            const res = await fetch(`${API_URL}/Reportes/estadisticas-ventas?inicio=${rangoFechas.inicio}&fin=${rangoFechas.fin}`,{ 
+            const res = await fetch(`${API_URL}/Reportes/estadisticas-ventas?inicio=${rangoFechas.inicio}&fin=${rangoFechas.fin}&empresaId=${empresaId}`,{
                 headers: getAuthHeaders() }
             );
             if(res.ok) setEstadisticas(await res.json());
@@ -91,7 +93,8 @@ const Reportes = () => {
 
     // --- DESCARGAS ---
     const descargarArchivo = (endpoint) => {
-        window.open(`${API_URL}/Reportes/${endpoint}`, '_blank');
+        if (empresaId <= 0) return;
+        window.open(`${API_URL}/Reportes/${endpoint}?empresaId=${empresaId}`, '_blank');
     };
 
     // --- FORMATO DE MONEDA ---

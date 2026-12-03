@@ -13,20 +13,22 @@ public class ReportesContablesService
         _context = context;
     }
 
-    public async Task<object> GetResumenAsync()
+    public async Task<object> GetResumenAsync(int empresaId)
     {
-        var cuentas = await _context.CuentasContables.CountAsync();
-        var asientos = await _context.AsientosContables.CountAsync();
+        var cuentas = await _context.CuentasContables.CountAsync(c => c.EmpresaId == empresaId);
+        var asientos = await _context.AsientosContables.CountAsync(a => a.EmpresaId == empresaId);
         // Los traspasos de apertura de balance (generados al cerrar periodos)
         // se excluyen de las sumatorias: el saldo ya viene del histórico y
         // sumarlos duplicaría los totales (modelo de exclusión simple).
         var totalDebe = await _context.AsientosDetalles
             .AsNoTracking()
-            .Where(d => !d.AsientoContable!.Concepto.StartsWith(AsientoContableService.PrefijoAperturaBalance))
+            .Where(d => d.AsientoContable!.EmpresaId == empresaId
+                && !d.AsientoContable.Concepto.StartsWith(AsientoContableService.PrefijoAperturaBalance))
             .SumAsync(d => (decimal?)d.Debe) ?? 0m;
         var totalHaber = await _context.AsientosDetalles
             .AsNoTracking()
-            .Where(d => !d.AsientoContable!.Concepto.StartsWith(AsientoContableService.PrefijoAperturaBalance))
+            .Where(d => d.AsientoContable!.EmpresaId == empresaId
+                && !d.AsientoContable.Concepto.StartsWith(AsientoContableService.PrefijoAperturaBalance))
             .SumAsync(d => (decimal?)d.Haber) ?? 0m;
 
         return new
