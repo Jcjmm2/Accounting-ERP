@@ -199,41 +199,30 @@ namespace Tyted.API.Controllers
                 }
             }
 
-            // Completar campos *MonedaExt en VentaDetalle si llegan en 0
+            // La moneda fiscal Bs. se calcula desde el precio unitario convertido
+            // y redondeado; así coincide con la suma vertical de los renglones.
             foreach (var detalle in venta.Detalles)
             {
-                if (detalle.PrecioUnitarioMonedaExt == 0m)
-                    detalle.PrecioUnitarioMonedaExt = Math.Round(detalle.PrecioUnitarioMonedaBase * venta.TasaDeCambio, 4, MidpointRounding.AwayFromZero);
-
-                if (detalle.SubtotalLineaMonedaExt == 0m)
-                {
-                    var subBase = detalle.SubtotalLineaMonedaBase != 0m
-                        ? detalle.SubtotalLineaMonedaBase
-                        : Math.Round(detalle.PrecioUnitarioMonedaBase * detalle.Cantidad, 4, MidpointRounding.AwayFromZero);
-                    detalle.SubtotalLineaMonedaExt = Math.Round(subBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
-                }
-
-                if (detalle.IvaLineaMonedaExt == 0m)
-                {
-                    var ivaBase = detalle.TotalLineaMonedaBase - detalle.SubtotalLineaMonedaBase;
-                    if (ivaBase <= 0m && detalle.TasaIVA > 0m)
-                    {
-                        var subBase = detalle.SubtotalLineaMonedaBase != 0m
-                            ? detalle.SubtotalLineaMonedaBase
-                            : detalle.PrecioUnitarioMonedaBase * detalle.Cantidad;
-                        ivaBase = Math.Round(subBase * (detalle.TasaIVA / 100m), 4, MidpointRounding.AwayFromZero);
-                    }
-                    detalle.IvaLineaMonedaExt = Math.Round(Math.Max(0m, ivaBase) * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
-                }
-
-                if (detalle.TotalLineaMonedaExt == 0m)
-                {
-                    var totBase = detalle.TotalLineaMonedaBase != 0m
-                        ? detalle.TotalLineaMonedaBase
-                        : Math.Round(detalle.PrecioUnitarioMonedaBase * detalle.Cantidad * (1 + (detalle.TasaIVA / 100m)), 4, MidpointRounding.AwayFromZero);
-                    detalle.TotalLineaMonedaExt = Math.Round(totBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
-                }
+                detalle.PrecioUnitarioMonedaExt = Math.Round(
+                    detalle.PrecioUnitarioMonedaBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
+                detalle.SubtotalLineaMonedaExt = Math.Round(
+                    detalle.PrecioUnitarioMonedaExt * detalle.Cantidad, 2, MidpointRounding.AwayFromZero);
+                detalle.IvaLineaMonedaExt = detalle.TasaIVA > 0
+                    ? Math.Round(detalle.SubtotalLineaMonedaExt * 0.16m, 2, MidpointRounding.AwayFromZero)
+                    : 0m;
+                detalle.TotalLineaMonedaExt = Math.Round(
+                    detalle.SubtotalLineaMonedaExt + detalle.IvaLineaMonedaExt, 2, MidpointRounding.AwayFromZero);
             }
+
+            var subtotalExentoBs = Math.Round(
+                venta.Detalles.Where(d => d.TasaIVA <= 0).Sum(d => d.SubtotalLineaMonedaExt),
+                2, MidpointRounding.AwayFromZero);
+            var baseGravadaBs = Math.Round(
+                venta.Detalles.Where(d => d.TasaIVA > 0).Sum(d => d.SubtotalLineaMonedaExt),
+                2, MidpointRounding.AwayFromZero);
+            venta.SubtotalMonedaExt = Math.Round(subtotalExentoBs + baseGravadaBs, 2, MidpointRounding.AwayFromZero);
+            venta.IvaMonedaExt = Math.Round(baseGravadaBs * 0.16m, 2, MidpointRounding.AwayFromZero);
+            venta.TotalMonedaExt = Math.Round(venta.SubtotalMonedaExt + venta.IvaMonedaExt, 2, MidpointRounding.AwayFromZero);
 
             try
             {
