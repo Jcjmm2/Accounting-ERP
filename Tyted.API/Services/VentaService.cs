@@ -95,11 +95,11 @@ namespace Tyted.API.Services
 
                     // 7. CÁLCULOS FINANCIEROS DE LA LÍNEA (Basados en la cantidad facturada, no la real)
                     // Nota: El precio ya viene por la unidad seleccionada (Bulto, Gramo, etc.)
-                    detalle.PrecioUnitarioMonedaExt = Math.Round(detalle.PrecioUnitarioMonedaBase * venta.TasaDeCambio, 4, MidpointRounding.AwayFromZero);
+                    detalle.PrecioUnitarioMonedaExt = Math.Round(detalle.PrecioUnitarioMonedaBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
                     detalle.SubtotalLineaMonedaBase = detalle.Cantidad * detalle.PrecioUnitarioMonedaBase;
-                    detalle.SubtotalLineaMonedaExt = Math.Round(detalle.Cantidad * detalle.PrecioUnitarioMonedaExt, 2, MidpointRounding.AwayFromZero);
+                    detalle.SubtotalLineaMonedaExt = Math.Round(detalle.PrecioUnitarioMonedaExt * detalle.Cantidad, 2, MidpointRounding.AwayFromZero);
 
-                    decimal factorIva = (detalle.TasaIVA) / 100;
+                    decimal factorIva = detalle.TasaIVA > 0 ? 0.16m : 0m;
                     detalle.IvaLineaMonedaExt = Math.Round(detalle.SubtotalLineaMonedaExt * factorIva, 2, MidpointRounding.AwayFromZero);
                     detalle.TotalLineaMonedaExt = detalle.SubtotalLineaMonedaExt + detalle.IvaLineaMonedaExt;
                     detalle.TotalLineaMonedaBase = Math.Round(detalle.SubtotalLineaMonedaBase * (1 + factorIva), 4, MidpointRounding.AwayFromZero);
@@ -118,9 +118,26 @@ namespace Tyted.API.Services
                 venta.TotalMonedaBase = Math.Round(venta.Detalles.Sum(d => d.TotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
                 venta.IvaMonedaBase = venta.TotalMonedaBase - venta.SubtotalMonedaBase;
 
-                venta.SubtotalMonedaExt = venta.Detalles.Sum(d => d.SubtotalLineaMonedaExt);
-                venta.TotalMonedaExt = Math.Round(venta.Detalles.Sum(d => d.TotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
-                venta.IvaMonedaExt = venta.TotalMonedaExt - venta.SubtotalMonedaExt;
+                var baseGravadaBs = Math.Round(
+                    venta.Detalles.Where(d => d.TasaIVA > 0).Sum(d => d.SubtotalLineaMonedaExt),
+                    2, MidpointRounding.AwayFromZero);
+                venta.SubtotalMonedaExt = Math.Round(
+                    venta.Detalles.Sum(d => d.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+                venta.IvaMonedaExt = Math.Round(baseGravadaBs * 0.16m, 2, MidpointRounding.AwayFromZero);
+
+                var ajusteIva = venta.IvaMonedaExt - venta.Detalles.Sum(d => d.IvaLineaMonedaExt);
+                var ultimaLineaGravada = venta.Detalles.LastOrDefault(d => d.TasaIVA > 0);
+                if (ultimaLineaGravada != null && ajusteIva != 0m)
+                {
+                    ultimaLineaGravada.IvaLineaMonedaExt = Math.Round(
+                        ultimaLineaGravada.IvaLineaMonedaExt + ajusteIva, 2, MidpointRounding.AwayFromZero);
+                    ultimaLineaGravada.TotalLineaMonedaExt = Math.Round(
+                        ultimaLineaGravada.SubtotalLineaMonedaExt + ultimaLineaGravada.IvaLineaMonedaExt,
+                        2, MidpointRounding.AwayFromZero);
+                }
+
+                venta.TotalMonedaExt = Math.Round(
+                    venta.SubtotalMonedaExt + venta.IvaMonedaExt, 2, MidpointRounding.AwayFromZero);
                 venta.TotalUSD = venta.TotalMonedaBase; // Evita el NULL en SQL
                 venta.TotalVES = venta.TotalMonedaExt;
                 venta.TasaDia = venta.TasaDeCambio;

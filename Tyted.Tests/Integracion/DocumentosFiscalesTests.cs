@@ -191,6 +191,39 @@ public class DocumentosFiscalesTests
     }
 
     [Fact]
+    public async Task VentaPos_RedondeaRenglonesBsYCuadraIVAAgregadoExactamente()
+    {
+        await using var context = CrearContexto();
+        var uid = await SembrarBaseAsync(context);
+
+        var venta = await CrearVentaService(context).RegistrarVentaAsync(new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 10),
+            TasaDeCambio = 36.123m,
+            Detalles = new List<VentaDetalle>
+            {
+                LineaVenta(uid, cantidad: 3m, precio: 10.01m, tasaIva: 16m),
+                LineaVenta(uid, cantidad: 1m, precio: 2.01m, tasaIva: 0m)
+            }
+        });
+
+        var gravada = venta.Detalles.Single(d => d.TasaIVA > 0m);
+        Assert.Equal(361.59m, gravada.PrecioUnitarioMonedaExt);
+        Assert.Equal(1084.77m, gravada.SubtotalLineaMonedaExt);
+        Assert.Equal(173.56m, venta.IvaMonedaExt);
+        Assert.Equal(1084.77m, venta.Detalles
+            .Where(d => d.TasaIVA > 0m)
+            .Sum(d => d.SubtotalLineaMonedaExt));
+        Assert.Equal(
+            Math.Round(venta.SubtotalMonedaExt + venta.IvaMonedaExt, 2, MidpointRounding.AwayFromZero),
+            venta.TotalMonedaExt);
+        Assert.Equal(1330.94m, venta.TotalMonedaExt);
+        Assert.Equal(venta.IvaMonedaExt, venta.Detalles.Sum(d => d.IvaLineaMonedaExt));
+    }
+
+    [Fact]
     public async Task VentaPos_SinPlanContableNoSeRegistraSinAsiento()
     {
         await using var context = CrearContexto();

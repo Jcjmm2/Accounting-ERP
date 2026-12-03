@@ -5,7 +5,7 @@ import ArqueoCaja from './ArqueoCaja';
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
 const fmt2 = (v) => num(v).toFixed(2);
-const fmtBs = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtBs = (v) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v));
 
 const C = {
   bg: '#0b1220', panel: '#1e293b', panel2: '#0f172a', border: '#334155',
@@ -39,7 +39,7 @@ const esJuridico = (rif) => /^[JG]/.test(String(rif || '').trim().toUpperCase())
 const nuevoUid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 
 // Capacidad física calibrada para Forma Libre de Clínica Cacer (entre membrete superior y pie de imprenta)
-const CAPACIDAD_LINEAS_FORMA_LIBRE = 16;
+const CAPACIDAD_LINEAS_FORMA_LIBRE = 24;
 
 // Incrementa un N° de Control con formato "00-016160" -> "00-016161" preservando ceros a la izquierda
 const incrementarControl = (controlBase, offset) => {
@@ -70,7 +70,7 @@ const particionarCarritoEnFacturas = (itemsCarrito, categoriaDeFn, tasaVal, esFo
     const cat = categoriaDeFn(item);
     const esNuevaSeccion = cat !== ultimaCategoria;
     const pesoEncabezado = esNuevaSeccion ? 1.3 : 0;
-    const pesoItem = cat === 'honorario' ? 1.5 : 1.0;
+    const pesoItem = cat === 'honorario' ? 1.25 : 1.0;
     const reservaCierreSeccion = 0.8;
 
     if (loteActual.length > 0 && (lineasUsadas + pesoEncabezado + pesoItem + reservaCierreSeccion > CAPACIDAD_LINEAS_FORMA_LIBRE)) {
@@ -99,6 +99,14 @@ const calcularTotalesLote = (items, categoriaDeFn, tasaVal) => {
   const subBase = round2(subExento + baseGrav);
   const ivaB = round2(items.reduce((a, l) => a + round2(round2(l.precioMonedaBase * l.cantidad) * (num(l.porcentajeIva) / 100)), 0));
   const totBase = round2(subBase + ivaB);
+  const subtotalExentoBs = round2(items
+    .filter((l) => num(l.porcentajeIva) <= 0)
+    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * tasaVal) * l.cantidad), 0));
+  const baseGravadaBs = round2(items
+    .filter((l) => num(l.porcentajeIva) > 0)
+    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * tasaVal) * l.cantidad), 0));
+  const subtotalExt = round2(subtotalExentoBs + baseGravadaBs);
+  const ivaExt = round2(baseGravadaBs * 0.16);
 
   return {
     items,
@@ -108,9 +116,11 @@ const calcularTotalesLote = (items, categoriaDeFn, tasaVal) => {
     subtotalBase: subBase,
     ivaBase: ivaB,
     totalBase: totBase,
-    subtotalExt: round2(subBase * tasaVal),
-    ivaExt: round2(ivaB * tasaVal),
-    totalExt: round2(totBase * tasaVal)
+    subtotalExentoExt: subtotalExentoBs,
+    baseGravadaExt: baseGravadaBs,
+    subtotalExt,
+    ivaExt,
+    totalExt: round2(subtotalExt + ivaExt)
   };
 };
 const PESTANAS = [
@@ -403,9 +413,15 @@ export default function FacturacionClinica() {
   const subtotalBase = round2(subtotalExento + baseGravada);
   const ivaBase = round2(carrito.reduce((a, l) => a + lineaIvaBase(l), 0));
   const totalBase = round2(subtotalBase + ivaBase);
-  const subtotalExt = round2(subtotalBase * num(tasa));
-  const ivaExt = round2(ivaBase * num(tasa));
-  const totalExt = round2(totalBase * num(tasa));
+  const subtotalExentoExt = round2(carrito
+    .filter((l) => num(l.porcentajeIva) <= 0)
+    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * num(tasa)) * l.cantidad), 0));
+  const baseGravadaExt = round2(carrito
+    .filter((l) => num(l.porcentajeIva) > 0)
+    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * num(tasa)) * l.cantidad), 0));
+  const subtotalExt = round2(subtotalExentoExt + baseGravadaExt);
+  const ivaExt = round2(baseGravadaExt * 0.16);
+  const totalExt = round2(subtotalExt + ivaExt);
 
   const metodosActivos = Object.entries(pagos).filter(([, v]) => num(v) > 0).map(([k, v]) => ({ clave: k, valor: num(v) }));
   const totalPagadoBase = metodosActivos.reduce((a, m) => a + (esMetodoUSD(m.clave) ? m.valor : (num(tasa) > 0 ? m.valor / num(tasa) : 0)), 0);
@@ -710,6 +726,9 @@ export default function FacturacionClinica() {
           const subBase = round2(precioBase * l.cantidad);
           const ivaBaseLinea = round2(subBase * (num(l.porcentajeIva) / 100));
           const totBaseLinea = round2(subBase + ivaBaseLinea);
+          const precioUnitarioBs = round2(precioBase * tasaVal);
+          const subtotalLineaBs = round2(precioUnitarioBs * l.cantidad);
+          const ivaLineaBs = num(l.porcentajeIva) > 0 ? round2(subtotalLineaBs * 0.16) : 0;
           return {
             codigoProd: l.codigoProd,
             idProductoUnidad: l.idProductoUnidad,
@@ -719,10 +738,10 @@ export default function FacturacionClinica() {
             subtotalLineaMonedaBase: subBase,
             tasaIVA: num(l.porcentajeIva),
             totalLineaMonedaBase: totBaseLinea,
-            precioUnitarioMonedaExt: round2(precioBase * tasaVal),
-            subtotalLineaMonedaExt: round2(subBase * tasaVal),
-            ivaLineaMonedaExt: round2(ivaBaseLinea * tasaVal),
-            totalLineaMonedaExt: round2(totBaseLinea * tasaVal),
+            precioUnitarioMonedaExt: precioUnitarioBs,
+            subtotalLineaMonedaExt: subtotalLineaBs,
+            ivaLineaMonedaExt: ivaLineaBs,
+            totalLineaMonedaExt: round2(subtotalLineaBs + ivaLineaBs),
             conceptoOperacionalId: l.conceptoOperacionalId ?? null,
             esCuentaDeTerceros: esTerceros,
             medicoId: esTerceros && l.medicoId ? Number(l.medicoId) : null,
@@ -752,11 +771,11 @@ export default function FacturacionClinica() {
             ? `Cuenta fraccionada Art. 33 PA 0071 (${idx + 1}/${facturasPlanificadas.length}) · Control ${controlAsignado}`
             : `Control ${controlAsignado || 'Digital'}`,
           totalMonedaBase: lote.totalBase,
-          totalMonedaExt: lote.totalExt,
+          totalMonedaExt: round2(lote.subtotalExt + lote.ivaExt),
           subtotalMonedaBase: lote.subtotalBase,
           ivaMonedaBase: lote.ivaBase,
-          subtotalMonedaExt: lote.subtotalExt,
-          ivaMonedaExt: lote.ivaExt,
+          subtotalMonedaExt: round2(lote.subtotalExentoExt + lote.baseGravadaExt),
+          ivaMonedaExt: round2(lote.baseGravadaExt * 0.16),
           paciente: pacienteFinal || null,
           pacienteId: pacienteFinalId ? Number(pacienteFinalId) : null,
           cedulaHistoria: cedulaFinal || null,
@@ -810,8 +829,6 @@ export default function FacturacionClinica() {
   // márgenes @page para proteger membrete superior y pie de imprenta de la Forma Libre.
   const imprimirLoteFacturas = (listaEmitidas, cab) => {
     const tasaVal = num(tasa);
-    const aBs = (usd) => round2(num(usd) * tasaVal);
-
     const secciones = [
       { key: 'servicio', titulo: 'GASTOS CLÍNICOS Y SERVICIOS' },
       { key: 'farmacia', titulo: 'MEDICAMENTOS E INSUMOS MÉDICO-QUIRÚRGICOS' },
@@ -831,7 +848,8 @@ export default function FacturacionClinica() {
         let subSecBs = 0;
         const filas = itemsSec.map((l) => {
           const subUsd = round2(l.precioMonedaBase * l.cantidad);
-          const subBs = aBs(subUsd);
+          const precioUnitarioBs = round2(l.precioMonedaBase * tasaVal);
+          const subBs = round2(precioUnitarioBs * l.cantidad);
           subSecBs = round2(subSecBs + subBs);
           const marcaExento = num(l.porcentajeIva) <= 0 ? ' (E)' : '';
           const infoMedico = (sec.key === 'honorario' && l.medicoNombre)
@@ -841,20 +859,18 @@ export default function FacturacionClinica() {
           return `
             <tr>
               <td>${l.descripcion} (${l.unidad}) ${infoMedico}</td>
-              <td class="num">${fmtBs(aBs(l.precioMonedaBase))} Bs.</td>
+              <td class="num">${fmtBs(precioUnitarioBs)} Bs.</td>
               <td class="cen">${l.cantidad}</td>
-              <td class="num">
-                <span class="monto-bs">${fmtBs(subBs)} Bs.${marcaExento}</span>
-                <span class="referencia-usd">USD $ ${fmt2(subUsd)}</span>
-              </td>
+              <td class="num referencia-usd">USD $ ${fmt2(subUsd)}</td>
+              <td class="num monto-bs">${fmtBs(subBs)} Bs.${marcaExento}</td>
             </tr>`;
         }).join('');
 
         return `
-          <tr class="sec-titulo"><td colspan="4">${sec.titulo}</td></tr>
+          <tr class="sec-titulo"><td colspan="5">${sec.titulo}</td></tr>
           ${filas}
           <tr class="sec-total">
-            <td colspan="3" class="num">TOTAL ${sec.titulo.split(' (')[0]}:</td>
+            <td colspan="4" class="num">TOTAL ${sec.titulo.split(' (')[0]}:</td>
             <td class="num">${fmtBs(subSecBs)} Bs.</td>
           </tr>`;
       }).join('');
@@ -888,7 +904,8 @@ export default function FacturacionClinica() {
                   <th style="text-align:left">Descripción</th>
                   <th class="num" style="width:105px">Precio un. Bs.</th>
                   <th class="cen" style="width:48px">Cant.</th>
-                  <th class="num" style="width:125px">Monto Bs.</th>
+                  <th class="num" style="width:90px">Ref. USD</th>
+                  <th class="num" style="width:115px">Monto Bs.</th>
                 </tr>
               </thead>
               <tbody>${cuerpoSecciones}</tbody>
@@ -906,8 +923,8 @@ export default function FacturacionClinica() {
                 <th>Total Bs.</th>
               </tr>
               <tr>
-                <td>${fmtBs(lote.subtotalExt)} Bs.</td>
-                <td>${fmtBs(aBs(lote.baseGravada))} Bs.</td>
+                <td>${fmtBs(round2(lote.subtotalExentoExt + lote.baseGravadaExt))} Bs.</td>
+                <td>${fmtBs(lote.baseGravadaExt)} Bs.</td>
                 <td>16,0</td>
                 <td>${fmtBs(lote.ivaExt)} Bs.</td>
                 <td><b>$ ${fmt2(lote.totalBase)}</b></td>
@@ -929,9 +946,9 @@ export default function FacturacionClinica() {
         <head>
           <title>Emisión Fiscal — ${listaEmitidas.length} Factura(s)</title>
           <style>
-            @page { size: letter; margin: 8mm 12mm 24mm 12mm; }
+            @page { size: letter; margin: 0; }
             body { font-family: Arial, "Helvetica Neue", Helvetica, sans-serif; font-size: 10px; line-height: 1.4; color: #111; margin: 0; }
-            .hoja-factura { height: 242mm; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden; }
+            .hoja-factura { height: 279mm; padding: 8mm 12mm 24mm; box-sizing: border-box; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden; }
             .salto-pagina { page-break-after: always; }
             .zona-preimpresa-superior { height: 35mm; position: relative; }
             .ref-control { position: absolute; right: 0; bottom: 2mm; font-size: 9.5px; color: #444; }
@@ -941,21 +958,26 @@ export default function FacturacionClinica() {
             .cuerpo-items { margin-top: 7px; overflow: hidden; }
             table { width: 100%; border-collapse: collapse; }
             th { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 5px 5px; font-size: 9.5px; line-height: 1.3; }
-            td { padding: 3px 5px; vertical-align: top; line-height: 1.35; }
+            td { padding: 2px 4px; vertical-align: top; line-height: 1.25; }
             .tabla-items td { font-size: 9px; }
             .num { text-align: right; font-variant-numeric: tabular-nums; }
             .cen { text-align: center; }
             .sec-titulo td { font-size: 9.5px; font-weight: bold; letter-spacing: .15px; padding-top: 8px; padding-bottom: 4px; border-bottom: 1px solid #ccc; }
             .sec-total td { font-size: 9.5px; font-weight: bold; border-top: 1px solid #888; padding-top: 4px; padding-bottom: 5px; }
             .medico-tag { display: block; margin-top: 1px; font-size: 8px; font-weight: bold; }
-            .monto-bs { display: block; }
-            .referencia-usd { display: block; margin-top: 1px; color: #555; font-size: 8px; }
+            .monto-bs, .referencia-usd { white-space: nowrap; }
+            .referencia-usd { color: #555; font-size: 8px; }
             .pie-fiscal { margin-top: 8px; }
             .cuadro-totales th, .cuadro-totales td { border: 1px solid #000; padding: 5px 6px; text-align: right; }
             .cuadro-totales th { background: #f3f4f6; text-align: center; font-size: 9px; }
             .cuadro-totales td { font-size: 10px; font-variant-numeric: tabular-nums; }
             .clausulas { margin-top: 7px; font-size: 8.5px; line-height: 1.4; }
             .clausulas div + div { margin-top: 2px; }
+            @media print {
+              html, body { width: 216mm; height: 279mm; margin: 0; }
+              .hoja-factura { page-break-inside: avoid; }
+              .salto-pagina { page-break-after: always; }
+            }
           </style>
         </head>
         <body>${htmlHojas}</body>
