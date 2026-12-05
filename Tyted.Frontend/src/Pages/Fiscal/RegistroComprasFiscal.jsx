@@ -15,6 +15,7 @@ import TablaDocumentosCombinados from './TablaDocumentosCombinados';
 import ModalRetencionIslr from './ModalRetencionIslr';
 import ModalRelacionRetencionesIslr from './ModalRelacionRetencionesIslr';
 import ModalConsultaEdicionDocFiscal from './ModalConsultaEdicionDocFiscal';
+import { controlFiscal, labelFiscal } from '../../components/Fiscal/fiscalFormStyles';
 
 export default function RegistroComprasFiscal() {
   const { empresaActiva, periodoActivo, tasa } = useContext(ConfigContext);
@@ -383,7 +384,7 @@ export default function RegistroComprasFiscal() {
       ) : (
         <>
           {mostrarForm && (
-            <div style={{ background: '#1e293b', border: `1px solid ${tipoAlta === 'FACTURA' ? '#16a34a' : '#f59e0b'}`, borderRadius: '12px', padding: '20px', marginBottom: '20px' }}>
+            <div className="fiscal-form-panel" style={{ border: `1px solid ${tipoAlta === 'FACTURA' ? '#16a34a' : '#f59e0b'}` }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '6px' }}>
                 <h3 style={{ margin: 0, color: tipoAlta === 'FACTURA' ? '#34d399' : '#fbbf24', fontSize: '1.05rem' }}>➕ Nuevo documento fiscal</h3>
                 <div style={{ display: 'flex', gap: '6px' }}>
@@ -522,12 +523,12 @@ export default function RegistroComprasFiscal() {
             </p>
             <div style={{ display: 'grid', gap: '12px' }}>
               <div>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>RIF *</label>
-                <input type="text" value={proveedorNuevo.rif} onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, rif: e.target.value.toUpperCase() })} placeholder="J-00000000-0" style={{ background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '7px 10px', fontSize: '0.8rem', width: '100%' }} />
+                <label style={labelFiscal}>RIF *</label>
+                <input type="text" value={proveedorNuevo.rif} onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, rif: e.target.value.toUpperCase() })} placeholder="J-00000000-0" style={controlFiscal} />
               </div>
               <div>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Razón Social *</label>
-                <input type="text" value={proveedorNuevo.razonsocial} onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, razonsocial: e.target.value })} placeholder="Razón social" style={{ background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '7px 10px', fontSize: '0.8rem', width: '100%' }} />
+                <label style={labelFiscal}>Razón Social *</label>
+                <input type="text" value={proveedorNuevo.razonsocial} onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, razonsocial: e.target.value })} placeholder="Razón social" style={controlFiscal} />
               </div>
             </div>
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>

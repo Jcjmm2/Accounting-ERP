@@ -10,6 +10,13 @@ import {
 import SelectorPeriodoDoc from './SelectorPeriodoDoc';
 import ModalMaquinasFiscales from './ModalMaquinasFiscales';
 import {
+  barraPieFormulario,
+  botonIconoInline,
+  controlFiscal,
+  grid12,
+  labelFiscal
+} from '../../components/Fiscal/fiscalFormStyles';
+import {
   fechaHoy,
   diaIso,
   etiquetaPeriodo,
@@ -985,12 +992,12 @@ export default function RegistroVentasFiscal() {
             </p>
             <div style={{ display: 'grid', gap: '12px' }}>
               <div>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>RIF / CI *</label>
-                <input type="text" value={clienteNuevo.rif} onChange={(e) => setClienteNuevo({ ...clienteNuevo, rif: e.target.value.toUpperCase() })} placeholder="J-00000000-0 ó V-00000000-0" style={{ ...inputChico, width: '100%' }} />
+                <label style={labelFiscal}>RIF / CI *</label>
+                <input type="text" value={clienteNuevo.rif} onChange={(e) => setClienteNuevo({ ...clienteNuevo, rif: e.target.value.toUpperCase() })} placeholder="J-00000000-0 ó V-00000000-0" style={controlFiscal} />
               </div>
               <div>
-                <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Nombre / Razón Social *</label>
-                <input type="text" value={clienteNuevo.nombre} onChange={(e) => setClienteNuevo({ ...clienteNuevo, nombre: e.target.value })} placeholder="Razón social o nombre" style={{ ...inputChico, width: '100%' }} />
+                <label style={labelFiscal}>Nombre / Razón Social *</label>
+                <input type="text" value={clienteNuevo.nombre} onChange={(e) => setClienteNuevo({ ...clienteNuevo, nombre: e.target.value })} placeholder="Razón social o nombre" style={controlFiscal} />
               </div>
             </div>
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
@@ -1088,7 +1095,7 @@ export default function RegistroVentasFiscal() {
         <>
           {/* --- FORMULARIO DE ALTA DE VENTA FISCAL (sin caja/inventario) --- */}
           {mostrarForm && (
-            <div style={{ background: '#1e293b', border: `1px solid ${esAnulacion ? '#ef4444' : '#16a34a'}`, borderRadius: '12px', padding: '20px', marginBottom: '20px' }}>
+            <div className="fiscal-form-panel" style={{ border: `1px solid ${esAnulacion ? '#ef4444' : '#16a34a'}` }}>
               <h3 style={{ margin: '0 0 4px 0', color: esAnulacion ? '#f87171' : '#34d399', fontSize: '1.05rem' }}>
                 {esAnulacion ? '🚫 Factura única · anulación' : '➕ Factura única (venta fiscal)'}
               </h3>
@@ -1101,29 +1108,29 @@ export default function RegistroVentasFiscal() {
                     convierte a Bs. con la tasa del día.</>}
               </p>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha</label>
+              <div className="fiscal-grid" style={{ ...grid12, marginBottom: '12px' }}>
+                <div className="fiscal-span-2">
+                  <label style={labelFiscal}>Fecha *</label>
                   <input
                     type="date"
                     value={formVenta.fecha}
                     min={diaIso(periodoDocVenta?.fechaInicio)}
                     max={diaIso(periodoDocVenta?.fechaFin)}
                     onChange={(e) => cambiarFechaFormVenta(e.target.value)}
-                    style={inputChico}
+                    style={controlFiscal}
                   />
                 </div>
-                <div>
+                <div className="fiscal-span-4">
                   <SelectorPeriodoDoc
                     periodos={periodos}
                     periodoId={formVenta.periodoId}
                     onChange={cambiarPeriodoFormVenta}
                   />
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Cliente</label>
+                <div className="fiscal-span-6">
+                  <label style={labelFiscal}>Cliente *</label>
                   <div style={{ display: 'flex', gap: '6px' }}>
-                    <select value={formVenta.clienteId} onChange={(e) => setFormVenta({ ...formVenta, clienteId: e.target.value })} style={{ ...inputChico, flex: 1, minWidth: 0 }}>
+                    <select value={formVenta.clienteId} onChange={(e) => setFormVenta({ ...formVenta, clienteId: e.target.value })} style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }} required>
                       <option value="">Seleccione…</option>
                       {clientes.map((c) => (
                         <option key={c.id} value={c.id}>{c.nombre} ({c.rif || 'S/RIF'})</option>
@@ -1133,56 +1140,58 @@ export default function RegistroVentasFiscal() {
                       type="button"
                       onClick={abrirAltaClienteRapida}
                       title="Alta rápida de cliente (nuevo RIF) sin salir del libro fiscal"
-                      style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                      style={{ ...botonIconoInline, background: '#2563eb', color: '#fff' }}
                     >
                       ➕
                     </button>
                   </div>
-                  {clientes.length === 0 && (
-                    <span style={{ fontSize: '0.7rem', color: '#fbbf24', display: 'block', marginTop: '4px' }}>
-                      No hay clientes en esta empresa. Use ➕ para dar de alta un RIF nuevo.
-                    </span>
-                  )}
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Tipo (SENIAT)</label>
-                  <select value={formVenta.tipoTransaccion} onChange={(e) => setFormVenta({ ...formVenta, tipoTransaccion: e.target.value })} style={inputChico}>
+              </div>
+              {clientes.length === 0 && (
+                <div style={{ color: '#fbbf24', fontSize: '0.75rem', marginBottom: '12px' }}>
+                  No hay clientes en esta empresa. Use ➕ para dar de alta un RIF nuevo.
+                </div>
+              )}
+              <div className="fiscal-grid" style={{ ...grid12, marginBottom: '14px' }}>
+                <div className="fiscal-span-3">
+                  <label style={labelFiscal}>Tipo (SENIAT)</label>
+                  <select value={formVenta.tipoTransaccion} onChange={(e) => setFormVenta({ ...formVenta, tipoTransaccion: e.target.value })} style={controlFiscal}>
                     {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
                   </select>
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Control {esAnulacion ? '*' : ''}</label>
-                  <input type="text" value={formVenta.numeroControl} onChange={(e) => setFormVenta({ ...formVenta, numeroControl: e.target.value })} placeholder={esAnulacion ? 'Correlativo preimpreso' : '00-000000'} maxLength={20} required={esAnulacion} style={inputChico} />
+                <div className={`fiscal-span-${esAnulacion ? 3 : 4}`}>
+                  <label style={labelFiscal}>N° Control {esAnulacion ? '*' : ''}</label>
+                  <input type="text" value={formVenta.numeroControl} onChange={(e) => setFormVenta({ ...formVenta, numeroControl: e.target.value })} placeholder={esAnulacion ? 'Correlativo preimpreso' : '00-000000'} maxLength={20} required={esAnulacion} style={controlFiscal} />
                 </div>
                 {esAnulacion ? (
                   <>
-                    <div>
-                      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Factura</label>
+                    <div className="fiscal-span-2">
+                      <label style={labelFiscal}>N° Factura</label>
                       <input
                         type="text"
                         value={formVenta.numeroFactura}
                         onChange={(e) => setFormVenta({ ...formVenta, numeroFactura: e.target.value })}
                         placeholder="S/N"
                         maxLength={20}
-                        style={inputChico}
+                        style={controlFiscal}
                       />
                     </div>
-                    <div>
-                      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Motivo de anulación</label>
+                    <div className="fiscal-span-4">
+                      <label style={labelFiscal}>Motivo de anulación</label>
                       <input
                         type="text"
                         value={formVenta.observacionAnulacion}
                         onChange={(e) => setFormVenta({ ...formVenta, observacionAnulacion: e.target.value })}
                         placeholder="Ej. Dañado por atasco de impresora"
                         maxLength={500}
-                        style={inputChico}
+                        style={controlFiscal}
                       />
                     </div>
                   </>
                 ) : (
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Moneda de captura</label>
-                    <select value={monedaCaptura} onChange={(e) => cambiarMonedaCaptura(e.target.value)} style={inputChico}>
+                  <div className="fiscal-span-5">
+                    <label style={labelFiscal}>Moneda de captura</label>
+                    <select value={monedaCaptura} onChange={(e) => cambiarMonedaCaptura(e.target.value)} style={controlFiscal}>
                       {/* Prioridad a la moneda fiscalizable: Bs. es la primera opción */}
                       <option value="VES">Bs. (moneda fiscal)</option>
                       <option value="USD">$ (USD, opcional)</option>
@@ -1201,9 +1210,9 @@ export default function RegistroVentasFiscal() {
               {!esAnulacion && (
                 <>
               {/* Mini-formulario de líneas por CONCEPTO DE INGRESO (sin inventario) */}
-              <div style={{ background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #334155', marginBottom: '14px', display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                <div style={{ flex: '1 1 200px' }}>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Categoría de Ingreso</label>
+              <div className="fiscal-grid" style={{ ...grid12, background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #334155', marginBottom: '14px' }}>
+                <div className="fiscal-span-4">
+                  <label style={labelFiscal}>Categoría de Ingreso</label>
                   <select
                     value={nuevaLinea.conceptoId}
                     onChange={(e) => {
@@ -1214,7 +1223,7 @@ export default function RegistroVentasFiscal() {
                         descripcion: concepto ? concepto.nombreConcepto : '' // Autocompleta la descripción
                       });
                     }}
-                    style={{ ...inputChico, width: '100%' }}
+                    style={controlFiscal}
                   >
                     <option value="">Seleccione…</option>
                     {conceptosIngreso.map((c) => (
@@ -1223,47 +1232,47 @@ export default function RegistroVentasFiscal() {
                   </select>
                 </div>
 
-                <div style={{ flex: '2 1 250px' }}>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Descripción (Libre)</label>
+                <div className="fiscal-span-4">
+                  <label style={labelFiscal}>Descripción (Libre)</label>
                   <input
                     type="text"
                     value={nuevaLinea.descripcion}
                     onChange={(e) => setNuevaLinea({ ...nuevaLinea, descripcion: e.target.value })}
                     placeholder="Ej: Facturación mensual Internet"
-                    style={{ ...inputChico, width: '100%' }}
+                    style={controlFiscal}
                   />
                 </div>
 
-                <div style={{ width: '70px' }}>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Cant.</label>
+                <div className="fiscal-span-1">
+                  <label style={labelFiscal}>Cant.</label>
                   <input
                     type="number"
                     min="0.01"
                     step="0.01"
                     value={nuevaLinea.cantidad}
                     onChange={(e) => setNuevaLinea({ ...nuevaLinea, cantidad: e.target.value })}
-                    style={{ ...inputChico, width: '100%' }}
+                    style={controlFiscal}
                   />
                 </div>
 
-                <div style={{ width: '105px' }}>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Precio {simbolo(monedaCaptura)}</label>
+                <div className="fiscal-span-1">
+                  <label style={labelFiscal}>Precio {simbolo(monedaCaptura)}</label>
                   <input
                     type="number"
                     min="0"
                     step="0.01"
                     value={nuevaLinea.precio}
                     onChange={(e) => setNuevaLinea({ ...nuevaLinea, precio: e.target.value })}
-                    style={{ ...inputChico, width: '100%' }}
+                    style={controlFiscal}
                   />
                 </div>
 
-                <div style={{ width: '70px' }}>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>IVA %</label>
+                <div className="fiscal-span-1">
+                  <label style={labelFiscal}>IVA %</label>
                   <select
                     value={nuevaLinea.tasaIVA}
                     onChange={(e) => setNuevaLinea({ ...nuevaLinea, tasaIVA: Number(e.target.value) })}
-                    style={{ ...inputChico, width: '100%' }}
+                    style={controlFiscal}
                   >
                     <option value={0}>0%</option>
                     <option value={8}>8%</option>
@@ -1272,13 +1281,15 @@ export default function RegistroVentasFiscal() {
                   </select>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={agregarLineaNueva}
-                  style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 12px', height: '31px', cursor: 'pointer', fontWeight: 'bold' }}
-                >
-                  + Agregar
-                </button>
+                <div className="fiscal-span-1">
+                  <button
+                    type="button"
+                    onClick={agregarLineaNueva}
+                    style={{ ...botonIconoInline, width: '100%', background: '#2563eb', color: '#fff', padding: '0 8px' }}
+                  >
+                    + Agregar
+                  </button>
+                </div>
               </div>
 
               {lineas.length > 0 && (
@@ -1333,7 +1344,7 @@ export default function RegistroVentasFiscal() {
                 </>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+              <div style={barraPieFormulario}>
                 {!esAnulacion && <div style={{ fontSize: '0.9rem' }}>
                   <b>Base:</b> {simbolo(monedaCaptura)} {totalesForm.subtotal.toFixed(2)} ·{' '}
                   <b>IVA:</b> {simbolo(monedaCaptura)} {totalesForm.iva.toFixed(2)} ·{' '}
@@ -1346,7 +1357,7 @@ export default function RegistroVentasFiscal() {
                     </span>
                   )}
                 </div>}
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                   {!esAnulacion && <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
                     <input type="checkbox" checked={contabilizarAuto} onChange={(e) => setContabilizarAuto(e.target.checked)} />
                     🧾 Contabilizar automáticamente
@@ -1362,7 +1373,7 @@ export default function RegistroVentasFiscal() {
 
           {/* --- FORMULARIO DE RESUMEN DE VENTAS DE LA MÁQUINA FISCAL (cierre Z) --- */}
           {mostrarResumen && (
-            <div style={{ background: '#1e293b', border: '1px solid #7c3aed', borderRadius: '12px', padding: '20px', marginBottom: '20px' }}>
+            <div className="fiscal-form-panel" style={{ border: '1px solid #7c3aed' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
                 <div>
                   <h3 style={{ margin: '0 0 4px 0', color: '#a78bfa', fontSize: '1.05rem' }}>
@@ -1400,19 +1411,19 @@ export default function RegistroVentasFiscal() {
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha (cierre Z)</label>
+              <div className="fiscal-grid" style={{ ...grid12, marginBottom: '12px' }}>
+                <div className="fiscal-span-2">
+                  <label style={labelFiscal}>Fecha (cierre Z)</label>
                   <input
                     type="date"
                     value={formResumen.fecha}
                     min={diaIso(periodoDocResumen?.fechaInicio)}
                     max={diaIso(periodoDocResumen?.fechaFin)}
                     onChange={(e) => cambiarFechaFormResumen(e.target.value)}
-                    style={inputChico}
+                    style={controlFiscal}
                   />
                 </div>
-                <div>
+                <div className="fiscal-span-4">
                   <SelectorPeriodoDoc
                     periodos={periodos}
                     periodoId={formResumen.periodoId}
@@ -1420,8 +1431,8 @@ export default function RegistroVentasFiscal() {
                   />
                 </div>
                 {/* Selector del Maestro de Máquinas Fiscales */}
-                <div style={{ gridColumn: 'span 2', minWidth: '230px' }}>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                <div className="fiscal-span-6">
+                  <label style={labelFiscal}>
                     Máquina Fiscal (N° Control) {cargandoMaquinas && '⏳'}
                   </label>
                   {maquinasActivas.length > 0 ? (
@@ -1435,7 +1446,7 @@ export default function RegistroVentasFiscal() {
                             aplicarMaquinaAlFormulario(e.target.value, maquinasFiscales);
                           }
                         }}
-                        style={inputChico}
+                        style={controlFiscal}
                       >
                         <option value="">Seleccione máquina…</option>
                         {maquinasActivas.map((m) => (
@@ -1453,12 +1464,12 @@ export default function RegistroVentasFiscal() {
                         value={formResumen.numeroControlMaquina}
                         onChange={(e) => setFormResumen({ ...formResumen, numeroControlMaquina: e.target.value.toUpperCase() })}
                         placeholder="Z1F0006326"
-                        style={inputChico}
+                        style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}
                       />
                       <button
                         type="button"
                         onClick={() => setMostrarModalMaquinas(true)}
-                        style={{ background: '#4f46e5', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 10px', cursor: 'pointer', whiteSpace: 'nowrap', fontSize: '0.75rem' }}
+                        style={{ ...botonIconoInline, width: 'auto', padding: '0 10px', background: '#4f46e5', color: '#fff', whiteSpace: 'nowrap', fontSize: '0.75rem' }}
                         title="Configurar maestro de máquinas"
                       >
                         + Maestro
@@ -1466,8 +1477,11 @@ export default function RegistroVentasFiscal() {
                     </div>
                   )}
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+              </div>
+
+              <div className="fiscal-grid" style={{ ...grid12, marginBottom: '14px' }}>
+                <div className="fiscal-span-2">
+                  <label style={labelFiscal} title={maquinaSeleccionada?.siguienteNumeroZ ? `Siguiente sugerido: ${maquinaSeleccionada.siguienteNumeroZ}` : 'Número Z del cierre'}>
                     N° Z {maquinaSeleccionada?.siguienteNumeroZ && <span style={{ color: '#a78bfa' }}>(sug: {maquinaSeleccionada.siguienteNumeroZ})</span>}
                   </label>
                   <input
@@ -1476,13 +1490,13 @@ export default function RegistroVentasFiscal() {
                     onChange={(e) => setFormResumen({ ...formResumen, numeroZ: e.target.value })}
                     placeholder="0163"
                     style={{
-                      ...inputChico,
-                      borderColor: zDuplicadoEnMaquina ? '#ef4444' : '#475569'
+                      ...controlFiscal,
+                      borderColor: zDuplicadoEnMaquina ? '#ef4444' : '#334155'
                     }}
                   />
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                <div className="fiscal-span-2">
+                  <label style={labelFiscal} title={maquinaSeleccionada?.siguienteFacturaDesde ? `Siguiente sugerido: ${maquinaSeleccionada.siguienteFacturaDesde}` : 'Primera factura del rango'}>
                     Factura Desde {maquinaSeleccionada?.siguienteFacturaDesde && <span style={{ color: '#34d399' }}>(sug: {maquinaSeleccionada.siguienteFacturaDesde})</span>}
                   </label>
                   <input
@@ -1491,40 +1505,40 @@ export default function RegistroVentasFiscal() {
                     onChange={(e) => setFormResumen({ ...formResumen, facturaDesde: e.target.value })}
                     placeholder="00000940"
                     style={{
-                      ...inputChico,
-                      borderColor: saltoFacturaDetectado ? '#f59e0b' : '#475569'
+                      ...controlFiscal,
+                      borderColor: saltoFacturaDetectado ? '#f59e0b' : '#334155'
                     }}
                   />
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Factura Hasta *</label>
+                <div className="fiscal-span-2">
+                  <label style={labelFiscal}>Factura Hasta *</label>
                   <input
                     ref={inputFacturaHastaRef}
                     type="text"
                     value={formResumen.facturaHasta}
                     onChange={(e) => setFormResumen({ ...formResumen, facturaHasta: e.target.value })}
                     placeholder="00000952"
-                    style={inputChico}
+                    style={controlFiscal}
                   />
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Tipo (SENIAT)</label>
-                  <select value={formResumen.tipoTransaccion} onChange={(e) => setFormResumen({ ...formResumen, tipoTransaccion: e.target.value })} style={inputChico}>
+                <div className="fiscal-span-2">
+                  <label style={labelFiscal}>Tipo (SENIAT)</label>
+                  <select value={formResumen.tipoTransaccion} onChange={(e) => setFormResumen({ ...formResumen, tipoTransaccion: e.target.value })} style={controlFiscal}>
                     {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
                   </select>
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Moneda de captura</label>
-                  <select value={monedaCapturaResumen} onChange={(e) => cambiarMonedaCapturaResumen(e.target.value)} style={inputChico}>
+                <div className="fiscal-span-2">
+                  <label style={labelFiscal}>Moneda de captura</label>
+                  <select value={monedaCapturaResumen} onChange={(e) => cambiarMonedaCapturaResumen(e.target.value)} style={controlFiscal}>
                     {/* Prioridad a la moneda fiscalizable: Bs. es la primera opción */}
                     <option value="VES">Bs. (moneda fiscal)</option>
                     <option value="USD">$ (USD, opcional)</option>
                   </select>
                 </div>
 
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Ventas Exentas {simbolo(monedaCapturaResumen)}</label>
-                  <input type="number" min="0" step="0.01" value={formResumen.exento} onChange={(e) => setFormResumen({ ...formResumen, exento: e.target.value })} placeholder="0.00" style={inputChico} />
+                <div className="fiscal-span-2">
+                  <label style={labelFiscal}>Ventas Exentas {simbolo(monedaCapturaResumen)}</label>
+                  <input type="number" min="0" step="0.01" value={formResumen.exento} onChange={(e) => setFormResumen({ ...formResumen, exento: e.target.value })} placeholder="0.00" style={controlFiscal} />
                 </div>
               </div>
 
@@ -1566,19 +1580,19 @@ export default function RegistroVentasFiscal() {
                   Si el cierre Z del día tiene varias tasas (ej: 16% y 31%), agregue una línea por cada alícuota; el IVA de cada línea se calcula automáticamente.
                 </p>
                 {lineasResumenCalc.map((l, idx) => (
-                  <div key={`lin-z-${idx}`} style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: '6px' }}>
-                    <div style={{ width: '110px' }}>
-                      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Tasa IVA</label>
+                  <div key={`lin-z-${idx}`} className="fiscal-grid" style={{ ...grid12, marginBottom: '8px' }}>
+                    <div className="fiscal-span-2">
+                      <label style={labelFiscal}>Tasa IVA</label>
                       <select
                         value={l.tasaIVA}
                         onChange={(e) => modificarLineaResumen(idx, 'tasaIVA', Number(e.target.value))}
-                        style={{ ...inputChico, width: '100%' }}
+                        style={controlFiscal}
                       >
                         {TASAS_IVA_RESUMEN.map((t) => <option key={t} value={t}>{t}%</option>)}
                       </select>
                     </div>
-                    <div style={{ flex: '1 1 160px' }}>
-                      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Base gravada {simbolo(monedaCapturaResumen)}</label>
+                    <div className="fiscal-span-4">
+                      <label style={labelFiscal}>Base gravada {simbolo(monedaCapturaResumen)}</label>
                       <input
                         type="number"
                         min="0"
@@ -1586,31 +1600,38 @@ export default function RegistroVentasFiscal() {
                         value={lineasResumen[idx].base}
                         onChange={(e) => modificarLineaResumen(idx, 'base', e.target.value)}
                         placeholder="0.00"
-                        style={{ ...inputChico, width: '100%' }}
+                        style={controlFiscal}
                       />
                     </div>
-                    <div style={{ minWidth: '140px', textAlign: 'right', paddingBottom: '6px' }}>
-                      <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>IVA {l.tasaIVA}%: </span>
-                      <b style={{ color: '#fbbf24' }}>{simbolo(monedaCapturaResumen)} {l.iva.toFixed(2)}</b>
+                    <div className="fiscal-span-4">
+                      <label style={labelFiscal}>IVA {l.tasaIVA}%</label>
+                      <div style={{ ...controlFiscal, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', color: '#fbbf24' }}>
+                        {simbolo(monedaCapturaResumen)} {l.iva.toFixed(2)}
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => quitarLineaResumen(idx)}
-                      disabled={lineasResumenCalc.length <= 1}
-                      title="Quitar línea"
-                      style={{
-                        background: '#7f1d1d', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 9px',
-                        cursor: lineasResumenCalc.length <= 1 ? 'not-allowed' : 'pointer',
-                        opacity: lineasResumenCalc.length <= 1 ? 0.4 : 1
-                      }}
-                    >
-                      🗑️
-                    </button>
+                    <div className="fiscal-span-2">
+                      <button
+                        type="button"
+                        onClick={() => quitarLineaResumen(idx)}
+                        disabled={lineasResumenCalc.length <= 1}
+                        title="Quitar línea"
+                        style={{
+                          ...botonIconoInline,
+                          width: '100%',
+                          background: '#7f1d1d',
+                          color: '#fff',
+                          cursor: lineasResumenCalc.length <= 1 ? 'not-allowed' : 'pointer',
+                          opacity: lineasResumenCalc.length <= 1 ? 0.4 : 1
+                        }}
+                      >
+                        🗑️
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+              <div style={barraPieFormulario}>
                 <div style={{ fontSize: '0.9rem' }}>
                   <b>Exento:</b> {simbolo(monedaCapturaResumen)} {montosResumenForm.exento.toFixed(2)} ·{' '}
                   <b>Base:</b> {simbolo(monedaCapturaResumen)} {montosResumenForm.baseGravada.toFixed(2)} ·{' '}
@@ -1631,7 +1652,7 @@ export default function RegistroVentasFiscal() {
                     </span>
                   )}
                 </div>
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                   <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
                     <input type="checkbox" checked={contabilizarResumenAuto} onChange={(e) => setContabilizarResumenAuto(e.target.checked)} />
                     🧾 Contabilizar automáticamente (1 asiento por resumen)

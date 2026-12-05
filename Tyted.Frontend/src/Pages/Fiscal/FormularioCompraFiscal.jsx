@@ -1,8 +1,15 @@
 import { useContext } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
-import { fmt, TIPOS_TRANSACCION, inputChico } from './libroComprasHelpers';
+import { fmt, TIPOS_TRANSACCION } from './libroComprasHelpers';
 import SelectorPeriodoDoc from './SelectorPeriodoDoc';
 import { diaIso } from './periodoDocHelper';
+import {
+  barraPieFormulario,
+  botonIconoInline,
+  controlFiscal,
+  grid12,
+  labelFiscal
+} from '../../components/Fiscal/fiscalFormStyles';
 
 // ---------------------------------------------------------------------------
 // FORMULARIO DE ALTA DE FACTURA DE COMPRA FISCAL: documento declarativo con
@@ -25,18 +32,18 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
 
   return (
     <>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: '14px' }}>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha Emisión (Factura)</label>
+      <div className="fiscal-grid" style={{ ...grid12, marginBottom: '12px' }}>
+        <div className="fiscal-span-2">
+          <label style={labelFiscal}>Fecha Emisión (Factura)</label>
           <input
             type="date"
             value={formCompra.fecha}
             max={diaIso(alta.periodoDocCompra?.fechaFin)}
             onChange={(e) => cambiarFechaCompra(e.target.value)}
-            style={inputChico}
+            style={controlFiscal}
           />
         </div>
-        <div>
+        <div className="fiscal-span-4">
           <SelectorPeriodoDoc
             label="Período Imputación (Libro / F.30)"
             periodos={periodos}
@@ -44,10 +51,10 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
             onChange={cambiarPeriodoCompra}
           />
         </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Proveedor</label>
+        <div className="fiscal-span-6">
+          <label style={labelFiscal}>Proveedor</label>
           <div style={{ display: 'flex', gap: '6px' }}>
-            <select value={formCompra.codigoProv} onChange={(e) => setFormCompra({ ...formCompra, codigoProv: e.target.value })} style={{ ...inputChico, flex: 1, minWidth: 0 }}>
+            <select value={formCompra.codigoProv} onChange={(e) => setFormCompra({ ...formCompra, codigoProv: e.target.value })} style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}>
               <option value="">Seleccione…</option>
               {proveedores.map((p) => (
                 <option key={p.codigoProv} value={p.codigoProv}>{p.razonsocial} ({p.rif || 'S/RIF'})</option>
@@ -57,30 +64,37 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
               type="button"
               onClick={onNuevoProveedor}
               title="Alta rápida de proveedor (nuevo RIF) sin salir del libro fiscal"
-              style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+              style={{ ...botonIconoInline, background: '#16a34a', color: '#fff' }}
             >
               ➕
             </button>
           </div>
-          {proveedores.length === 0 && (
-            <span style={{ fontSize: '0.7rem', color: '#fbbf24', display: 'block', marginTop: '4px' }}>
-              No hay proveedores en esta empresa. Use ➕ para dar de alta un RIF nuevo.
-            </span>
-          )}
         </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Factura *</label>
-          <input type="text" value={formCompra.numeroFactura} onChange={(e) => setFormCompra({ ...formCompra, numeroFactura: e.target.value })} placeholder="F-0001" style={inputChico} />
+      </div>
+      {proveedores.length === 0 && (
+        <div style={{ color: '#fbbf24', fontSize: '0.75rem', marginBottom: '12px' }}>
+          No hay proveedores en esta empresa. Use ➕ para dar de alta un RIF nuevo.
         </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Control {formCompra.tipoTransaccion === '01' ? '*' : '(opcional 02/03)'}</label>
-          <input type="text" value={formCompra.numeroControl} onChange={(e) => setFormCompra({ ...formCompra, numeroControl: e.target.value })} placeholder="00-00000000 (o S/N)" style={inputChico} />
+      )}
+
+      <div className="fiscal-grid" style={{ ...grid12, marginBottom: '14px' }}>
+        <div className="fiscal-span-3">
+          <label style={labelFiscal}>N° Factura *</label>
+          <input type="text" value={formCompra.numeroFactura} onChange={(e) => setFormCompra({ ...formCompra, numeroFactura: e.target.value })} placeholder="F-0001" style={controlFiscal} />
         </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Tipo (SENIAT)</label>
-          <select value={formCompra.tipoTransaccion} onChange={(e) => setFormCompra({ ...formCompra, tipoTransaccion: e.target.value })} style={inputChico}>
+        <div className="fiscal-span-3">
+          <label style={labelFiscal}>N° Control {formCompra.tipoTransaccion === '01' ? '*' : '(opcional 02/03)'}</label>
+          <input type="text" value={formCompra.numeroControl} onChange={(e) => setFormCompra({ ...formCompra, numeroControl: e.target.value })} placeholder="00-00000000 (o S/N)" style={controlFiscal} />
+        </div>
+        <div className="fiscal-span-3">
+          <label style={labelFiscal}>Tipo (SENIAT)</label>
+          <select value={formCompra.tipoTransaccion} onChange={(e) => setFormCompra({ ...formCompra, tipoTransaccion: e.target.value })} style={controlFiscal}>
             {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
           </select>
+        </div>
+        <div className="fiscal-span-3">
+          <label style={labelFiscal} title="La factura de compra fiscal se registra en bolívares">Moneda fiscal</label>
+          <input type="text" value="Bs. (VES)" readOnly title="La factura de compra fiscal se registra en bolívares" style={{ ...controlFiscal, color: '#94a3b8' }} />
         </div>
       </div>
 
@@ -104,7 +118,7 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
           value={buscadorProd}
           onChange={(e) => buscarProdFiscal(e.target.value)}
           placeholder="🔍 Buscar producto para agregar una línea…"
-          style={{ ...inputChico, width: '100%' }}
+          style={controlFiscal}
         />
         {resultadosProd.length > 0 && (
           <div style={{ position: 'absolute', left: 0, right: 0, top: '100%', zIndex: 30, background: '#0f172a', border: '1px solid #334155', borderRadius: '8px', maxHeight: '220px', overflowY: 'auto' }}>
@@ -136,13 +150,13 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
               <tr key={`${l.idProductoUnidad}-${idx}`} style={{ borderTop: '1px solid #1f2937' }}>
                 <td style={{ padding: '6px' }}>{l.descripcion} <span style={{ color: '#64748b' }}>({l.unidad})</span></td>
                 <td style={{ padding: '6px' }}>
-                  <input type="number" min="0.001" step="0.001" value={l.cantidad} onChange={(e) => modificarLineaCompra(idx, 'cantidad', e.target.value)} style={{ ...inputChico, width: '80px' }} />
+                  <input type="number" min="0.001" step="0.001" value={l.cantidad} onChange={(e) => modificarLineaCompra(idx, 'cantidad', e.target.value)} style={{ ...controlFiscal, width: '80px' }} />
                 </td>
                 <td style={{ padding: '6px' }}>
-                  <input type="number" min="0" step="0.01" value={l.costo} onChange={(e) => modificarLineaCompra(idx, 'costo', e.target.value)} style={{ ...inputChico, width: '90px' }} />
+                  <input type="number" min="0" step="0.01" value={l.costo} onChange={(e) => modificarLineaCompra(idx, 'costo', e.target.value)} style={{ ...controlFiscal, width: '90px' }} />
                 </td>
                 <td style={{ padding: '6px' }}>
-                  <select value={l.tasaIVA} onChange={(e) => modificarLineaCompra(idx, 'tasaIVA', Number(e.target.value))} style={inputChico}>
+                  <select value={l.tasaIVA} onChange={(e) => modificarLineaCompra(idx, 'tasaIVA', Number(e.target.value))} style={controlFiscal}>
                     <option value={0}>0%</option>
                     <option value={8}>8%</option>
                     <option value={16}>16%</option>
@@ -163,7 +177,7 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
         </table>
       )}
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+      <div style={barraPieFormulario}>
         <div style={{ fontSize: '0.85rem', lineHeight: '1.7' }}>
           <div>
             <b style={{ color: '#94a3b8' }}>Exento:</b> Bs. {fmt(totalesFormCompra.exento)}
@@ -177,7 +191,7 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
             <b style={{ color: '#34d399', fontSize: '1.05rem' }}>Total: Bs. {fmt(totalesFormCompra.total)}</b>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
             <input type="checkbox" checked={contabilizarAuto} onChange={(e) => setContabilizarAuto(e.target.checked)} />
             🧾 Contabilizar automáticamente
