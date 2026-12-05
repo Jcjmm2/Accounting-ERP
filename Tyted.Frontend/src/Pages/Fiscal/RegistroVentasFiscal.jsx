@@ -20,7 +20,7 @@ import {
   fechaHoy,
   diaIso,
   etiquetaPeriodo,
-  periodoDefecto,
+  periodoSeleccionadoParaAlta,
   periodoPorFecha,
   fechaAjustadaAlPeriodo,
   validarFechaPeriodo,
@@ -126,11 +126,12 @@ const guiaCuentasBase = (texto) => {
 
 // ---------------------------------------------------------------------------
 // REGISTRO DE VENTAS (LIBRO DE VENTAS IVA): alimenta la parte fiscal con sus
-// comprobantes contables (integración BE-F4). El selector global de
-// empresa/periodo rige el rango de fechas consultado.
+// comprobantes contables (integración BE-F4). El periodo global de trabajo
+// filtra el libro y preselecciona el periodo de las nuevas altas.
 // ---------------------------------------------------------------------------
 export default function RegistroVentasFiscal() {
   const { empresaActiva, periodoActivo, tasa, periodos } = useContext(ConfigContext);
+  const periodoInicialAlta = periodoSeleccionadoParaAlta(periodos, periodoActivo);
 
   const [ventas, setVentas] = useState([]);
   const [cargando, setCargando] = useState(false);
@@ -149,8 +150,8 @@ export default function RegistroVentasFiscal() {
   const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '' });
   const [guardandoClienteRapido, setGuardandoClienteRapido] = useState(false);
   const [formVenta, setFormVenta] = useState({
-    fecha: new Date().toISOString().slice(0, 10),
-    periodoId: '',
+    fecha: fechaAjustadaAlPeriodo(periodoInicialAlta, fechaHoy()),
+    periodoId: periodoInicialAlta?.id ?? '',
     clienteId: '',
     tipoTransaccion: '01',
     numeroControl: '',
@@ -183,8 +184,8 @@ export default function RegistroVentasFiscal() {
   const [guardandoResumen, setGuardandoResumen] = useState(false);
   const [contabilizarResumenAuto, setContabilizarResumenAuto] = useState(true);
   const [formResumen, setFormResumen] = useState({
-    fecha: new Date().toISOString().slice(0, 10),
-    periodoId: '',
+    fecha: fechaAjustadaAlPeriodo(periodoInicialAlta, fechaHoy()),
+    periodoId: periodoInicialAlta?.id ?? '',
     numeroControlMaquina: '',
     numeroZ: '',
     facturaDesde: '',
@@ -214,10 +215,8 @@ export default function RegistroVentasFiscal() {
   // Símbolo de la moneda de captura: Bs. (fiscal, prioridad) o $ (USD).
   const simbolo = (moneda) => (moneda === 'USD' ? '$' : 'Bs.');
 
-  // --- PERIODO AL QUE AFECTA CADA REGISTRO (regla «fecha ∈ periodo») ---
-  // El periodo elegido en el formulario es el del documento; su fecha debe
-  // caer dentro del rango del periodo (input date acotado con min/max). El
-  // default es el periodo que contiene la fecha del computador.
+  // El periodo global de trabajo preselecciona el destino; la fecha de ventas
+  // debe quedar dentro de su rango y el periodo debe estar abierto.
   const periodoDocVenta = periodos.find((p) => Number(p.id) === Number(formVenta.periodoId)) || null;
   const periodoDocResumen = periodos.find((p) => Number(p.id) === Number(formResumen.periodoId)) || null;
 
@@ -442,10 +441,8 @@ export default function RegistroVentasFiscal() {
     setLineasResumen((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev));
 
   const abrirFormVentaFiscal = async () => {
-    // Periodo por defecto: el que contiene la FECHA DEL COMPUTADOR (o el
-    // primer periodo abierto si hoy no cae en ninguno). La fecha se acota
-    // al rango del periodo elegido.
-    const periodoIni = periodoDefecto(periodos);
+    // El periodo global de trabajo define el destino inicial de la nueva venta.
+    const periodoIni = periodoSeleccionadoParaAlta(periodos, periodoActivo);
     setFormVenta({
       fecha: fechaAjustadaAlPeriodo(periodoIni, fechaHoy()),
       periodoId: periodoIni?.id ?? '',
@@ -558,9 +555,8 @@ export default function RegistroVentasFiscal() {
 
   // --- RESUMEN DE VENTAS DE LA MÁQUINA FISCAL (cierre Z) ---
   const abrirFormResumen = async () => {
-    // Mismo criterio de periodo por defecto que la factura única: el periodo
-    // que contiene la fecha del computador (o el primer periodo abierto).
-    const periodoIni = periodoDefecto(periodos);
+    // El periodo global de trabajo define el destino inicial del resumen Z.
+    const periodoIni = periodoSeleccionadoParaAlta(periodos, periodoActivo);
     const fechaInicial = fechaAjustadaAlPeriodo(periodoIni, fechaHoy());
 
     setLineasResumen([{ tasaIVA: 16, base: '' }]);

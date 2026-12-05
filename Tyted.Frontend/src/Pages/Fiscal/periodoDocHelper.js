@@ -49,11 +49,17 @@ export const periodoPorFecha = (periodos, fecha) => {
 // la empresa; si no hay ninguno, null (el formulario bloquea el guardado).
 export const periodoDefecto = (periodos) => {
   const porFecha = periodoPorFecha(periodos, fechaHoy());
-  if (porFecha) return porFecha;
+  if (porFecha && !esPeriodoCerrado(porFecha)) return porFecha;
   const abiertos = (periodos || []).filter((p) => !esPeriodoCerrado(p));
   if (abiertos.length === 0) return null;
   return abiertos.sort((a, b) => diaIso(a.fechaInicio).localeCompare(diaIso(b.fechaInicio)))[0];
 };
+
+// Para una nueva alta, el periodo global de trabajo tiene prioridad sobre la
+// fecha de hoy. Si no está en la lista de la empresa activa, usa el defecto.
+export const periodoSeleccionadoParaAlta = (periodos, periodoActivo) =>
+  (periodos || []).find((p) => Number(p.id) === Number(periodoActivo?.id))
+  || periodoDefecto(periodos);
 
 // Ajusta la fecha al rango del periodo: si cae dentro se conserva; si es
 // anterior se usa el primer día del periodo; si es posterior el último.

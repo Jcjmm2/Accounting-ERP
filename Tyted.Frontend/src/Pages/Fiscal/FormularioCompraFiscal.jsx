@@ -15,8 +15,8 @@ import {
 // FORMULARIO DE ALTA DE FACTURA DE COMPRA FISCAL: documento declarativo con
 // líneas de producto, captura en BOLÍVARES, SIN efectos en inventario.
 // Presentacional: el estado y la guarda viven en useAltaCompraFiscal (prop
-// `alta`); el catálogo de proveedores lo aporta la página. El PERIODO AL QUE
-// AFECTA acota la fecha del documento (regla «fecha ∈ periodo»).
+// `alta`); el catálogo de proveedores lo aporta la página. La fecha de emisión
+// puede ser anterior al periodo de imputación, pero no posterior a su cierre.
 // ---------------------------------------------------------------------------
 export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuevoProveedor, onCancelar }) {
   const { periodos } = useContext(ConfigContext);

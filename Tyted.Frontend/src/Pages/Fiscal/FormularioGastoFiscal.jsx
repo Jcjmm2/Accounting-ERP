@@ -15,8 +15,8 @@ import {
 // FORMULARIO DE ALTA DE GASTO FISCAL: concepto contable + alícuota en Bs.,
 // datos fiscales del documento soporte (Libro de Compras SENIAT) y bloque de
 // sujeción ISLR (modo híbrido; la emisión siempre es explícita por documento).
-// Presentacional: el estado viven en useAltaGasto (prop `alta`). El PERIODO
-// AL QUE AFECTA acota la fecha del documento (regla «fecha ∈ periodo»).
+// Presentacional: el estado vive en useAltaGasto (prop `alta`). La fecha de
+// emisión puede ser anterior al periodo de imputación, pero no posterior a su cierre.
 // ---------------------------------------------------------------------------
 export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProveedor, onCancelar }) {
   const { periodos } = useContext(ConfigContext);
