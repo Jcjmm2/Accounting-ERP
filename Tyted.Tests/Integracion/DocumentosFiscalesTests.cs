@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
 using Tyted.API.Services;
 
 namespace Tyted.Tests.Integracion;
@@ -163,6 +164,88 @@ public class DocumentosFiscalesTests
         Assert.Equal(100m, producto.StockActual);
         Assert.Equal(0, await context.InventarioMovimientos.CountAsync());
         Assert.Empty(venta.Pagos ?? new List<VentaPago>()); // sin pagos: no toca arqueo
+    }
+
+    [Fact]
+    public async Task FormaLibreAnulada_SeRegistraSinCorrelativoNiEfectosContables()
+    {
+        await using var context = CrearContexto();
+        var uid = await SembrarBaseAsync(context);
+        var service = CrearVentaService(context);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CrearVentaFiscalAsync(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 99,
+            FechaVenta = new DateTime(2026, 10, 10),
+            EsFormaLibreAnulada = true,
+            NumeroControl = "FL-INVALIDO"
+        }));
+
+        var anulada = await service.CrearVentaFiscalAsync(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 10),
+            EsFormaLibreAnulada = true,
+            NumeroControl = "FL-0001",
+            ObservacionAnulacion = "Dañado por atasco de impresora"
+        });
+
+        Assert.True(anulada.IsAnulada);
+        Assert.Equal("03", anulada.TipoTransaccion);
+        Assert.Equal("FL-0001", anulada.NumeroControl);
+        Assert.Equal("S/N", anulada.NumeroFactura);
+        Assert.Equal("Dañado por atasco de impresora", anulada.ObservacionAnulacion);
+        Assert.Equal(0m, anulada.TasaDeCambio);
+        Assert.Equal(0m, anulada.SubtotalMonedaBase);
+        Assert.Equal(0m, anulada.IvaMonedaBase);
+        Assert.Equal(0m, anulada.TotalMonedaBase);
+        Assert.Equal(0m, anulada.SubtotalMonedaExt);
+        Assert.Equal(0m, anulada.IvaMonedaExt);
+        Assert.Equal(0m, anulada.TotalMonedaExt);
+        Assert.Empty(anulada.Detalles);
+        Assert.Null(anulada.AsientoContableId);
+        Assert.Equal(0, await context.AsientosContables.CountAsync());
+        Assert.Equal(0, await context.InventarioMovimientos.CountAsync());
+        Assert.Equal(0, await context.MovimientosCaja.CountAsync());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CrearVentaFiscalAsync(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 10),
+            EsFormaLibreAnulada = true,
+            NumeroControl = "FL-0001"
+        }));
+
+        context.Ventas.Add(new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            NumeroFactura = "FACT-ANULADA-7"
+        });
+        await context.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CrearVentaFiscalAsync(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 10),
+            EsFormaLibreAnulada = true,
+            NumeroControl = "FL-FACTURA-DUP",
+            NumeroFactura = "fact-anulada-7"
+        }));
+
+        var siguienteFactura = await service.CrearVentaFiscalAsync(new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 11),
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        });
+
+        Assert.Equal("000001", siguienteFactura.NumeroFactura);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using Tyted.API.Data;
 using Tyted.API.Models;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Helpers;
+using Tyted.API.Models.DTOs;
 
 namespace Tyted.API.Services
 {
@@ -251,30 +252,161 @@ namespace Tyted.API.Services
         /// Moneda de captura: VES (Bs., prioridad fiscal — verdad congelada en
         /// *MonedaExt) o USD (moneda base, derivada/conversiones con la tasa).
         /// </summary>
-        public async Task<Venta> CrearVentaFiscalAsync(Venta venta, int usuarioId = 1)
+        public Task<Venta> CrearVentaFiscalAsync(Venta venta, int usuarioId = 1)
         {
-            if (venta.Detalles == null || !venta.Detalles.Any())
-                throw new Exception("La venta fiscal no tiene líneas detalladas.");
+            if (venta == null)
+                throw new InvalidOperationException("El cuerpo de la petición no es una venta válida.");
+
+            return CrearVentaFiscalAsync(new CrearVentaFiscalDto
+            {
+                EmpresaId = venta.EmpresaId,
+                ClienteId = venta.ClienteId,
+                FechaVenta = venta.FechaVenta,
+                TipoMoneda = venta.TipoMoneda,
+                TasaDeCambio = venta.TasaDeCambio,
+                NumeroFactura = venta.NumeroFactura,
+                NumeroControl = venta.NumeroControl,
+                TipoTransaccion = venta.TipoTransaccion,
+                EsCredito = venta.EsCredito,
+                FechaVencimiento = venta.FechaVencimiento,
+                PedidoId = venta.PedidoId,
+                MetodoPago = venta.MetodoPago,
+                Paciente = venta.Paciente,
+                PacienteId = venta.PacienteId,
+                CedulaHistoria = venta.CedulaHistoria,
+                MedicoTratanteId = venta.MedicoTratanteId,
+                NumeroCartaAval = venta.NumeroCartaAval,
+                CuentaCajaId = venta.CuentaCajaId,
+                ContieneTerceros = venta.ContieneTerceros,
+                FormatoEmision = venta.FormatoEmision,
+                Usuario = venta.Usuario,
+                Detalles = venta.Detalles,
+                ObservacionAnulacion = venta.ObservacionAnulacion
+            }, usuarioId);
+        }
+
+        public async Task<Venta> CrearVentaFiscalAsync(CrearVentaFiscalDto solicitud, int usuarioId = 1)
+        {
+            if (solicitud == null)
+                throw new InvalidOperationException("El cuerpo de la petición no es una venta válida.");
+
+            var venta = new Venta
+            {
+                EmpresaId = solicitud.EmpresaId,
+                ClienteId = solicitud.ClienteId,
+                FechaVenta = solicitud.FechaVenta,
+                TipoMoneda = solicitud.TipoMoneda,
+                TasaDeCambio = solicitud.TasaDeCambio,
+                NumeroFactura = solicitud.NumeroFactura ?? string.Empty,
+                NumeroControl = solicitud.NumeroControl,
+                TipoTransaccion = solicitud.TipoTransaccion,
+                EsCredito = solicitud.EsCredito,
+                FechaVencimiento = solicitud.FechaVencimiento,
+                PedidoId = solicitud.PedidoId,
+                MetodoPago = solicitud.MetodoPago,
+                Paciente = solicitud.Paciente,
+                PacienteId = solicitud.PacienteId,
+                CedulaHistoria = solicitud.CedulaHistoria,
+                MedicoTratanteId = solicitud.MedicoTratanteId,
+                NumeroCartaAval = solicitud.NumeroCartaAval,
+                CuentaCajaId = solicitud.CuentaCajaId,
+                ContieneTerceros = solicitud.ContieneTerceros,
+                FormatoEmision = solicitud.FormatoEmision,
+                Usuario = solicitud.Usuario,
+                Detalles = solicitud.Detalles?.ToList() ?? new List<VentaDetalle>()
+            };
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
                 venta.Origen = "Fiscal";
-                venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId);
                 // Respeta la moneda de captura enviada por el formulario fiscal
                 // (VES = Bs. con prioridad fiscal | USD); sólo defaultea a USD
                 // para clientes legados que no envían el campo.
                 if (string.IsNullOrWhiteSpace(venta.TipoMoneda)) venta.TipoMoneda = "USD";
-                if (venta.ClienteId <= 0) venta.ClienteId = 1;
                 if (venta.FechaVenta == default) venta.FechaVenta = DateHelper.GetVenezuelaTime();
                 if (string.IsNullOrWhiteSpace(venta.Usuario)) venta.Usuario = "FISCAL";
-                venta.IsAnulada = false;
 
                 // Integridad contable: la venta fiscal sólo puede nacer dentro
                 // de un periodo ABIERTO de la empresa (el periodo al que
                 // afecta lo define la FECHA del documento; regla «fecha ∈
                 // periodo», igual que los Libros/Reportes por rango de fechas).
                 await _context.ValidarPeriodoAbiertoParaDocumentoAsync(venta.EmpresaId, venta.FechaVenta, "la venta fiscal");
+
+                if (solicitud.EsFormaLibreAnulada)
+                {
+                    var cliente = venta.ClienteId <= 0
+                        ? null
+                        : await _context.Clientes
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.Id == venta.ClienteId && c.EmpresaId == venta.EmpresaId);
+                    if (cliente == null || string.IsNullOrWhiteSpace(cliente.Rif)
+                        || string.Equals(cliente.Rif.Trim(), "N/A", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Debe seleccionar un cliente válido perteneciente a esta empresa.");
+
+                    var numeroControl = venta.NumeroControl?.Trim();
+                    if (string.IsNullOrWhiteSpace(numeroControl))
+                        throw new InvalidOperationException("El N° de Control es obligatorio para registrar una Forma Libre anulada.");
+
+                    if (await _context.Ventas.AsNoTracking().AnyAsync(v =>
+                        v.EmpresaId == venta.EmpresaId && v.NumeroControl != null
+                        && v.NumeroControl.Trim() == numeroControl))
+                    {
+                        throw new InvalidOperationException($"El N° de control {numeroControl} ya fue utilizado en esta empresa.");
+                    }
+
+                    var numeroFactura = solicitud.NumeroFactura?.Trim();
+                    if (string.IsNullOrWhiteSpace(numeroFactura)
+                        || string.Equals(numeroFactura, "S/N", StringComparison.OrdinalIgnoreCase))
+                    {
+                        numeroFactura = "S/N";
+                    }
+                    else if (await _context.Ventas.AsNoTracking().AnyAsync(v =>
+                        v.EmpresaId == venta.EmpresaId
+                        && v.NumeroFactura.Trim().ToUpper() == numeroFactura.ToUpper()))
+                    {
+                        throw new InvalidOperationException($"El N° de factura {numeroFactura} ya fue utilizado en esta empresa.");
+                    }
+
+                    venta.NumeroControl = numeroControl;
+                    venta.NumeroFactura = numeroFactura;
+                    venta.TipoTransaccion = "03";
+                    venta.IsAnulada = true;
+                    venta.ObservacionAnulacion = string.IsNullOrWhiteSpace(solicitud.ObservacionAnulacion)
+                        ? null
+                        : solicitud.ObservacionAnulacion.Trim();
+                    venta.TipoMoneda = string.IsNullOrWhiteSpace(venta.TipoMoneda) ? "USD" : venta.TipoMoneda;
+                    venta.TasaDeCambio = 0m;
+                    venta.TasaDia = 0m;
+                    venta.SubtotalMonedaBase = 0m;
+                    venta.IvaMonedaBase = 0m;
+                    venta.TotalMonedaBase = 0m;
+                    venta.SubtotalMonedaExt = 0m;
+                    venta.IvaMonedaExt = 0m;
+                    venta.TotalMonedaExt = 0m;
+                    venta.TotalUSD = 0m;
+                    venta.TotalVES = 0m;
+                    venta.EsCredito = false;
+                    venta.FechaVencimiento = null;
+                    venta.PedidoId = null;
+                    venta.CajaSesionId = null;
+                    venta.Pagos.Clear();
+                    venta.Detalles.Clear();
+                    venta.FormatoEmision = "FORMA_LIBRE";
+
+                    _context.Ventas.Add(venta);
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                    return venta;
+                }
+
+                if (venta.ClienteId <= 0) venta.ClienteId = 1;
+                if (venta.Detalles == null || !venta.Detalles.Any())
+                    throw new Exception("La venta fiscal no tiene líneas detalladas.");
+
+                venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId);
+                venta.IsAnulada = false;
+                venta.ObservacionAnulacion = null;
 
                 var tasa = venta.TasaDeCambio > 0 ? venta.TasaDeCambio : 1m;
 
