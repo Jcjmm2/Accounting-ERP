@@ -1,0 +1,53 @@
+.fiscal-form-panel {
+  box-sizing: border-box;
+  min-width: 0;
+  background: #1e293b;
+  border-radius: 12px;
+  padding: 20px;
+  margin-bottom: 20px;
+}
+
+.fiscal-grid > * {
+  min-width: 0;
+}
+
+.fiscal-span-1,
+.fiscal-span-2,
+.fiscal-span-3,
+.fiscal-span-4,
+.fiscal-span-5,
+.fiscal-span-6,
+.fiscal-span-12 {
+  min-width: 0;
+}
+
+.fiscal-span-12 {
+  grid-column: span 12;
+}
+
+@media (max-width: 900px) {
+  .fiscal-span-1,
+  .fiscal-span-2,
+  .fiscal-span-3,
+  .fiscal-span-4,
+  .fiscal-span-5,
+  .fiscal-span-6 {
+    grid-column: span 6;
+  }
+}
+
+@media (max-width: 600px) {
+  .fiscal-form-panel {
+    padding: 16px;
+  }
+
+  .fiscal-span-1,
+  .fiscal-span-2,
+  .fiscal-span-3,
+  .fiscal-span-4,
+  .fiscal-span-5,
+  .fiscal-span-6,
+  .fiscal-span-12 {
+    grid-column: span 12;
+  }
+}

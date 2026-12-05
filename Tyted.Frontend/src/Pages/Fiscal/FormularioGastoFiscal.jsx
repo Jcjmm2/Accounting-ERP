@@ -1,8 +1,15 @@
 import { useContext } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
-import { fmt, TIPOS_TRANSACCION, inputChico } from './libroComprasHelpers';
+import { fmt, TIPOS_TRANSACCION } from './libroComprasHelpers';
 import SelectorPeriodoDoc from './SelectorPeriodoDoc';
 import { diaIso } from './periodoDocHelper';
+import {
+  barraPieFormulario,
+  botonIconoInline,
+  controlFiscal,
+  grid12,
+  labelFiscal
+} from '../../components/Fiscal/fiscalFormStyles';
 
 // ---------------------------------------------------------------------------
 // FORMULARIO DE ALTA DE GASTO FISCAL: concepto contable + alícuota en Bs.,
@@ -25,18 +32,18 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
 
   return (
     <>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha Emisión (Documento)</label>
+      <div className="fiscal-grid" style={{ ...grid12, marginBottom: '12px' }}>
+        <div className="fiscal-span-2">
+          <label style={labelFiscal}>Fecha Emisión (Documento)</label>
           <input
             type="date"
             value={formGasto.fecha}
             max={diaIso(alta.periodoDocGasto?.fechaFin)}
             onChange={(e) => cambiarFechaGasto(e.target.value)}
-            style={inputChico}
+            style={controlFiscal}
           />
         </div>
-        <div>
+        <div className="fiscal-span-4">
           <SelectorPeriodoDoc
             label="Período Imputación (Libro / F.30)"
             periodos={periodos}
@@ -44,12 +51,50 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
             onChange={cambiarPeriodoGasto}
           />
         </div>
-        <div style={{ gridColumn: 'span 2' }}>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Concepto</label>
-          <input type="text" value={formGasto.concepto} onChange={(e) => setFormGasto({ ...formGasto, concepto: e.target.value })} placeholder="Ej: Pago de servicios públicos" style={inputChico} />
+        <div className="fiscal-span-6">
+          <label style={labelFiscal}>Proveedor {alicuotaGasto > 0 ? '*' : '(opcional)'}</label>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <select value={formGasto.codigoProv} onChange={(e) => setFormGasto({ ...formGasto, codigoProv: e.target.value })} style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}>
+              <option value="">— Caja —</option>
+              {proveedores.map((p) => (
+                <option key={p.codigoProv} value={p.codigoProv}>{p.razonsocial} ({p.rif || 'S/RIF'})</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={onNuevoProveedor}
+              title="Alta rápida de proveedor (nuevo RIF) sin salir del libro fiscal"
+              style={{ ...botonIconoInline, background: '#16a34a', color: '#fff' }}
+            >
+              ➕
+            </button>
+          </div>
         </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Concepto Contable</label>
+      </div>
+      {(proveedores.length === 0 || alicuotaGasto > 0) && (
+        <div style={{ color: '#fbbf24', fontSize: '0.75rem', marginBottom: '12px' }}>
+          {proveedores.length === 0 && <div>No hay proveedores en esta empresa. Use ➕ para dar de alta un RIF nuevo.</div>}
+          {alicuotaGasto > 0 && <div>Obligatorio: gasto gravado ⇒ crédito fiscal con RIF.</div>}
+        </div>
+      )}
+
+      <div className="fiscal-grid" style={{ ...grid12, marginBottom: '12px' }}>
+        <div className="fiscal-span-3">
+          <label style={labelFiscal}>N° Factura/Documento *</label>
+          <input type="text" value={formGasto.numeroFactura} onChange={(e) => setFormGasto({ ...formGasto, numeroFactura: e.target.value })} placeholder="F-0001 / Boleta" style={controlFiscal} />
+        </div>
+        <div className="fiscal-span-3">
+          <label style={labelFiscal}>N° Control *</label>
+          <input type="text" value={formGasto.numeroControl} onChange={(e) => setFormGasto({ ...formGasto, numeroControl: e.target.value })} placeholder="00-00000000 (o S/N)" style={controlFiscal} />
+        </div>
+        <div className="fiscal-span-3">
+          <label style={labelFiscal}>Tipo (SENIAT)</label>
+          <select value={formGasto.tipoTransaccion} onChange={(e) => setFormGasto({ ...formGasto, tipoTransaccion: e.target.value })} style={controlFiscal}>
+            {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
+          </select>
+        </div>
+        <div className="fiscal-span-3">
+          <label style={labelFiscal}>Categoría de Gasto (contable)</label>
           <select
             value={formGasto.conceptoId}
             onChange={(e) => {
@@ -60,7 +105,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
               // emisión es explícita por documento).
               setIslrEnGasto(Boolean(concepto?.aplicaRetencionIslr));
             }}
-            style={inputChico}
+            style={controlFiscal}
           >
             <option value="">Seleccione un concepto…</option>
             {conceptosGasto.map((c) => (
@@ -69,35 +114,6 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
               </option>
             ))}
           </select>
-        </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-            Proveedor {alicuotaGasto > 0 ? '*' : '(opcional)'}
-          </label>
-          <div style={{ display: 'flex', gap: '6px' }}>
-            <select value={formGasto.codigoProv} onChange={(e) => setFormGasto({ ...formGasto, codigoProv: e.target.value })} style={{ ...inputChico, flex: 1, minWidth: 0 }}>
-              <option value="">— Caja —</option>
-              {proveedores.map((p) => (
-                <option key={p.codigoProv} value={p.codigoProv}>{p.razonsocial} ({p.rif || 'S/RIF'})</option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={onNuevoProveedor}
-              title="Alta rápida de proveedor (nuevo RIF) sin salir del libro fiscal"
-              style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
-            >
-              ➕
-            </button>
-          </div>
-          {proveedores.length === 0 && (
-            <span style={{ fontSize: '0.7rem', color: '#fbbf24', display: 'block', marginTop: '4px' }}>
-              No hay proveedores en esta empresa. Use ➕ para dar de alta un RIF nuevo.
-            </span>
-          )}
-          {alicuotaGasto > 0 && (
-            <span style={{ fontSize: '0.7rem', color: '#fbbf24' }}>Obligatorio: gasto gravado ⇒ crédito fiscal con RIF.</span>
-          )}
         </div>
       </div>
 
@@ -115,47 +131,31 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
         </div>
       )}
 
-      {/* --- DATOS FISCALES DEL DOCUMENTO SOPORTE (Libro de Compras) --- */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Factura/Documento *</label>
-          <input type="text" value={formGasto.numeroFactura} onChange={(e) => setFormGasto({ ...formGasto, numeroFactura: e.target.value })} placeholder="F-0001 / Boleta" style={inputChico} />
+      <div className="fiscal-grid" style={{ ...grid12, marginBottom: '14px' }}>
+        <div className="fiscal-span-6">
+          <label style={labelFiscal}>Concepto</label>
+          <input type="text" value={formGasto.concepto} onChange={(e) => setFormGasto({ ...formGasto, concepto: e.target.value })} placeholder="Ej: Pago de servicios públicos" style={controlFiscal} />
         </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Control *</label>
-          <input type="text" value={formGasto.numeroControl} onChange={(e) => setFormGasto({ ...formGasto, numeroControl: e.target.value })} placeholder="00-00000000 (o S/N)" style={inputChico} />
+        <div className="fiscal-span-2">
+          <label style={labelFiscal}>Monto base (Bs.) — sin IVA</label>
+          <input type="number" min="0.01" step="0.01" value={formGasto.monto} onChange={(e) => setFormGasto({ ...formGasto, monto: e.target.value })} placeholder="0.00" style={controlFiscal} />
         </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Tipo (SENIAT)</label>
-          <select value={formGasto.tipoTransaccion} onChange={(e) => setFormGasto({ ...formGasto, tipoTransaccion: e.target.value })} style={inputChico}>
-            {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
-          </select>
-        </div>
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Monto base (Bs.) — sin IVA</label>
-          <input type="number" min="0.01" step="0.01" value={formGasto.monto} onChange={(e) => setFormGasto({ ...formGasto, monto: e.target.value })} placeholder="0.00" style={inputChico} />
-        </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Alícuota IVA</label>
-          <select value={formGasto.alicuota} onChange={(e) => setFormGasto({ ...formGasto, alicuota: e.target.value })} style={{ ...inputChico, width: '100%' }}>
+        <div className="fiscal-span-2">
+          <label style={labelFiscal}>Alícuota IVA</label>
+          <select value={formGasto.alicuota} onChange={(e) => setFormGasto({ ...formGasto, alicuota: e.target.value })} style={controlFiscal}>
             <option value="0">0% — EXENTO</option>
             <option value="8">8% — reducida</option>
             <option value="16">16% — general</option>
           </select>
         </div>
-        <div>
-          <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>IVA (Bs.) — calculado</label>
+        <div className="fiscal-span-2">
+          <label style={labelFiscal}>IVA (Bs.) — calculado</label>
           <input
             type="text"
             readOnly
             value={alicuotaGasto === 0 ? 'EXENTO' : fmt(ivaGastoBs)}
-            style={{ ...inputChico, width: '100%', background: '#111827', color: alicuotaGasto === 0 ? '#94a3b8' : '#93c5fd', cursor: 'not-allowed' }}
+            style={{ ...controlFiscal, background: '#111827', color: alicuotaGasto === 0 ? '#94a3b8' : '#93c5fd', cursor: 'not-allowed' }}
           />
-          {alicuotaGasto > 0 && baseGastoBs > 0 && (
-            <span style={{ fontSize: '0.7rem', color: '#64748b' }}>Total con IVA: Bs. {fmt(baseGastoBs + ivaGastoBs)}</span>
-          )}
         </div>
       </div>
 
@@ -180,15 +180,22 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
         );
       })()}
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', alignItems: 'center' }}>
-        <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
-          <input type="checkbox" checked={contabilizarGastoAuto} onChange={(e) => setContabilizarGastoAuto(e.target.checked)} />
-          🧾 Contabilizar automáticamente
-        </label>
-        <button onClick={onCancelar} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
-        <button onClick={guardarGasto} disabled={guardandoGasto} style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 18px', cursor: guardandoGasto ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoGasto ? 0.6 : 1 }}>
-          {guardandoGasto ? '⏳ Guardando…' : '💾 Guardar gasto'}
-        </button>
+      <div style={barraPieFormulario}>
+        <div style={{ fontSize: '0.85rem' }}>
+          <b style={{ color: '#94a3b8' }}>Base:</b> Bs. {fmt(baseGastoBs)} ·{' '}
+          <b style={{ color: '#fbbf24' }}>IVA:</b> Bs. {fmt(ivaGastoBs)} ·{' '}
+          <b style={{ color: '#34d399', fontSize: '1.05rem' }}>Total: Bs. {fmt(baseGastoBs + ivaGastoBs)}</b>
+        </div>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <input type="checkbox" checked={contabilizarGastoAuto} onChange={(e) => setContabilizarGastoAuto(e.target.checked)} />
+            🧾 Contabilizar automáticamente
+          </label>
+          <button onClick={onCancelar} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
+          <button onClick={guardarGasto} disabled={guardandoGasto} style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 18px', cursor: guardandoGasto ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoGasto ? 0.6 : 1 }}>
+            {guardandoGasto ? '⏳ Guardando…' : '💾 Guardar gasto'}
+          </button>
+        </div>
       </div>
     </>
   );

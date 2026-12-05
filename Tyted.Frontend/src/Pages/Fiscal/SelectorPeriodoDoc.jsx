@@ -1,5 +1,5 @@
 import { etiquetaPeriodo, esPeriodoCerrado } from './periodoDocHelper';
-import { inputChico } from './libroComprasHelpers';
+import { controlFiscal, labelFiscal } from '../../components/Fiscal/fiscalFormStyles';
 
 // ---------------------------------------------------------------------------
 // SELECTOR «PERIODO AL QUE AFECTA» PARA LOS FORMULARIOS FISCALES (VENTAS Y
@@ -10,11 +10,11 @@ import { inputChico } from './libroComprasHelpers';
 export default function SelectorPeriodoDoc({ periodos, periodoId, onChange, label = 'Periodo al que afecta *' }) {
   return (
     <div>
-      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>{label}</label>
+      <label style={labelFiscal} title={label}>{label}</label>
       <select
         value={periodoId ?? ''}
         onChange={(e) => onChange(e.target.value ? Number(e.target.value) : '')}
-        style={{ ...inputChico, width: '100%' }}
+        style={controlFiscal}
       >
         <option value="">Seleccione el periodo…</option>
         {(periodos || []).map((p) => (
