@@ -2000,6 +2000,10 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("ObservacionAnulacion")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<string>("Origen")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");

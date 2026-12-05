@@ -43,6 +43,9 @@ namespace Tyted.API.Models
         [StringLength(20)]
         public string NumeroFactura { get; set; } = string.Empty;
 
+        [StringLength(500)]
+        public string? ObservacionAnulacion { get; set; }
+
         public int ClienteId { get; set; }
         // Campos adicionales que agregamos
         [ForeignKey("ClienteId")]

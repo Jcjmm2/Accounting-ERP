@@ -4,6 +4,7 @@ using System.Security.Claims;
 using Tyted.API.Data;
 using Tyted.API.Helpers;
 using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Services;
 
@@ -56,19 +57,19 @@ namespace Tyted.API.Controllers
         /// gestión de inventario. Los totales se recalculan en servidor.
         /// </summary>
         [HttpPost("fiscal")]
-        public async Task<IActionResult> CrearVentaFiscal([FromBody] Venta venta)
+        public async Task<IActionResult> CrearVentaFiscal([FromBody] CrearVentaFiscalDto solicitud)
         {
-            if (venta is null)
+            if (solicitud is null)
                 return BadRequest(new { message = "El cuerpo de la petición no es una venta válida." });
 
-            if (venta.EmpresaId <= 0)
+            if (solicitud.EmpresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
-            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador");
-            venta.Usuario = ObtenerUsuarioAutenticado();
+            await _access.ValidarAccesoYRolAsync(User, solicitud.EmpresaId, "AdminEmpresa", "Contador");
+            solicitud.Usuario = ObtenerUsuarioAutenticado();
 
             try
             {
-                var creada = await _ventaService.CrearVentaFiscalAsync(venta, await ObtenerUsuarioIdAsync());
+                var creada = await _ventaService.CrearVentaFiscalAsync(solicitud, await ObtenerUsuarioIdAsync());
                 return Ok(creada);
             }
             catch (Exception ex)
@@ -272,8 +273,22 @@ namespace Tyted.API.Controllers
             if (dto is null || string.IsNullOrWhiteSpace(dto.TipoTransaccion) || !tiposValidos.Contains(dto.TipoTransaccion))
                 return BadRequest(new { message = "Tipo de transacción inválido. Use 01 (Registro), 02 (Complemento) o 03 (Anulación)." });
 
-            venta.TipoTransaccion = dto.TipoTransaccion;
-            venta.NumeroControl = dto.NumeroControl;
+            var numeroControl = dto.NumeroControl?.Trim();
+            if (venta.IsAnulada && string.IsNullOrWhiteSpace(numeroControl))
+                return BadRequest(new { message = "El N° de Control es obligatorio para una Forma Libre anulada." });
+
+            if (!string.IsNullOrWhiteSpace(numeroControl) && await _context.Ventas
+                .AsNoTracking()
+                .AnyAsync(v => v.EmpresaId == venta.EmpresaId
+                    && v.VentaId != venta.VentaId
+                    && v.NumeroControl != null
+                    && v.NumeroControl.Trim() == numeroControl))
+            {
+                return BadRequest(new { message = $"El N° de control {numeroControl} ya fue utilizado en esta empresa." });
+            }
+
+            venta.TipoTransaccion = venta.IsAnulada ? "03" : dto.TipoTransaccion;
+            venta.NumeroControl = string.IsNullOrWhiteSpace(numeroControl) ? null : numeroControl;
             await _context.SaveChangesAsync();
             return Ok(venta);
         }
@@ -293,6 +308,9 @@ namespace Tyted.API.Controllers
                 .FirstOrDefaultAsync(v => v.VentaId == id);
             if (venta == null) return NotFound(new { message = "La venta no existe." });
             await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador");
+
+            if (venta.IsAnulada)
+                return BadRequest(new { message = "No se genera comprobante contable para una Forma Libre anulada." });
 
             try
             {

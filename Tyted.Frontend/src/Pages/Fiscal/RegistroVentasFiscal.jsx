@@ -69,6 +69,10 @@ const TASAS_IVA_RESUMEN = [8, 16, 31];
 // Desglose fiscal: exentas (líneas con IVA 0), base gravada e IVA débito.
 // INMUTABILIDAD FISCAL: se leen los montos congelados en Bolívares (*MonedaExt).
 const desgloseVenta = (venta) => {
+  if (venta?.isAnulada) {
+    return { base: 0, exento: 0, baseGravada: 0, iva: 0, total: 0, terceros: 0 };
+  }
+
   const lineas = venta?.detalles?.$values || venta?.detalles || [];
   // Honorarios por cuenta de terceros (Esquema A, Art. 10 LIVA / Art. 4 del
   // Reglamento): NO son ingresos propios de la clínica, se excluyen de los
@@ -129,11 +133,15 @@ export default function RegistroVentasFiscal() {
 
   // --- ALTA DE VENTA FISCAL (sin caja, sin stock, sin kardex) ---
   const [mostrarForm, setMostrarForm] = useState(false);
+  const [mostrarFormAnulacion, setMostrarFormAnulacion] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [guardandoAnulacion, setGuardandoAnulacion] = useState(false);
   const [contabilizarAuto, setContabilizarAuto] = useState(true);
   const [clientes, setClientes] = useState([]);
+  const [clientesEmpresaId, setClientesEmpresaId] = useState(null);
   // --- ALTA RÁPIDA DE CLIENTE FISCAL (botón ➕ junto al selector) ---
   const [modalClienteRapido, setModalClienteRapido] = useState(false);
+  const [formularioClienteRapido, setFormularioClienteRapido] = useState('venta');
   const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '' });
   const [guardandoClienteRapido, setGuardandoClienteRapido] = useState(false);
   const [formVenta, setFormVenta] = useState({
@@ -142,6 +150,14 @@ export default function RegistroVentasFiscal() {
     clienteId: '',
     tipoTransaccion: '01',
     numeroControl: ''
+  });
+  const [formAnulacion, setFormAnulacion] = useState({
+    fecha: new Date().toISOString().slice(0, 10),
+    periodoId: '',
+    clienteId: '',
+    numeroControl: '',
+    numeroFactura: 'S/N',
+    observacionAnulacion: ''
   });
   // --- MONEDA DE CAPTURA (prioridad a la moneda fiscalizable: Bs.) ---
   // 'VES' = Bolívares, moneda fiscal del Libro de Ventas (PRIORIDAD);
@@ -204,7 +220,26 @@ export default function RegistroVentasFiscal() {
   // caer dentro del rango del periodo (input date acotado con min/max). El
   // default es el periodo que contiene la fecha del computador.
   const periodoDocVenta = periodos.find((p) => Number(p.id) === Number(formVenta.periodoId)) || null;
+  const periodoDocAnulacion = periodos.find((p) => Number(p.id) === Number(formAnulacion.periodoId)) || null;
   const periodoDocResumen = periodos.find((p) => Number(p.id) === Number(formResumen.periodoId)) || null;
+
+  const cargarClientesEmpresa = async () => {
+    if (!empresaId) {
+      alert('⚠️ Seleccione una empresa antes de cargar los clientes.');
+      return false;
+    }
+    if (clientesEmpresaId === empresaId) return true;
+    try {
+      const data = await fiscalApi.getClientes(empresaId);
+      setClientes(Array.isArray(data) ? data : (data?.$values || []));
+      setClientesEmpresaId(empresaId);
+      return true;
+    } catch (error) {
+      console.error('Error cargando los clientes de la empresa:', error);
+      alert(`❌ No se pudieron cargar los clientes:\n${mensajeErrorApi(error)}`);
+      return false;
+    }
+  };
 
   // --- CONSULTA Bajo DEMANDA Y PANEL DE REPORTES ---
   // El libro NO se lista al entrar a la página: el usuario lo carga con el
@@ -426,15 +461,9 @@ export default function RegistroVentasFiscal() {
     setLineas([]);
     setNuevaLinea({ conceptoId: '', descripcion: '', cantidad: 1, precio: '', tasaIVA: 16 });
     setMostrarResumen(false);
+    setMostrarFormAnulacion(false);
     setMostrarForm(true);
-    if (clientes.length === 0) {
-      try {
-        const data = await fiscalApi.getClientes(empresaId);
-        setClientes(Array.isArray(data) ? data : (data?.$values || []));
-      } catch (error) {
-        console.warn('Error cargando clientes:', error);
-      }
-    }
+    await cargarClientesEmpresa();
     // Categorías de ingreso (conceptos tipo VENTA) de la empresa activa:
     // sustituyen al buscador de productos en la venta fiscal declarativa.
     if (conceptosIngreso.length === 0) {
@@ -447,8 +476,28 @@ export default function RegistroVentasFiscal() {
     }
   };
 
-  // Alta rápida del cliente fiscal (botón ➕ junto al selector): registra el RIF
-  // sin salir del formulario de venta y lo deja seleccionado.
+  const abrirFormAnulacionFiscal = async () => {
+    if (!(await cargarClientesEmpresa())) return;
+    const periodoIni = periodoDefecto(periodos);
+    setFormAnulacion({
+      fecha: fechaAjustadaAlPeriodo(periodoIni, fechaHoy()),
+      periodoId: periodoIni?.id ?? '',
+      clienteId: '',
+      numeroControl: '',
+      numeroFactura: 'S/N',
+      observacionAnulacion: ''
+    });
+    setMostrarForm(false);
+    setMostrarResumen(false);
+    setMostrarFormAnulacion(true);
+  };
+
+  // Alta rápida del cliente fiscal: crea el RIF y lo asigna al formulario activo.
+  const abrirAltaClienteRapida = (formulario) => {
+    setFormularioClienteRapido(formulario);
+    setModalClienteRapido(true);
+  };
+
   const altaClienteRapido = async () => {
     const nombre = clienteNuevo.nombre.trim();
     const rif = clienteNuevo.rif.trim().toUpperCase();
@@ -456,11 +505,15 @@ export default function RegistroVentasFiscal() {
     setGuardandoClienteRapido(true);
     try {
       const nuevo = await fiscalApi.crearCliente({ nombre, rif, empresaId, esPaciente: false });
-      setClientes((prev) => [...prev, nuevo]);
-      setFormVenta((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
+      setClientes((prev) => [...prev.filter((c) => Number(c.id) !== Number(nuevo?.id)), nuevo]);
+      if (formularioClienteRapido === 'anulacion') {
+        setFormAnulacion((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
+      } else {
+        setFormVenta((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
+      }
       setClienteNuevo({ nombre: '', rif: '' });
       setModalClienteRapido(false);
-      alert('✅ Cliente creado y asignado a la venta (empresa activa).');
+      alert('✅ Cliente creado y asignado al formulario fiscal activo (empresa activa).');
     } catch (error) {
       console.error('Error creando el cliente fiscal:', error);
       alert(`❌ No se pudo crear el cliente:\n${mensajeErrorApi(error)}`);
@@ -537,6 +590,7 @@ export default function RegistroVentasFiscal() {
     setLineasResumen([{ tasaIVA: 16, base: '' }]);
     setMonedaCapturaResumen('VES');
     setMostrarForm(false);
+    setMostrarFormAnulacion(false);
     setMostrarResumen(true);
 
     // Carga el maestro de máquinas y selecciona la predeterminada (o la única
@@ -597,6 +651,16 @@ export default function RegistroVentasFiscal() {
   const cambiarPeriodoFormVenta = (periodoId) => {
     const periodo = periodos.find((p) => Number(p.id) === Number(periodoId)) || null;
     setFormVenta((prev) => ({ ...prev, periodoId, fecha: fechaAjustadaAlPeriodo(periodo, prev.fecha) }));
+  };
+
+  const cambiarFechaFormAnulacion = (fecha) => {
+    const periodo = periodoPorFecha(periodos, fecha);
+    setFormAnulacion((prev) => ({ ...prev, fecha, periodoId: periodo?.id ?? prev.periodoId }));
+  };
+
+  const cambiarPeriodoFormAnulacion = (periodoId) => {
+    const periodo = periodos.find((p) => Number(p.id) === Number(periodoId)) || null;
+    setFormAnulacion((prev) => ({ ...prev, periodoId, fecha: fechaAjustadaAlPeriodo(periodo, prev.fecha) }));
   };
 
   const cambiarFechaFormResumen = (fecha) => {
@@ -705,6 +769,63 @@ export default function RegistroVentasFiscal() {
       alert(`❌ No se pudo registrar la venta fiscal:\n${mensajeErrorApi(error)}`);
     } finally {
       setGuardando(false);
+    }
+  };
+
+  const guardarAnulacionFiscal = async () => {
+    if (!formAnulacion.clienteId) {
+      alert('⚠️ Seleccione el cliente fiscal asociado al documento.');
+      return;
+    }
+    if (!formAnulacion.numeroControl.trim()) {
+      alert('⚠️ Indique el N° de Control preimpreso de la Forma Libre.');
+      return;
+    }
+    const errorPeriodo = validarFechaPeriodo({
+      periodo: periodoDocAnulacion,
+      fecha: formAnulacion.fecha,
+      empresaId
+    });
+    if (errorPeriodo) {
+      alert(`⚠️ ${errorPeriodo}`);
+      return;
+    }
+
+    const numeroFactura = formAnulacion.numeroFactura.trim() || 'S/N';
+    const confirmado = window.confirm(
+      'Registrar una Forma Libre / factura anulada.\n\n' +
+      `Periodo contable: ${etiquetaPeriodo(periodoDocAnulacion)}\n` +
+      `N° Control: ${formAnulacion.numeroControl.trim()}\n` +
+      `N° Factura: ${numeroFactura}\n\n` +
+      'Se registrará con montos en cero y sin caja, inventario ni comprobante contable.'
+    );
+    if (!confirmado) return;
+
+    setGuardandoAnulacion(true);
+    try {
+      const creada = await fiscalApi.crearVentaFiscal({
+        empresaId,
+        clienteId: Number(formAnulacion.clienteId),
+        fechaVenta: `${formAnulacion.fecha}T12:00:00`,
+        esFormaLibreAnulada: true,
+        observacionAnulacion: formAnulacion.observacionAnulacion.trim() || null,
+        numeroControl: formAnulacion.numeroControl.trim(),
+        numeroFactura,
+        tipoTransaccion: '03',
+        tipoMoneda: 'USD',
+        tasaDeCambio: 0,
+        esCredito: false,
+        detalles: []
+      });
+
+      alert(`✅ Documento anulado ${creada.numeroFactura || 'S/N'} registrado sin movimientos contables ni de inventario.`);
+      setMostrarFormAnulacion(false);
+      await cargarVentas();
+    } catch (error) {
+      console.error('Error registrando la Forma Libre anulada:', error);
+      alert(`❌ No se pudo registrar el documento anulado:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setGuardandoAnulacion(false);
     }
   };
 
@@ -901,7 +1022,7 @@ export default function RegistroVentasFiscal() {
           <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '20px', width: '100%', maxWidth: '420px' }}>
             <h3 style={{ margin: '0 0 4px 0', color: '#60a5fa', fontSize: '1.05rem' }}>➕ Nuevo cliente fiscal</h3>
             <p style={{ margin: '0 0 16px 0', color: '#94a3b8', fontSize: '0.78rem' }}>
-              Registre el RIF y la razón social; quedará en la empresa activa y asignado a la venta.
+              Registre el RIF y la razón social; quedará en la empresa activa y asignado al formulario abierto.
             </p>
             <div style={{ display: 'grid', gap: '12px' }}>
               <div>
@@ -948,6 +1069,18 @@ export default function RegistroVentasFiscal() {
             title="Registrar una factura fiscal única en Bs. (moneda fiscal; con opción de captura en $) — declarativa, sin caja ni inventario"
           >
             ➕ Factura única
+          </button>
+          <button
+            onClick={abrirFormAnulacionFiscal}
+            disabled={!hayContexto || cargando || guardandoAnulacion}
+            style={{
+              background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '8px',
+              padding: '10px 16px', cursor: hayContexto && !cargando ? 'pointer' : 'not-allowed',
+              fontWeight: 'bold', opacity: hayContexto ? 1 : 0.5
+            }}
+            title="Registrar N° de Control de una Forma Libre dañada/inutilizada o una factura anulada"
+          >
+            🚫 N° Control Anulado
           </button>
           <button
             onClick={abrirFormResumen}
@@ -1047,7 +1180,7 @@ export default function RegistroVentasFiscal() {
                     </select>
                     <button
                       type="button"
-                      onClick={() => setModalClienteRapido(true)}
+                      onClick={() => abrirAltaClienteRapida('venta')}
                       title="Alta rápida de cliente (nuevo RIF) sin salir del libro fiscal"
                       style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
                     >
@@ -1241,6 +1374,116 @@ export default function RegistroVentasFiscal() {
                     {guardando ? '⏳ Guardando…' : '💾 Guardar venta fiscal'}
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {mostrarFormAnulacion && (
+            <div style={{ background: '#1e293b', border: '1px solid #ef4444', borderRadius: '12px', padding: '18px', marginBottom: '20px' }}>
+              <h3 style={{ margin: '0 0 4px 0', color: '#f87171', fontSize: '1.05rem' }}>🚫 N° Control Anulado</h3>
+              <p style={{ margin: '0 0 14px 0', color: '#94a3b8', fontSize: '0.8rem' }}>
+                Registre la Forma Libre dañada/inutilizada o la factura anulada. No genera montos, movimientos ni asiento contable.
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha *</label>
+                  <input
+                    type="date"
+                    value={formAnulacion.fecha}
+                    min={diaIso(periodoDocAnulacion?.fechaInicio)}
+                    max={diaIso(periodoDocAnulacion?.fechaFin)}
+                    onChange={(e) => cambiarFechaFormAnulacion(e.target.value)}
+                    style={inputChico}
+                  />
+                </div>
+                <div>
+                  <SelectorPeriodoDoc
+                    periodos={periodos}
+                    periodoId={formAnulacion.periodoId}
+                    onChange={cambiarPeriodoFormAnulacion}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Cliente *</label>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <select
+                      value={formAnulacion.clienteId}
+                      onChange={(e) => setFormAnulacion((prev) => ({ ...prev, clienteId: e.target.value }))}
+                      style={{ ...inputChico, flex: 1, minWidth: 0 }}
+                      required
+                    >
+                      <option value="">Seleccione…</option>
+                      {clientes.map((c) => (
+                        <option key={c.id} value={c.id}>{c.nombre} ({c.rif || 'S/RIF'})</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => abrirAltaClienteRapida('anulacion')}
+                      title="Alta rápida de cliente con RIF"
+                      style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold' }}
+                    >
+                      ➕
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Control *</label>
+                  <input
+                    type="text"
+                    value={formAnulacion.numeroControl}
+                    onChange={(e) => setFormAnulacion((prev) => ({ ...prev, numeroControl: e.target.value }))}
+                    placeholder="Correlativo preimpreso"
+                    maxLength={20}
+                    style={inputChico}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Factura</label>
+                  <input
+                    type="text"
+                    value={formAnulacion.numeroFactura}
+                    onChange={(e) => setFormAnulacion((prev) => ({ ...prev, numeroFactura: e.target.value }))}
+                    placeholder="S/N"
+                    maxLength={20}
+                    style={inputChico}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Motivo de anulación</label>
+                  <input
+                    type="text"
+                    value={formAnulacion.observacionAnulacion}
+                    onChange={(e) => setFormAnulacion((prev) => ({ ...prev, observacionAnulacion: e.target.value }))}
+                    placeholder="Ej. Dañado por atasco de impresora"
+                    maxLength={500}
+                    style={inputChico}
+                  />
+                </div>
+              </div>
+              {avisoPeriodoDistinto(periodoDocAnulacion, periodoActivo) && (
+                <div style={{ background: '#3a2f05', border: '1px solid #f59e0b', color: '#fcd34d', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '14px' }}>
+                  ⚠️ {avisoPeriodoDistinto(periodoDocAnulacion, periodoActivo)}
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button
+                  type="button"
+                  onClick={() => setMostrarFormAnulacion(false)}
+                  disabled={guardandoAnulacion}
+                  style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={guardarAnulacionFiscal}
+                  disabled={guardandoAnulacion}
+                  style={{ background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: guardandoAnulacion ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoAnulacion ? 0.6 : 1 }}
+                >
+                  {guardandoAnulacion ? '⏳ Guardando…' : '💾 Registrar anulación'}
+                </button>
               </div>
             </div>
           )}
@@ -1749,6 +1992,7 @@ export default function RegistroVentasFiscal() {
                             <select
                               value={formFiscal.tipoTransaccion}
                               onChange={(e) => setFormFiscal({ ...formFiscal, tipoTransaccion: e.target.value })}
+                              disabled={v.isAnulada}
                               style={inputChico}
                             >
                               {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
@@ -1799,9 +2043,8 @@ export default function RegistroVentasFiscal() {
                             <>
                               <button
                                 onClick={() => abrirEdicion(v)}
-                                disabled={v.isAnulada}
                                 title="Editar datos fiscales (tipo de transacción y N° Control)"
-                                style={{ background: '#3b82f6', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 9px', cursor: v.isAnulada ? 'not-allowed' : 'pointer', marginRight: '6px', opacity: v.isAnulada ? 0.4 : 1 }}
+                                style={{ background: '#3b82f6', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 9px', cursor: 'pointer', marginRight: '6px' }}
                               >
                                 ✏️
                               </button>

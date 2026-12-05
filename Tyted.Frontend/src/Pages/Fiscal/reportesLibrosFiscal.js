@@ -84,7 +84,21 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
   // cada documento (líneas de la factura / detalle persistido del cierre Z).
   let sumBaseGrav16 = 0, sumIvaGrav16 = 0, sumBaseGrav31 = 0, sumIvaGrav31 = 0, sumBaseGrav8 = 0, sumIvaGrav8 = 0;
 
-  const filas = documentos.map(({ esResumen, dato: doc }) => {
+  const documentosOrdenados = [...(documentos || [])].sort((a, b) => {
+    const fechaA = new Date(a.dato.fechaVenta || a.dato.fecha).getTime();
+    const fechaB = new Date(b.dato.fechaVenta || b.dato.fecha).getTime();
+    const ordenFecha = (Number.isFinite(fechaA) ? fechaA : 0) - (Number.isFinite(fechaB) ? fechaB : 0);
+    if (ordenFecha !== 0) return ordenFecha;
+
+    const numeroDocumento = ({ dato }) => {
+      const control = dato.numeroControl || dato.numeroControlMaquina || '';
+      const factura = dato.numeroFactura || dato.numeroZ || '';
+      return `${control}\u0000${factura}`;
+    };
+    return numeroDocumento(a).localeCompare(numeroDocumento(b), 'es', { numeric: true, sensitivity: 'base' });
+  });
+
+  const filas = documentosOrdenados.map(({ esResumen, dato: doc }) => {
     // --- RESUMEN DE VENTAS DE LA MÁQUINA FISCAL (cierre Z) ---
     if (esResumen) {
       // Por diseño se reporta en la sección NO CONTRIBUYENTE y usa las
@@ -143,18 +157,20 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
     // reportan en el bloque separado "Ventas por Cuenta de Terceros".
     const lineasPropias = lineas.filter((l) => !l?.esCuentaDeTerceros);
     const lineasTerceros = lineas.filter((l) => l?.esCuentaDeTerceros);
-    const baseTerceros = lineasTerceros.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
+    const baseTerceros = doc.isAnulada
+      ? 0
+      : lineasTerceros.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
     const hayTerceros = lineasPropias.length !== lineas.length;
-    sumTerceros += baseTerceros;
-    const base = hayTerceros
+    const base = doc.isAnulada ? 0 : (hayTerceros
       ? lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0)
-      : (Number(doc?.subtotalMonedaExt ?? 0) || lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0));
-    const iva = Number(doc?.ivaMonedaExt ?? 0);
-    const total = Number(doc?.totalMonedaExt ?? 0) || base + iva;
-    const exento = lineasPropias
+      : (Number(doc?.subtotalMonedaExt ?? 0) || lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0)));
+    const iva = doc.isAnulada ? 0 : Number(doc?.ivaMonedaExt ?? 0);
+    const total = doc.isAnulada ? 0 : (Number(doc?.totalMonedaExt ?? 0) || base + iva);
+    const exento = doc.isAnulada ? 0 : lineasPropias
       .filter((l) => Number(l.tasaIVA ?? 0) === 0)
       .reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
     const baseGravada = Math.max(base - exento, 0);
+    sumTerceros += baseTerceros;
 
     // Alícuota(s) de la fila para la columna «%»: la tasa real de las líneas
     // (una sola) o «Varias» si la factura mezcla tasas; sin líneas, 16%.
@@ -166,7 +182,7 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
 
     // Forma 30 por alícuota desde las líneas congeladas de la factura: 8% →
     // casilla 5 (reducida), 31% → casilla 4 (adicional) y el resto → 3 (16%).
-    if (lineasPropias.length > 0) {
+    if (!doc.isAnulada && lineasPropias.length > 0) {
       lineasPropias.forEach((l) => {
         const b = Number(l.subtotalLineaMonedaExt ?? 0);
         const i = Number(l.ivaLineaMonedaExt ?? 0);
@@ -175,7 +191,7 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
         else if (t === 31) { sumBaseGrav31 += b; sumIvaGrav31 += i; }
         else if (t > 0) { sumBaseGrav16 += b; sumIvaGrav16 += i; }
       });
-    } else {
+    } else if (!doc.isAnulada) {
       // Sin desglose de líneas propias: la base gravada se atribuye a la general 16%.
       sumBaseGrav16 += baseGravada; sumIvaGrav16 += iva;
     }
@@ -200,7 +216,7 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
     return [
       op++, formatearFechaLibro(doc.fechaVenta), rif || 'S/RIF',
       `${cliente.nombre || '—'}${doc.isAnulada ? ' (ANULADA)' : ''}`,
-      doc.numeroFactura || '—', doc.numeroControl || '—', '', '', '',
+      doc.numeroFactura || (doc.isAnulada ? 'S/N' : '—'), doc.numeroControl || '—', '', '', '',
       '', '', doc.tipoTransaccion || '01-REG', '', '',
       fmtMoneda(total), fmtMoneda(exento),
       fmtMoneda(baseC), etiquetaTasaF, fmtMoneda(ivaC),
