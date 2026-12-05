@@ -4,7 +4,7 @@ import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { guiaCuentasBase } from './libroComprasHelpers';
 import {
   fechaHoy,
-  periodoDefecto,
+  periodoSeleccionadoParaAlta,
   fechaAjustadaAlPeriodo,
   avisoPeriodoDistinto,
   etiquetaPeriodo,
@@ -14,15 +14,14 @@ import {
 
 // ---------------------------------------------------------------------------
 // HOOK DE ALTA DE GASTO FISCAL (entidad propia, sin inventario): concepto
-// contable + alícuota en Bs. Requiere periodo contable ABIERTO: el PERIODO AL
-// QUE AFECTA lo define la fecha del gasto (regla «fecha ∈ periodo»), con
-// default = periodo que contiene la fecha del computador. Soporta el
+// contable + alícuota en Bs. Requiere periodo contable ABIERTO y usa el
+// periodo global de trabajo como destino inicial. Soporta el
 // modo híbrido ISLR: el concepto GASTO puede marcar «sujeta a ISLR», lo que
 // preselecciona la casilla de emisión (siempre desmarcable). La emisión de la
 // retención es SIEMPRE explícita por documento, nunca automática.
 // ---------------------------------------------------------------------------
-const formGastoInicial = (periodos = []) => {
-  const periodoIni = periodoDefecto(periodos);
+const formGastoInicial = (periodos = [], periodoActivo = null) => {
+  const periodoIni = periodoSeleccionadoParaAlta(periodos, periodoActivo);
   return {
     fecha: fechaAjustadaAlPeriodo(periodoIni, fechaHoy()),
     periodoId: periodoIni?.id ?? '',
@@ -50,7 +49,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
   // Conceptos de operación tipo GASTO (catálogo por empresa, puente con el
   // plan de cuentas): reemplazan la lista estática de categorías.
   const [conceptosGasto, setConceptosGasto] = useState([]);
-  const [formGasto, setFormGasto] = useState(() => formGastoInicial(periodos));
+  const [formGasto, setFormGasto] = useState(() => formGastoInicial(periodos, periodoActivo));
   // Modo híbrido ISLR: preselección de la casilla de emisión (desmarcable).
   const [islrEnGasto, setIslrEnGasto] = useState(false);
 
@@ -65,10 +64,9 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     }
   };
 
-  // Limpia el modo GASTO al abrir el formulario único (periodo por defecto:
-  // el que contiene la fecha del computador, o el primer periodo abierto).
+  // Limpia el modo GASTO al abrirlo, usando el periodo global de trabajo.
   const limpiar = () => {
-    setFormGasto(formGastoInicial(periodos));
+    setFormGasto(formGastoInicial(periodos, periodoActivo));
     setIslrEnGasto(false);
   };
 
@@ -213,8 +211,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     contabilizarGastoAuto, setContabilizarGastoAuto,
     guardandoGasto,
     guardarGasto, limpiar,
-    // Periodo al que afecta el documento (regla «fecha ∈ periodo»): periodo
-    // elegido, cambio cruzado fecha ↔ periodo y aviso si difiere del activo.
+    // Periodo de imputación elegido y aviso si difiere del periodo global.
     periodoDocGasto,
     cambiarFechaGasto, cambiarPeriodoGasto,
     avisoEmision, esEmisionAnterior,

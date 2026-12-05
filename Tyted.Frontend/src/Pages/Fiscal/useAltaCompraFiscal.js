@@ -4,7 +4,7 @@ import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { guiaCuentasBase } from './libroComprasHelpers';
 import {
   fechaHoy,
-  periodoDefecto,
+  periodoSeleccionadoParaAlta,
   fechaAjustadaAlPeriodo,
   avisoPeriodoDistinto,
   etiquetaPeriodo,
@@ -16,12 +16,12 @@ import {
 // HOOK DE ALTA DE COMPRA FISCAL (factura con líneas de producto): documento
 // declarativo SIN inventario (sin stock, sin costos, sin kardex). Captura en
 // BOLÍVARES (la verdad fiscal vive en *MonedaExt) y puede contabilizarse
-// automáticamente con el motor de asientos (BE-F4). El PERIODO AL QUE AFECTA
-// lo define la fecha del documento (regla «fecha ∈ periodo»): el default es
-// el periodo que contiene la fecha del computador.
+// automáticamente con el motor de asientos (BE-F4). El periodo global de
+// trabajo preselecciona la imputación. La fecha de emisión puede ser anterior
+// a ese periodo, pero no posterior a su cierre.
 // ---------------------------------------------------------------------------
-const formCompraInicial = (periodos = []) => {
-  const periodoIni = periodoDefecto(periodos);
+const formCompraInicial = (periodos = [], periodoActivo = null) => {
+  const periodoIni = periodoSeleccionadoParaAlta(periodos, periodoActivo);
   return {
     fecha: fechaAjustadaAlPeriodo(periodoIni, fechaHoy()),
     periodoId: periodoIni?.id ?? '',
@@ -37,15 +37,14 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
 
   const [guardandoCompra, setGuardandoCompra] = useState(false);
   const [contabilizarAuto, setContabilizarAuto] = useState(true);
-  const [formCompra, setFormCompra] = useState(() => formCompraInicial(periodos));
+  const [formCompra, setFormCompra] = useState(() => formCompraInicial(periodos, periodoActivo));
   const [lineasCompra, setLineasCompra] = useState([]);
   const [buscadorProd, setBuscadorProd] = useState('');
   const [resultadosProd, setResultadosProd] = useState([]);
 
-  // Limpia el modo FACTURA al abrir el formulario único (periodo por defecto:
-  // el que contiene la fecha del computador, o el primer periodo abierto).
+  // Limpia el modo FACTURA al abrirlo, usando el periodo global de trabajo.
   const limpiar = () => {
-    setFormCompra(formCompraInicial(periodos));
+    setFormCompra(formCompraInicial(periodos, periodoActivo));
     setLineasCompra([]);
     setBuscadorProd('');
     setResultadosProd([]);
@@ -215,8 +214,7 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
     contabilizarAuto, setContabilizarAuto,
     guardandoCompra,
     guardarCompraFiscal, limpiar,
-    // Periodo al que afecta el documento (regla «fecha ∈ periodo»): periodo
-    // elegido, cambio cruzado fecha ↔ periodo y aviso si difiere del activo.
+    // Periodo de imputación elegido y aviso si difiere del periodo global.
     periodoDocCompra,
     cambiarFechaCompra, cambiarPeriodoCompra,
     avisoEmision, esEmisionAnterior,
