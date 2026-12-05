@@ -133,15 +133,12 @@ export default function RegistroVentasFiscal() {
 
   // --- ALTA DE VENTA FISCAL (sin caja, sin stock, sin kardex) ---
   const [mostrarForm, setMostrarForm] = useState(false);
-  const [mostrarFormAnulacion, setMostrarFormAnulacion] = useState(false);
   const [guardando, setGuardando] = useState(false);
-  const [guardandoAnulacion, setGuardandoAnulacion] = useState(false);
   const [contabilizarAuto, setContabilizarAuto] = useState(true);
   const [clientes, setClientes] = useState([]);
   const [clientesEmpresaId, setClientesEmpresaId] = useState(null);
   // --- ALTA RÁPIDA DE CLIENTE FISCAL (botón ➕ junto al selector) ---
   const [modalClienteRapido, setModalClienteRapido] = useState(false);
-  const [formularioClienteRapido, setFormularioClienteRapido] = useState('venta');
   const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '' });
   const [guardandoClienteRapido, setGuardandoClienteRapido] = useState(false);
   const [formVenta, setFormVenta] = useState({
@@ -149,16 +146,11 @@ export default function RegistroVentasFiscal() {
     periodoId: '',
     clienteId: '',
     tipoTransaccion: '01',
-    numeroControl: ''
-  });
-  const [formAnulacion, setFormAnulacion] = useState({
-    fecha: new Date().toISOString().slice(0, 10),
-    periodoId: '',
-    clienteId: '',
     numeroControl: '',
     numeroFactura: 'S/N',
     observacionAnulacion: ''
   });
+  const esAnulacion = formVenta.tipoTransaccion === '03';
   // --- MONEDA DE CAPTURA (prioridad a la moneda fiscalizable: Bs.) ---
   // 'VES' = Bolívares, moneda fiscal del Libro de Ventas (PRIORIDAD);
   // 'USD' = dólares, OPCIÓN del usuario que se convierte a Bs. con la tasa
@@ -220,7 +212,6 @@ export default function RegistroVentasFiscal() {
   // caer dentro del rango del periodo (input date acotado con min/max). El
   // default es el periodo que contiene la fecha del computador.
   const periodoDocVenta = periodos.find((p) => Number(p.id) === Number(formVenta.periodoId)) || null;
-  const periodoDocAnulacion = periodos.find((p) => Number(p.id) === Number(formAnulacion.periodoId)) || null;
   const periodoDocResumen = periodos.find((p) => Number(p.id) === Number(formResumen.periodoId)) || null;
 
   const cargarClientesEmpresa = async () => {
@@ -453,7 +444,9 @@ export default function RegistroVentasFiscal() {
       periodoId: periodoIni?.id ?? '',
       clienteId: '',
       tipoTransaccion: '01',
-      numeroControl: ''
+      numeroControl: '',
+      numeroFactura: 'S/N',
+      observacionAnulacion: ''
     });
     // Cada alta parte de la moneda fiscal (Bs.) por defecto: el $ sólo por
     // decisión explícita del usuario.
@@ -461,7 +454,6 @@ export default function RegistroVentasFiscal() {
     setLineas([]);
     setNuevaLinea({ conceptoId: '', descripcion: '', cantidad: 1, precio: '', tasaIVA: 16 });
     setMostrarResumen(false);
-    setMostrarFormAnulacion(false);
     setMostrarForm(true);
     await cargarClientesEmpresa();
     // Categorías de ingreso (conceptos tipo VENTA) de la empresa activa:
@@ -476,27 +468,8 @@ export default function RegistroVentasFiscal() {
     }
   };
 
-  const abrirFormAnulacionFiscal = async () => {
-    if (!(await cargarClientesEmpresa())) return;
-    const periodoIni = periodoDefecto(periodos);
-    setFormAnulacion({
-      fecha: fechaAjustadaAlPeriodo(periodoIni, fechaHoy()),
-      periodoId: periodoIni?.id ?? '',
-      clienteId: '',
-      numeroControl: '',
-      numeroFactura: 'S/N',
-      observacionAnulacion: ''
-    });
-    setMostrarForm(false);
-    setMostrarResumen(false);
-    setMostrarFormAnulacion(true);
-  };
-
   // Alta rápida del cliente fiscal: crea el RIF y lo asigna al formulario activo.
-  const abrirAltaClienteRapida = (formulario) => {
-    setFormularioClienteRapido(formulario);
-    setModalClienteRapido(true);
-  };
+  const abrirAltaClienteRapida = () => setModalClienteRapido(true);
 
   const altaClienteRapido = async () => {
     const nombre = clienteNuevo.nombre.trim();
@@ -506,11 +479,7 @@ export default function RegistroVentasFiscal() {
     try {
       const nuevo = await fiscalApi.crearCliente({ nombre, rif, empresaId, esPaciente: false });
       setClientes((prev) => [...prev.filter((c) => Number(c.id) !== Number(nuevo?.id)), nuevo]);
-      if (formularioClienteRapido === 'anulacion') {
-        setFormAnulacion((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
-      } else {
-        setFormVenta((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
-      }
+      setFormVenta((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
       setClienteNuevo({ nombre: '', rif: '' });
       setModalClienteRapido(false);
       alert('✅ Cliente creado y asignado al formulario fiscal activo (empresa activa).');
@@ -590,7 +559,6 @@ export default function RegistroVentasFiscal() {
     setLineasResumen([{ tasaIVA: 16, base: '' }]);
     setMonedaCapturaResumen('VES');
     setMostrarForm(false);
-    setMostrarFormAnulacion(false);
     setMostrarResumen(true);
 
     // Carga el maestro de máquinas y selecciona la predeterminada (o la única
@@ -653,16 +621,6 @@ export default function RegistroVentasFiscal() {
     setFormVenta((prev) => ({ ...prev, periodoId, fecha: fechaAjustadaAlPeriodo(periodo, prev.fecha) }));
   };
 
-  const cambiarFechaFormAnulacion = (fecha) => {
-    const periodo = periodoPorFecha(periodos, fecha);
-    setFormAnulacion((prev) => ({ ...prev, fecha, periodoId: periodo?.id ?? prev.periodoId }));
-  };
-
-  const cambiarPeriodoFormAnulacion = (periodoId) => {
-    const periodo = periodos.find((p) => Number(p.id) === Number(periodoId)) || null;
-    setFormAnulacion((prev) => ({ ...prev, periodoId, fecha: fechaAjustadaAlPeriodo(periodo, prev.fecha) }));
-  };
-
   const cambiarFechaFormResumen = (fecha) => {
     const periodo = periodoPorFecha(periodos, fecha);
     setFormResumen((prev) => ({ ...prev, fecha, periodoId: periodo?.id ?? prev.periodoId }));
@@ -692,6 +650,64 @@ export default function RegistroVentasFiscal() {
   };
 
   const guardarVentaFiscal = async () => {
+    if (esAnulacion) {
+      if (!formVenta.clienteId) {
+        alert('⚠️ Seleccione el cliente fiscal asociado al documento.');
+        return;
+      }
+      if (!formVenta.numeroControl.trim()) {
+        alert('⚠️ Indique el N° de Control preimpreso de la Forma Libre.');
+        return;
+      }
+      const errorPeriodo = validarFechaPeriodo({
+        periodo: periodoDocVenta,
+        fecha: formVenta.fecha,
+        empresaId
+      });
+      if (errorPeriodo) {
+        alert(`⚠️ ${errorPeriodo}`);
+        return;
+      }
+
+      const numeroFactura = formVenta.numeroFactura.trim() || 'S/N';
+      const confirmado = window.confirm(
+        'Registrar una Forma Libre / factura anulada (Tipo 03).\n\n' +
+        `Periodo contable: ${etiquetaPeriodo(periodoDocVenta)}\n` +
+        `N° Control: ${formVenta.numeroControl.trim()}\n` +
+        `N° Factura: ${numeroFactura}\n\n` +
+        'Se registrará con montos en cero y sin caja, inventario ni comprobante contable.'
+      );
+      if (!confirmado) return;
+
+      setGuardando(true);
+      try {
+        const creada = await fiscalApi.crearVentaFiscal({
+          empresaId,
+          clienteId: Number(formVenta.clienteId),
+          fechaVenta: `${formVenta.fecha}T12:00:00`,
+          esFormaLibreAnulada: true,
+          observacionAnulacion: formVenta.observacionAnulacion.trim() || null,
+          numeroControl: formVenta.numeroControl.trim(),
+          numeroFactura,
+          tipoTransaccion: '03',
+          tipoMoneda: 'USD',
+          tasaDeCambio: 0,
+          esCredito: false,
+          detalles: []
+        });
+
+        alert(`✅ Documento anulado ${creada.numeroFactura || 'S/N'} registrado con montos en 0,00.`);
+        setMostrarForm(false);
+        await cargarVentas();
+      } catch (error) {
+        console.error('Error registrando la Forma Libre anulada:', error);
+        alert(`❌ No se pudo registrar el documento anulado:\n${mensajeErrorApi(error)}`);
+      } finally {
+        setGuardando(false);
+      }
+      return;
+    }
+
     if (lineas.length === 0) { alert('⚠️ Agregue al menos una línea a la venta fiscal.'); return; }
     if (!formVenta.clienteId) { alert('⚠️ Seleccione el cliente.'); return; }
     if (lineas.some(l => Number(l.cantidad) <= 0 || Number(l.precio) <= 0)) {
@@ -769,63 +785,6 @@ export default function RegistroVentasFiscal() {
       alert(`❌ No se pudo registrar la venta fiscal:\n${mensajeErrorApi(error)}`);
     } finally {
       setGuardando(false);
-    }
-  };
-
-  const guardarAnulacionFiscal = async () => {
-    if (!formAnulacion.clienteId) {
-      alert('⚠️ Seleccione el cliente fiscal asociado al documento.');
-      return;
-    }
-    if (!formAnulacion.numeroControl.trim()) {
-      alert('⚠️ Indique el N° de Control preimpreso de la Forma Libre.');
-      return;
-    }
-    const errorPeriodo = validarFechaPeriodo({
-      periodo: periodoDocAnulacion,
-      fecha: formAnulacion.fecha,
-      empresaId
-    });
-    if (errorPeriodo) {
-      alert(`⚠️ ${errorPeriodo}`);
-      return;
-    }
-
-    const numeroFactura = formAnulacion.numeroFactura.trim() || 'S/N';
-    const confirmado = window.confirm(
-      'Registrar una Forma Libre / factura anulada.\n\n' +
-      `Periodo contable: ${etiquetaPeriodo(periodoDocAnulacion)}\n` +
-      `N° Control: ${formAnulacion.numeroControl.trim()}\n` +
-      `N° Factura: ${numeroFactura}\n\n` +
-      'Se registrará con montos en cero y sin caja, inventario ni comprobante contable.'
-    );
-    if (!confirmado) return;
-
-    setGuardandoAnulacion(true);
-    try {
-      const creada = await fiscalApi.crearVentaFiscal({
-        empresaId,
-        clienteId: Number(formAnulacion.clienteId),
-        fechaVenta: `${formAnulacion.fecha}T12:00:00`,
-        esFormaLibreAnulada: true,
-        observacionAnulacion: formAnulacion.observacionAnulacion.trim() || null,
-        numeroControl: formAnulacion.numeroControl.trim(),
-        numeroFactura,
-        tipoTransaccion: '03',
-        tipoMoneda: 'USD',
-        tasaDeCambio: 0,
-        esCredito: false,
-        detalles: []
-      });
-
-      alert(`✅ Documento anulado ${creada.numeroFactura || 'S/N'} registrado sin movimientos contables ni de inventario.`);
-      setMostrarFormAnulacion(false);
-      await cargarVentas();
-    } catch (error) {
-      console.error('Error registrando la Forma Libre anulada:', error);
-      alert(`❌ No se pudo registrar el documento anulado:\n${mensajeErrorApi(error)}`);
-    } finally {
-      setGuardandoAnulacion(false);
     }
   };
 
@@ -1071,18 +1030,6 @@ export default function RegistroVentasFiscal() {
             ➕ Factura única
           </button>
           <button
-            onClick={abrirFormAnulacionFiscal}
-            disabled={!hayContexto || cargando || guardandoAnulacion}
-            style={{
-              background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '8px',
-              padding: '10px 16px', cursor: hayContexto && !cargando ? 'pointer' : 'not-allowed',
-              fontWeight: 'bold', opacity: hayContexto ? 1 : 0.5
-            }}
-            title="Registrar N° de Control de una Forma Libre dañada/inutilizada o una factura anulada"
-          >
-            🚫 N° Control Anulado
-          </button>
-          <button
             onClick={abrirFormResumen}
             disabled={!hayContexto || cargando}
             style={{
@@ -1141,13 +1088,17 @@ export default function RegistroVentasFiscal() {
         <>
           {/* --- FORMULARIO DE ALTA DE VENTA FISCAL (sin caja/inventario) --- */}
           {mostrarForm && (
-            <div style={{ background: '#1e293b', border: '1px solid #16a34a', borderRadius: '12px', padding: '20px', marginBottom: '20px' }}>
-              <h3 style={{ margin: '0 0 4px 0', color: '#34d399', fontSize: '1.05rem' }}>➕ Factura única (venta fiscal)</h3>
+            <div style={{ background: '#1e293b', border: `1px solid ${esAnulacion ? '#ef4444' : '#16a34a'}`, borderRadius: '12px', padding: '20px', marginBottom: '20px' }}>
+              <h3 style={{ margin: '0 0 4px 0', color: esAnulacion ? '#f87171' : '#34d399', fontSize: '1.05rem' }}>
+                {esAnulacion ? '🚫 Factura única · anulación' : '➕ Factura única (venta fiscal)'}
+              </h3>
               <p style={{ margin: '0 0 14px 0', color: '#94a3b8', fontSize: '0.8rem' }}>
-                Documento declarativo por factura: NO afecta el Punto de Venta ni el inventario (sin caja, sin descuento de stock, sin kardex).
-                Las líneas se registran por <b>categorías de ingreso</b> (conceptos contables de la empresa), no por productos.
-                La captura es en <b>Bs. (moneda fiscal del Libro de Ventas, prioridad)</b>, con opción de digitación en $ que se
-                convierte a Bs. con la tasa del día.
+                {esAnulacion
+                  ? 'Registre una Forma Libre dañada/inutilizada o una factura anulada. Se guardará con montos en cero y sin movimientos contables ni de inventario.'
+                  : <>Documento declarativo por factura: NO afecta el Punto de Venta ni el inventario (sin caja, sin descuento de stock, sin kardex).
+                    Las líneas se registran por <b>categorías de ingreso</b> (conceptos contables de la empresa), no por productos.
+                    La captura es en <b>Bs. (moneda fiscal del Libro de Ventas, prioridad)</b>, con opción de digitación en $ que se
+                    convierte a Bs. con la tasa del día.</>}
               </p>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
@@ -1180,7 +1131,7 @@ export default function RegistroVentasFiscal() {
                     </select>
                     <button
                       type="button"
-                      onClick={() => abrirAltaClienteRapida('venta')}
+                      onClick={abrirAltaClienteRapida}
                       title="Alta rápida de cliente (nuevo RIF) sin salir del libro fiscal"
                       style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold', whiteSpace: 'nowrap' }}
                     >
@@ -1200,17 +1151,44 @@ export default function RegistroVentasFiscal() {
                   </select>
                 </div>
                 <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Control</label>
-                  <input type="text" value={formVenta.numeroControl} onChange={(e) => setFormVenta({ ...formVenta, numeroControl: e.target.value })} placeholder="00-000000" style={inputChico} />
+                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Control {esAnulacion ? '*' : ''}</label>
+                  <input type="text" value={formVenta.numeroControl} onChange={(e) => setFormVenta({ ...formVenta, numeroControl: e.target.value })} placeholder={esAnulacion ? 'Correlativo preimpreso' : '00-000000'} maxLength={20} required={esAnulacion} style={inputChico} />
                 </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Moneda de captura</label>
-                  <select value={monedaCaptura} onChange={(e) => cambiarMonedaCaptura(e.target.value)} style={inputChico}>
-                    {/* Prioridad a la moneda fiscalizable: Bs. es la primera opción */}
-                    <option value="VES">Bs. (moneda fiscal)</option>
-                    <option value="USD">$ (USD, opcional)</option>
-                  </select>
-                </div>
+                {esAnulacion ? (
+                  <>
+                    <div>
+                      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Factura</label>
+                      <input
+                        type="text"
+                        value={formVenta.numeroFactura}
+                        onChange={(e) => setFormVenta({ ...formVenta, numeroFactura: e.target.value })}
+                        placeholder="S/N"
+                        maxLength={20}
+                        style={inputChico}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Motivo de anulación</label>
+                      <input
+                        type="text"
+                        value={formVenta.observacionAnulacion}
+                        onChange={(e) => setFormVenta({ ...formVenta, observacionAnulacion: e.target.value })}
+                        placeholder="Ej. Dañado por atasco de impresora"
+                        maxLength={500}
+                        style={inputChico}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Moneda de captura</label>
+                    <select value={monedaCaptura} onChange={(e) => cambiarMonedaCaptura(e.target.value)} style={inputChico}>
+                      {/* Prioridad a la moneda fiscalizable: Bs. es la primera opción */}
+                      <option value="VES">Bs. (moneda fiscal)</option>
+                      <option value="USD">$ (USD, opcional)</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               {/* Aviso: el documento afecta a un periodo distinto del contexto */}
@@ -1220,6 +1198,8 @@ export default function RegistroVentasFiscal() {
                 </div>
               )}
 
+              {!esAnulacion && (
+                <>
               {/* Mini-formulario de líneas por CONCEPTO DE INGRESO (sin inventario) */}
               <div style={{ background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #334155', marginBottom: '14px', display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
                 <div style={{ flex: '1 1 200px' }}>
@@ -1350,9 +1330,11 @@ export default function RegistroVentasFiscal() {
                   </tbody>
                 </table>
               )}
+                </>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                <div style={{ fontSize: '0.9rem' }}>
+                {!esAnulacion && <div style={{ fontSize: '0.9rem' }}>
                   <b>Base:</b> {simbolo(monedaCaptura)} {totalesForm.subtotal.toFixed(2)} ·{' '}
                   <b>IVA:</b> {simbolo(monedaCaptura)} {totalesForm.iva.toFixed(2)} ·{' '}
                   <b style={{ color: '#34d399', fontSize: '1.05rem' }}>{simbolo(monedaCaptura)} {totalesForm.total.toFixed(2)}</b>
@@ -1363,127 +1345,17 @@ export default function RegistroVentasFiscal() {
                       {' '}≈ Bs. {(totalesForm.total * tasaCambio).toFixed(2)} (tasa {fmt(tasaCambio)})
                     </span>
                   )}
-                </div>
+                </div>}
                 <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                  <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  {!esAnulacion && <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
                     <input type="checkbox" checked={contabilizarAuto} onChange={(e) => setContabilizarAuto(e.target.checked)} />
                     🧾 Contabilizar automáticamente
-                  </label>
-                  <button onClick={() => setMostrarForm(false)} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
-                  <button onClick={guardarVentaFiscal} disabled={guardando} style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 18px', cursor: guardando ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardando ? 0.6 : 1 }}>
-                    {guardando ? '⏳ Guardando…' : '💾 Guardar venta fiscal'}
+                  </label>}
+                  <button onClick={() => setMostrarForm(false)} disabled={guardando} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: guardando ? 'wait' : 'pointer', fontWeight: 'bold' }}>Cancelar</button>
+                  <button onClick={guardarVentaFiscal} disabled={guardando} style={{ background: esAnulacion ? '#b91c1c' : '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 18px', cursor: guardando ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardando ? 0.6 : 1 }}>
+                    {guardando ? '⏳ Guardando…' : (esAnulacion ? '💾 Registrar anulación' : '💾 Guardar venta fiscal')}
                   </button>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {mostrarFormAnulacion && (
-            <div style={{ background: '#1e293b', border: '1px solid #ef4444', borderRadius: '12px', padding: '18px', marginBottom: '20px' }}>
-              <h3 style={{ margin: '0 0 4px 0', color: '#f87171', fontSize: '1.05rem' }}>🚫 N° Control Anulado</h3>
-              <p style={{ margin: '0 0 14px 0', color: '#94a3b8', fontSize: '0.8rem' }}>
-                Registre la Forma Libre dañada/inutilizada o la factura anulada. No genera montos, movimientos ni asiento contable.
-              </p>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '14px' }}>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Fecha *</label>
-                  <input
-                    type="date"
-                    value={formAnulacion.fecha}
-                    min={diaIso(periodoDocAnulacion?.fechaInicio)}
-                    max={diaIso(periodoDocAnulacion?.fechaFin)}
-                    onChange={(e) => cambiarFechaFormAnulacion(e.target.value)}
-                    style={inputChico}
-                  />
-                </div>
-                <div>
-                  <SelectorPeriodoDoc
-                    periodos={periodos}
-                    periodoId={formAnulacion.periodoId}
-                    onChange={cambiarPeriodoFormAnulacion}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Cliente *</label>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <select
-                      value={formAnulacion.clienteId}
-                      onChange={(e) => setFormAnulacion((prev) => ({ ...prev, clienteId: e.target.value }))}
-                      style={{ ...inputChico, flex: 1, minWidth: 0 }}
-                      required
-                    >
-                      <option value="">Seleccione…</option>
-                      {clientes.map((c) => (
-                        <option key={c.id} value={c.id}>{c.nombre} ({c.rif || 'S/RIF'})</option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => abrirAltaClienteRapida('anulacion')}
-                      title="Alta rápida de cliente con RIF"
-                      style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 12px', cursor: 'pointer', fontWeight: 'bold' }}
-                    >
-                      ➕
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Control *</label>
-                  <input
-                    type="text"
-                    value={formAnulacion.numeroControl}
-                    onChange={(e) => setFormAnulacion((prev) => ({ ...prev, numeroControl: e.target.value }))}
-                    placeholder="Correlativo preimpreso"
-                    maxLength={20}
-                    style={inputChico}
-                    required
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>N° Factura</label>
-                  <input
-                    type="text"
-                    value={formAnulacion.numeroFactura}
-                    onChange={(e) => setFormAnulacion((prev) => ({ ...prev, numeroFactura: e.target.value }))}
-                    placeholder="S/N"
-                    maxLength={20}
-                    style={inputChico}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Motivo de anulación</label>
-                  <input
-                    type="text"
-                    value={formAnulacion.observacionAnulacion}
-                    onChange={(e) => setFormAnulacion((prev) => ({ ...prev, observacionAnulacion: e.target.value }))}
-                    placeholder="Ej. Dañado por atasco de impresora"
-                    maxLength={500}
-                    style={inputChico}
-                  />
-                </div>
-              </div>
-              {avisoPeriodoDistinto(periodoDocAnulacion, periodoActivo) && (
-                <div style={{ background: '#3a2f05', border: '1px solid #f59e0b', color: '#fcd34d', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '14px' }}>
-                  ⚠️ {avisoPeriodoDistinto(periodoDocAnulacion, periodoActivo)}
-                </div>
-              )}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={() => setMostrarFormAnulacion(false)}
-                  disabled={guardandoAnulacion}
-                  style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={guardarAnulacionFiscal}
-                  disabled={guardandoAnulacion}
-                  style={{ background: '#b91c1c', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: guardandoAnulacion ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoAnulacion ? 0.6 : 1 }}
-                >
-                  {guardandoAnulacion ? '⏳ Guardando…' : '💾 Registrar anulación'}
-                </button>
               </div>
             </div>
           )}
