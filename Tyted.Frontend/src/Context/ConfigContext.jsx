@@ -159,6 +159,8 @@ export const ConfigProvider = ({ children }) => {
       const res = await fetch(`${API_URL}/Empresa/mi-acceso?empresaId=${empresaId}`, { headers: getAuthHeaders() });
       if (!res.ok) return null;
       const data = await res.json();
+      const rolGlobal = String(data?.rolGlobal || '').trim();
+      if (rolGlobal.toLowerCase() === 'administradorsistema') return rolGlobal;
       return data?.rolEfectivo || data?.rolGlobal || null;
     } catch {
       return null;

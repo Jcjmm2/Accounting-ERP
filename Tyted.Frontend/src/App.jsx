@@ -133,7 +133,7 @@ const VISTAS_POR_ROL = {
     'productos', 'categorias', 'inventario',
     'compras', 'proveedores',
     'contabilidad',
-    'ventas-fiscal', 'compras-fiscal', 'forma30', 'declaraciones-seniat',
+    'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
   ],
 
@@ -160,13 +160,25 @@ const ALIAS_ROLES = {
   'Comprador': 'AlmacenCompras'
 };
 
+const normalizarRolMenu = (rolUsuario) => {
+  const rol = String(rolUsuario || '').trim();
+  const alias = Object.keys(ALIAS_ROLES).find(
+    nombre => nombre.toLowerCase() === rol.toLowerCase()
+  );
+  if (alias) return ALIAS_ROLES[alias];
+
+  return Object.keys(VISTAS_POR_ROL).find(
+    nombre => nombre.toLowerCase() === rol.toLowerCase()
+  ) || rol;
+};
+
 // Filtra GRUPOS_MENU por perfil de empresa (Nivel 1) y rol de usuario (Nivel 2).
 // Los acordeones que quedan sin items (p.ej. VENTAS/ALMACÉN/COMPRAS para un
 // contador independiente, o CONTABILIDAD/FISCAL para una cajera) desaparecen.
 const obtenerMenuFiltrado = (gruposMenu, perfilEmpresa = 'CONTABLE', rolUsuario = 'AdministradorSistema') => {
   const permitidosEmpresa = MODULOS_POR_PERFIL[perfilEmpresa] || MODULOS_POR_PERFIL.CONTABLE;
 
-  const rolCanonico = ALIAS_ROLES[rolUsuario] || rolUsuario;
+  const rolCanonico = normalizarRolMenu(rolUsuario);
   const permitidosRol = VISTAS_POR_ROL[rolCanonico] || [];
   const esTotal = permitidosRol.includes('*');
 
