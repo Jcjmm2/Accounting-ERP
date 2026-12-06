@@ -138,8 +138,8 @@ const ConfiguracionEmpresa = () => {
     // Normaliza la respuesta de la API de cuentas (array o $values de .NET)
     const normalizarCuentas = (data) => Array.isArray(data) ? data : (data?.$values || []);
 
-    // Consulta cada empresa disponible con su propio ámbito de acceso. El API
-    // exige empresaId y no permite una consulta global sin filtrar.
+    // Consulta cada empresa disponible de forma secuencial y con su propio
+    // ámbito de acceso; así se evita disparar una ráfaga de peticiones al API.
     const validarPlanCuentas = async () => {
         setCargandoPlan(true);
         setErrorPlan('');
@@ -150,23 +150,25 @@ const ConfiguracionEmpresa = () => {
             empresasConsulta.push(empresaActiva);
         }
 
-        const resultados = await Promise.allSettled(empresasConsulta.map(async (empresa) => {
+        const cuentasCargadas = [];
+        const errores = [];
+        for (const empresa of empresasConsulta) {
             const empresaId = Number(empresa.id);
-            const data = await contabilidadApi.getCuentas(empresaId);
-            return normalizarCuentas(data).map(cuenta => ({
-                ...cuenta,
-                empresaId: Number(cuenta.empresaId ?? cuenta.EmpresaId ?? empresaId)
-            }));
-        }));
-
-        const cuentasCargadas = resultados
-            .filter(resultado => resultado.status === 'fulfilled')
-            .flatMap(resultado => resultado.value);
-        const errores = resultados
-            .map((resultado, indice) => resultado.status === 'rejected'
-                ? `${empresasConsulta[indice].razonSocial || empresasConsulta[indice].nombre}: ${mensajeErrorApi(resultado.reason)}`
-                : null)
-            .filter(Boolean);
+            try {
+                const data = await contabilidadApi.getCuentas(empresaId);
+                cuentasCargadas.push(...normalizarCuentas(data).map(cuenta => ({
+                    ...cuenta,
+                    empresaId: Number(cuenta.empresaId ?? cuenta.EmpresaId ?? empresaId)
+                })));
+            } catch (error) {
+                const mensaje = mensajeErrorApi(error);
+                if (!error?.response || Number(error.response.status) >= 500) {
+                    errores.push(mensaje);
+                    break;
+                }
+                errores.push(`${empresa.razonSocial || empresa.nombre}: ${mensaje}`);
+            }
+        }
 
         if (errores.length > 0) {
             console.error('No se pudieron consultar todos los planes de cuentas:', errores);

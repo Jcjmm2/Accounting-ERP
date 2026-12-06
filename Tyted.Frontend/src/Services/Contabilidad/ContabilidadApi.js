@@ -49,10 +49,20 @@ export const mensajeErrorApi = (error) => {
 
   const status = error.response.status;
   const data = error.response.data;
+  const contentType = String(error.response.headers?.['content-type'] || '').toLowerCase();
+  const dataTexto = typeof data === 'string' ? data.trimStart() : '';
+  const respuestaHtml = contentType.includes('text/html')
+    || /^<(?:!doctype\s+html|html)\b/i.test(dataTexto);
   const delBackend = typeof data === 'string' ? data : (data?.message || data?.title);
 
   if (status === 401) return 'Sesión expirada o no válida. Cierre sesión y vuelva a entrar.';
   if (status === 403) return 'No tiene permisos para esta operación (rol requerido: Administrador/Analista).';
+  if ([502, 503, 504].includes(status)) {
+    return `La API no está disponible temporalmente (HTTP ${status}). Verifique el servicio backend e inténtelo de nuevo.`;
+  }
+  if (respuestaHtml) {
+    return `El servidor devolvió una página web en lugar de una respuesta de la API (HTTP ${status}). Verifique la URL y disponibilidad del backend.`;
+  }
   if (delBackend) return delBackend;
 
   // Auto-validación de ASP.NET ([ApiController]): los errores de DataAnnotations
