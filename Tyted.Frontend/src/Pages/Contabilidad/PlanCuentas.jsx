@@ -63,7 +63,7 @@ export default function PlanCuentas() {
       setVista('listar');
     } catch (error) {
       console.error('Error cargando cuentas:', error);
-      alert('❌ Error al cargar el plan de cuentas');
+      alert(`❌ ${mensajeErrorApi(error)}`);
     } finally {
       setCargando(false);
     }
