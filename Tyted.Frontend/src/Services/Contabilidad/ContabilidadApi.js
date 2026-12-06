@@ -99,10 +99,10 @@ export const contabilidadApi = {
 
     const lista = Array.isArray(data) ? data : (data?.$values || []);
 
-    // AISLAMIENTO POR EMPRESA (selector único): aunque el endpoint ya reciba
-    // ?empresaId, se refuerza aquí para que NINGÚN selector muestre cuentas
-    // de otras empresas. Sin empresaId se devuelve todo (uso intencional,
-    // p. ej. copiar el plan completo en Configuración de Empresa).
+    // AISLAMIENTO POR EMPRESA: aunque el endpoint ya reciba ?empresaId, se
+    // refuerza aquí para que ningún selector mezcle cuentas de otras empresas.
+    // Sin empresaId se devuelve todo; los flujos multiempresa deben consultar
+    // cada empresa de forma explícita para respetar el acceso del usuario.
     if (!empresaId) return lista;
     const id = Number(empresaId);
     return lista.filter(c => Number(c?.empresaId ?? c?.EmpresaId ?? -1) === id);
