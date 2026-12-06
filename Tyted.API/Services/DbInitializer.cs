@@ -225,7 +225,8 @@ namespace Tyted.API.Services
         // CUENTAS BASE DE RETENCIONES (idempotente por empresa)
         // -------------------------------------------------------------------------
         /// <summary>
-        /// Crea en el plan de cada empresa, si faltan, las cuentas que usan los
+        /// Completa el plan de cada empresa que ya tenga cuentas, si faltan, con
+        /// las cuentas que usan los
         /// asientos de RETENCIONES y PAGOS: «Proveedores» (2.1.1.01, apuntada por
         /// el mapping PROVEEDORES), «ISLR retenido por pagar» (2.1.1.02),
         /// «Impuestos por pagar» (2.1.5) e «IVA Retenido por Entregar»
@@ -244,6 +245,11 @@ namespace Tyted.API.Services
 
             foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
             {
+                // Una empresa sin plan debe poder importar el plan completo
+                // sin recibir cuentas parciales automáticas al reiniciar la API.
+                if (!context.CuentasContables.Any(c => c.EmpresaId == empresaId))
+                    continue;
+
                 var creadas = new List<CuentaContable>();
                 foreach (var (codigo, nombre, nivel) in cuentasBase)
                 {
@@ -296,7 +302,7 @@ namespace Tyted.API.Services
         // CUENTA DE INVENTARIO (idempotente por empresa)
         // -------------------------------------------------------------------------
         /// <summary>
-        /// Crea en el plan de cada empresa, si falta, la cuenta de INVENTARIO
+        /// Completa el plan de cada empresa que ya tenga cuentas con la cuenta de INVENTARIO
         /// (1.1.2.01, Activo) que usa el asiento de COMPRA DE INSUMO (Debe
         /// Inventario + IVA Credito | Haber Proveedores/Caja).
         /// </summary>
@@ -304,6 +310,9 @@ namespace Tyted.API.Services
         {
             foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
             {
+                if (!context.CuentasContables.Any(c => c.EmpresaId == empresaId))
+                    continue;
+
                 if (context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == "1.1.2.01"))
                     continue;
 
@@ -348,13 +357,16 @@ namespace Tyted.API.Services
         }
 
         /// <summary>
-        /// Crea en el plan de cada empresa, si falta, la cuenta genérica de PASIVO
+        /// Completa el plan de cada empresa que ya tenga cuentas con la cuenta genérica de PASIVO
         /// «Honorarios médicos por pagar» (2.1.1.1.08) para facturación por cuenta de terceros.
         /// </summary>
         private static void AsegurarCuentaHonorariosMedicos(TytedContext context)
         {
             foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
             {
+                if (!context.CuentasContables.Any(c => c.EmpresaId == empresaId))
+                    continue;
+
                 if (context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == "2.1.1.1.08"))
                     continue;
 
