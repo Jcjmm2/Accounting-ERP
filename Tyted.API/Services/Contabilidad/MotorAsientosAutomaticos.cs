@@ -672,7 +672,7 @@ public class MotorAsientosAutomaticos
         var cuentaDebe = await BuscarCuentaActivaAsync(gasto.EmpresaId, codigoDebe, faltantes);
         var cuentaHaber = await BuscarCuentaActivaAsync(gasto.EmpresaId, codigoHaber, faltantes);
 
-        // IVA del gasto capturado en Bs. (alícuota 8/16 del formulario
+        // IVA del gasto capturado en Bs. (alícuotas 8/16/31 del formulario
         // fiscal): se debita TAL CUAL como IVA Crédito Fiscal — SIN conversión
         // a otra moneda; el Haber es base + IVA, todo en Bolívares.
         var iva = Math.Abs(gasto.IvaMonedaExt);

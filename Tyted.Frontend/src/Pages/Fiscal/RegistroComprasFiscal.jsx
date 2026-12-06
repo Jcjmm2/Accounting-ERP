@@ -439,6 +439,7 @@ export default function RegistroComprasFiscal() {
                   { etiqueta: 'Exentas', valor: libro.totales.exento, color: '#94a3b8' },
                   { etiqueta: 'Base 8%', valor: libro.totales.base8, color: '#a78bfa' },
                   { etiqueta: 'Base 16%', valor: libro.totales.base16, color: '#34d399' },
+                  { etiqueta: 'Base 31%', valor: libro.totales.base31, color: '#fb7185' },
                   { etiqueta: 'IVA Crédito', valor: libro.totales.iva, color: '#fbbf24' },
                   { etiqueta: 'IVA Ret.', valor: libro.totalRetenido, color: '#f472b6' },
                   { etiqueta: 'ISLR Ret.', valor: libro.totalIslrRetenido, color: '#60a5fa' },

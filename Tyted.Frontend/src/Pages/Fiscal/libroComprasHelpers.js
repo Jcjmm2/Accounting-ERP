@@ -20,7 +20,7 @@ export const TIPOS_TRANSACCION = [
 ];
 
 // Desglose por alícuota (Providencia 0049): exentas, base reducida 8%,
-// base general 16% y crédito fiscal total. Se leen los montos congelados en
+// base general 16%, general más adicional 31% y crédito fiscal total. Se leen los montos congelados en
 // Bolívares (*MonedaExt) del backend; el frontend NO convierte con tasa.
 export const desgloseCompra = (compra) => {
   const lineas = compra?.detalles?.$values || compra?.detalles || [];
@@ -34,7 +34,14 @@ export const desgloseCompra = (compra) => {
   const exento = porTasa(0);
   const base8 = porTasa(8);
   const base16 = porTasa(16);
-  return { base, exento, base8, base16, iva, total };
+  const base31 = porTasa(31);
+  const ivaPorTasa = (tasa) => lineas
+    .filter((l) => Number(l.tasaIVA ?? 0) === tasa)
+    .reduce((s, l) => s + Number(l.ivaLineaMonedaExt ?? redondear2(Number(l.subtotalLineaMonedaExt ?? 0) * tasa / 100)), 0);
+  const iva8 = ivaPorTasa(8);
+  const iva16 = ivaPorTasa(16);
+  const iva31 = ivaPorTasa(31);
+  return { base, exento, base8, iva8, base16, iva16, base31, iva31, iva, total };
 };
 
 // Redondeo comercial a 2 decimales (AwayFromZero), idéntico al del backend

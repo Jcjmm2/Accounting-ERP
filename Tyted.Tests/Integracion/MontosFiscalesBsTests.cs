@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
 using Tyted.API.Services;
 
 namespace Tyted.Tests.Integracion;
@@ -59,6 +60,11 @@ public class MontosFiscalesBsTests
                 {
                     EmpresaId = 1, CodigoCuenta = "1.1.5.02", NombreCuenta = "IVA Crédito Fiscal",
                     TipoCuenta = "Activo", Naturaleza = "D", EsMovimiento = true, Nivel = 5, Activa = true
+                },
+                new CuentaContable
+                {
+                    EmpresaId = 1, CodigoCuenta = "2.1.1.01", NombreCuenta = "Proveedores",
+                    TipoCuenta = "Pasivo", Naturaleza = "A", EsMovimiento = true, Nivel = 5, Activa = true
                 });
         }
 
@@ -90,6 +96,19 @@ public class MontosFiscalesBsTests
             .Where(u => u.CodigoProd == "PROD-1")
             .Select(u => u.IdProductoUnidad)
             .FirstAsync();
+    }
+
+    private static async Task<int> SembrarProveedorAsync(TytedContext context)
+    {
+        var proveedor = new Proveedor
+        {
+            EmpresaId = 1,
+            Razonsocial = "Proveedor de prueba",
+            RIF = "J-123456789"
+        };
+        context.Proveedores.Add(proveedor);
+        await context.SaveChangesAsync();
+        return proveedor.CodigoProv;
     }
 
     [Fact]
@@ -144,6 +163,7 @@ public class MontosFiscalesBsTests
     {
         await using var context = CrearContexto();
         await SembrarBaseAsync(context);
+        var codigoProv = await SembrarProveedorAsync(context);
 
         var gastoService = new GastoService(context);
         var gasto = await gastoService.CrearGastoAsync(new Gasto
@@ -153,6 +173,7 @@ public class MontosFiscalesBsTests
             Concepto = "Alquiler del local (Bs.)",
             NumeroFactura = "REC-001",
             NumeroControl = "S/N",
+            CodigoProv = codigoProv,
             Monto = 30.86m,            // USD derivado (1234.56 / 40) p/ el asiento
             TasaDeCambio = 40m,
             MontoMonedaExt = 1234.56m, // Bs. digitados: VERDAD FISCAL
@@ -195,6 +216,7 @@ public class MontosFiscalesBsTests
     {
         await using var context = CrearContexto();
         await SembrarBaseAsync(context, incluirPlanCuentas: true);
+        var codigoProv = await SembrarProveedorAsync(context);
 
         var gastoService = new GastoService(context);
         var gasto = await gastoService.CrearGastoAsync(new Gasto
@@ -204,6 +226,7 @@ public class MontosFiscalesBsTests
             Concepto = "Servicio profesional con IVA 16%",
             NumeroFactura = "F-SP-1",
             NumeroControl = "00-00055544",
+            CodigoProv = codigoProv,
             Monto = 100m,           // base USD (4000 Bs. / 40)
             TasaDeCambio = 40m,
             MontoMonedaExt = 4000m, // base Bs.
@@ -229,5 +252,49 @@ public class MontosFiscalesBsTests
         Assert.Contains(asiento.Detalles,
             d => d.CuentaContable.CodigoCuenta == "1.1.5.02" && d.Debe == 640m);
         Assert.Contains(asiento.Detalles, d => d.Haber == 4640m);
+    }
+
+    [Fact]
+    public async Task CrearGasto_MultiplesAlicuotas_PersisteUnaOperacionYDesglose()
+    {
+        await using var context = CrearContexto();
+        await SembrarBaseAsync(context);
+        var codigoProv = await SembrarProveedorAsync(context);
+        var servicio = new GastoService(context);
+
+        var gasto = await servicio.CrearGastoAsync(new CrearGastoFiscalDto
+        {
+            EmpresaId = 1,
+            Fecha = new DateTime(2026, 10, 12),
+            Concepto = "Factura mixta",
+            CodigoProv = codigoProv,
+            NumeroFactura = "MIX-001",
+            NumeroControl = "CTL-001",
+            TasaDeCambio = 40m,
+            Detalles = new List<CrearGastoFiscalDetalleDto>
+            {
+                new() { Descripcion = "Exento", MontoBase = 100m, TasaIVA = 0m },
+                new() { Descripcion = "Reducida", MontoBase = 100m, TasaIVA = 8m, MontoIva = 99m },
+                new() { Descripcion = "General", MontoBase = 200m, TasaIVA = 16m },
+                new() { Descripcion = "Adicional", MontoBase = 50m, TasaIVA = 31m }
+            }
+        });
+
+        Assert.Equal(1, await context.Gastos.CountAsync());
+        Assert.Equal(4, await context.GastosDetalles.CountAsync());
+        Assert.Equal(450m, gasto.MontoMonedaExt);
+        Assert.Equal(55.50m, gasto.IvaMonedaExt);
+        Assert.Equal(505.50m, gasto.TotalMonedaExt);
+        Assert.Equal(100m, gasto.Exento);
+        Assert.Equal(100m, gasto.Base8);
+        Assert.Equal(8m, gasto.Iva8);
+        Assert.Equal(200m, gasto.Base16);
+        Assert.Equal(32m, gasto.Iva16);
+        Assert.Equal(50m, gasto.Base31);
+        Assert.Equal(15.50m, gasto.Iva31);
+        Assert.Equal(8m, await context.GastosDetalles
+            .Where(d => d.GastoId == gasto.Id && d.TasaIVA == 8m)
+            .Select(d => d.MontoIva)
+            .SingleAsync());
     }
 }

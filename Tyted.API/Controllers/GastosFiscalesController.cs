@@ -34,6 +34,7 @@ public class GastosFiscalesController : ControllerBase
     {
         var gasto = await _context.Gastos
             .Include(g => g.Proveedor)
+            .Include(g => g.Detalles)
             .FirstOrDefaultAsync(g => g.Id == id);
         if (gasto == null) return NotFound(new { message = "Gasto fiscal no encontrado." });
         if (gasto.IsAnulada) return BadRequest(new { message = "No se puede editar un gasto anulado." });
@@ -72,11 +73,53 @@ public class GastosFiscalesController : ControllerBase
             gasto.ConceptoOperacionalId = dto.ConceptoOperacionalId;
 
             // Montos congelados en Bs.: base = exento + gravada; IVA por separado.
-            decimal baseBs = (dto.Exento ?? 0m) + (dto.BaseGravada ?? 0m);
-            if (baseBs > 0)
+            decimal baseBs = Math.Round((dto.Exento ?? 0m) + (dto.BaseGravada ?? 0m), 2, MidpointRounding.AwayFromZero);
+            decimal ivaBs = Math.Round(dto.Iva ?? 0m, 2, MidpointRounding.AwayFromZero);
+            bool cambioMontos = baseBs > 0 &&
+                (Math.Abs(baseBs - gasto.MontoMonedaExt) > 0.005m ||
+                 Math.Abs(ivaBs - gasto.IvaMonedaExt) > 0.005m);
+            if (cambioMontos)
             {
                 gasto.MontoMonedaExt = Math.Round(baseBs, 2, MidpointRounding.AwayFromZero);
-                gasto.IvaMonedaExt = Math.Round(dto.Iva ?? 0m, 2, MidpointRounding.AwayFromZero);
+                gasto.IvaMonedaExt = ivaBs;
+                gasto.TotalMonedaExt = Math.Round(baseBs + ivaBs, 2, MidpointRounding.AwayFromZero);
+                var baseExenta = Math.Round(dto.Exento ?? 0m, 2, MidpointRounding.AwayFromZero);
+                var baseGravada = Math.Round(dto.BaseGravada ?? 0m, 2, MidpointRounding.AwayFromZero);
+                gasto.Base8 = gasto.Iva8 = gasto.Base16 = gasto.Iva16 = gasto.Base31 = gasto.Iva31 = 0m;
+                var tasa = dto.TasaIVA ?? 16m;
+                if (tasa == 0m)
+                {
+                    baseExenta = baseBs;
+                    baseGravada = 0m;
+                }
+                gasto.Exento = baseExenta;
+                if (tasa == 8m) { gasto.Base8 = baseGravada; gasto.Iva8 = ivaBs; }
+                else if (tasa == 31m) { gasto.Base31 = baseGravada; gasto.Iva31 = ivaBs; }
+                else if (tasa != 0m) { gasto.Base16 = baseGravada; gasto.Iva16 = ivaBs; }
+                gasto.Detalles.Clear();
+                if (baseExenta > 0m)
+                {
+                    gasto.Detalles.Add(new GastoDetalle
+                    {
+                        ConceptoOperacionalId = gasto.ConceptoOperacionalId,
+                        Descripcion = gasto.Concepto,
+                        MontoBase = baseExenta,
+                        TasaIVA = 0m,
+                        TotalLinea = baseExenta
+                    });
+                }
+                if (baseGravada > 0m)
+                {
+                    gasto.Detalles.Add(new GastoDetalle
+                    {
+                        ConceptoOperacionalId = gasto.ConceptoOperacionalId,
+                        Descripcion = gasto.Concepto,
+                        MontoBase = baseGravada,
+                        TasaIVA = tasa,
+                        MontoIva = ivaBs,
+                        TotalLinea = Math.Round(baseGravada + ivaBs, 2, MidpointRounding.AwayFromZero)
+                    });
+                }
                 // Moneda base (USD) derivada con la tasa congelada para el asiento.
                 if (gasto.TasaDeCambio > 0)
                     gasto.Monto = Math.Round(baseBs / gasto.TasaDeCambio, 2, MidpointRounding.AwayFromZero);

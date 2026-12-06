@@ -76,7 +76,8 @@ export default function TablaDocumentosCombinados({
             const exento = Number(doc.exento ?? doc.montoExento ?? 0);
             const base8 = Number(doc.base8 ?? 0);
             const base16 = Number(doc.base16 ?? doc.baseGravada ?? doc.subtotalMonedaExt ?? 0);
-            const baseTotal = base8 + base16;
+            const base31 = Number(doc.base31 ?? 0);
+            const baseTotal = base8 + base16 + base31;
             const iva = Number(doc.iva ?? doc.ivaMonedaExt ?? 0);
             const total = Number(doc.total ?? doc.totalMonedaExt ?? (exento + baseTotal + iva));
 
@@ -138,7 +139,11 @@ export default function TablaDocumentosCombinados({
                     <div style={{ color: '#34d399', fontWeight: '600' }}>
                       {fmt(baseTotal)}
                       <span style={{ display: 'block', fontSize: '0.67rem', color: '#94a3b8' }}>
-                        {base8 > 0 ? 'Base 8%' : 'Base 16%'}
+                        {[
+                          base8 > 0 && 'Base 8%',
+                          base16 > 0 && 'Base 16%',
+                          base31 > 0 && 'Base 31%'
+                        ].filter(Boolean).join(' · ')}
                       </span>
                     </div>
                   )}

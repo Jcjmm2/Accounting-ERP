@@ -90,11 +90,15 @@ export function useLibroCompras() {
     acc.exento += d.exento;
     acc.base8 += d.base8;
     acc.base16 += d.base16;
+    acc.base31 += d.base31;
+    acc.iva8 += d.iva8;
+    acc.iva16 += d.iva16;
+    acc.iva31 += d.iva31;
     acc.iva += d.iva;
     acc.total += d.total;
     if (c.isAnulada) acc.anuladas += 1;
     return acc;
-  }, { documentos: 0, exento: 0, base8: 0, base16: 0, iva: 0, total: 0, anuladas: 0 });
+  }, { documentos: 0, exento: 0, base8: 0, base16: 0, base31: 0, iva8: 0, iva16: 0, iva31: 0, iva: 0, total: 0, anuladas: 0 });
 
   gastos.forEach((g) => {
     const d = desgloseGasto(g);
@@ -102,6 +106,10 @@ export function useLibroCompras() {
     totales.exento += d.exento;
     totales.base8 += d.base8;
     totales.base16 += d.base16;
+    totales.base31 += d.base31;
+    totales.iva8 += d.iva8;
+    totales.iva16 += d.iva16;
+    totales.iva31 += d.iva31;
     totales.iva += d.iva;
     totales.total += d.total;
     if (g.isAnulada) totales.anuladas += 1;
@@ -137,8 +145,12 @@ export function useLibroCompras() {
           exento: d.exento,
           base8: d.base8,
           base16: d.base16,
-          baseGravada: Number(d.base8) + Number(d.base16),
-          tasaIVA: d.base16 > 0 ? 16 : (d.base8 > 0 ? 8 : 0),
+          base31: d.base31,
+          iva8: d.iva8,
+          iva16: d.iva16,
+          iva31: d.iva31,
+          baseGravada: Number(d.base8) + Number(d.base16) + Number(d.base31),
+          tasaIVA: d.base31 > 0 ? 31 : (d.base16 > 0 ? 16 : (d.base8 > 0 ? 8 : 0)),
           iva: d.iva,
           total: d.total,
           conceptoContableNombre: c.conceptoOperacional?.nombreConcepto || '',
@@ -170,7 +182,11 @@ export function useLibroCompras() {
           exento: d.exento,
           base8: d.base8,
           base16: d.base16,
-          baseGravada: Number(d.base8) + Number(d.base16),
+          base31: d.base31,
+          iva8: d.iva8,
+          iva16: d.iva16,
+          iva31: d.iva31,
+          baseGravada: Number(d.base8) + Number(d.base16) + Number(d.base31),
           tasaIVA: d.alicuota,
           iva: d.iva,
           total: d.total,

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
 using Tyted.API.Services;
 
 namespace Tyted.API.Controllers;
@@ -49,7 +50,7 @@ public class GastosController : ControllerBase
 
     /// <summary>Alta de un gasto fiscal (valida periodo contable abierto).</summary>
     [HttpPost]
-    public async Task<ActionResult<Gasto>> CrearGasto([FromBody] Gasto gasto)
+    public async Task<ActionResult<Gasto>> CrearGasto([FromBody] CrearGastoFiscalDto gasto)
     {
         if (gasto is null)
             return BadRequest(new { message = "El cuerpo de la petición no es un gasto válido." });

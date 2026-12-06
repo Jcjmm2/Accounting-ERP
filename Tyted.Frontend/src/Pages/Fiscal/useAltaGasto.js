@@ -1,4 +1,4 @@
-import { useState, useContext } from 'react';
+import { useState, useContext, useMemo } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { guiaCuentasBase } from './libroComprasHelpers';
@@ -13,8 +13,8 @@ import {
 } from './periodoDocHelper';
 
 // ---------------------------------------------------------------------------
-// HOOK DE ALTA DE GASTO FISCAL (entidad propia, sin inventario): concepto
-// contable + alícuota en Bs. Requiere periodo contable ABIERTO y usa el
+// HOOK DE ALTA DE GASTO FISCAL (entidad propia, sin inventario): líneas con
+// distintas alícuotas en Bs. Requiere periodo contable ABIERTO y usa el
 // periodo global de trabajo como destino inicial. Soporta el
 // modo híbrido ISLR: el concepto GASTO puede marcar «sujeta a ISLR», lo que
 // preselecciona la casilla de emisión (siempre desmarcable). La emisión de la
@@ -25,7 +25,6 @@ const formGastoInicial = (periodos = [], periodoActivo = null) => {
   return {
     fecha: fechaAjustadaAlPeriodo(periodoIni, fechaHoy()),
     periodoId: periodoIni?.id ?? '',
-    concepto: '',
     conceptoId: '',
     codigoProv: '',
     // Datos fiscales del documento soporte (Libro de Compras SENIAT):
@@ -34,12 +33,11 @@ const formGastoInicial = (periodos = [], periodoActivo = null) => {
     numeroFactura: '',
     numeroControl: '',
     tipoTransaccion: '01',
-    monto: '',
-    // Alícuota del gasto: 0 (EXENTO) | 8 | 16. El monto tecleado es la BASE
-    // sin IVA y la alícuota calcula el IVA aparte (Bs.).
-    alicuota: '0'
+    lineasGasto: [{ id: `${Date.now()}-${Math.random()}`, descripcion: '', monto: '', tasaIVA: '16' }]
   };
 };
+
+const redondear2 = (valor) => Number((Number(valor) || 0).toFixed(2));
 
 export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModalIslr }) {
   const { tasa, periodos, periodoActivo } = useContext(ConfigContext);
@@ -94,11 +92,54 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
       + (emisionGasto.aviso ? ` ${emisionGasto.aviso}` : '')
     : (emisionGasto.aviso || null);
 
-  // Gasto en curso: base en Bs. digitada por el usuario + IVA derivado de la
-  // alícuota seleccionada (la base es la verdad fiscal; el IVA va aparte).
-  const alicuotaGasto = Number(formGasto.alicuota || 0);
-  const baseGastoBs = Number(formGasto.monto) || 0;
-  const ivaGastoBs = Number((baseGastoBs * alicuotaGasto / 100).toFixed(2));
+  const lineasGastoCalc = useMemo(() => formGasto.lineasGasto.map((linea) => {
+    const baseBs = redondear2(linea.monto);
+    const tasaIVA = Number(linea.tasaIVA) || 0;
+    const ivaBs = redondear2(baseBs * tasaIVA / 100);
+    return { ...linea, baseBs, tasaIVA, ivaBs, totalLinea: redondear2(baseBs + ivaBs) };
+  }), [formGasto.lineasGasto]);
+
+  const totalesGasto = useMemo(() => {
+    const porTasa = (tasa) => redondear2(lineasGastoCalc
+      .filter((linea) => linea.tasaIVA === tasa)
+      .reduce((suma, linea) => suma + linea.baseBs, 0));
+    const ivaPorTasa = (tasa) => redondear2(lineasGastoCalc
+      .filter((linea) => linea.tasaIVA === tasa)
+      .reduce((suma, linea) => suma + linea.ivaBs, 0));
+    const exento = porTasa(0);
+    const base8 = porTasa(8);
+    const iva8 = ivaPorTasa(8);
+    const base16 = porTasa(16);
+    const iva16 = ivaPorTasa(16);
+    const base31 = porTasa(31);
+    const iva31 = ivaPorTasa(31);
+    const base = redondear2(exento + base8 + base16 + base31);
+    const iva = redondear2(iva8 + iva16 + iva31);
+    return { exento, base8, iva8, base16, iva16, base31, iva31, base, iva, total: redondear2(base + iva) };
+  }, [lineasGastoCalc]);
+
+  const agregarLineaGasto = () => {
+    setFormGasto((prev) => {
+      const tasaIVA = prev.lineasGasto.length === 1 && Number(prev.lineasGasto[0].tasaIVA) === 16 ? '0' : '16';
+      return {
+        ...prev,
+        lineasGasto: [...prev.lineasGasto, { id: `${Date.now()}-${Math.random()}`, descripcion: '', monto: '', tasaIVA }]
+      };
+    });
+  };
+
+  const modificarLineaGasto = (idx, campo, valor) => {
+    setFormGasto((prev) => ({
+      ...prev,
+      lineasGasto: prev.lineasGasto.map((linea, i) => (i === idx ? { ...linea, [campo]: valor } : linea))
+    }));
+  };
+
+  const quitarLineaGasto = (idx) => {
+    setFormGasto((prev) => prev.lineasGasto.length <= 1
+      ? prev
+      : { ...prev, lineasGasto: prev.lineasGasto.filter((_, i) => i !== idx) });
+  };
 
   const guardarGasto = async () => {
     // PERIODO DE IMPUTACIÓN ABIERTO + emisión ≤ cierre del periodo (el backend
@@ -107,18 +148,20 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     if (esPeriodoCerrado(periodoDocGasto)) { alert(`⚠️ El periodo de imputación «${periodoDocGasto.nombre || etiquetaPeriodo(periodoDocGasto)}» está CERRADO.`); return; }
     const emision = validarEmisionVsImputacion({ fechaEmision: formGasto.fecha, periodoImputacion: periodoDocGasto });
     if (!emision.valida) { alert(`⚠️ ${emision.error}`); return; }
-    if (!formGasto.concepto.trim()) { alert('⚠️ Indique el concepto del gasto.'); return; }
     if (!formGasto.conceptoId) { alert('⚠️ Seleccione el concepto contable (GASTO).'); return; }
     if (!formGasto.numeroFactura?.trim()) { alert('⚠️ Indique el N° de factura/documento del gasto (dato obligatorio del Libro de Compras).'); return; }
     if (!formGasto.numeroControl?.trim()) {
       alert('⚠️ Indique el N° de control del gasto (dato obligatorio del Libro de Compras).\n\nSi el documento no tiene control (p. ej. boleta de pago), escriba «S/N».');
       return;
     }
-    if (!(Number(formGasto.monto) > 0)) { alert('⚠️ El monto debe ser mayor a cero.'); return; }
-    // Gasto GRAVADO (IVA > 0) ⇒ exige proveedor con RIF: su base aporta crédito
-    // fiscal al Libro de Compras y el RIF del proveedor es obligatorio ahí.
-    if (alicuotaGasto > 0 && !formGasto.codigoProv) {
-      alert('⚠️ Los gastos con IVA (crédito fiscal) requieren proveedor con RIF.\n\nSeleccione el proveedor o registre el gasto como EXENTO si aplica.');
+    if (!lineasGastoCalc.some((linea) => linea.baseBs > 0)) {
+      alert('⚠️ Indique al menos una línea con monto base mayor a cero.');
+      return;
+    }
+    const hayLineaGravada = lineasGastoCalc.some((linea) => linea.tasaIVA > 0 && linea.baseBs > 0);
+    const proveedorSeleccionado = proveedores.find((p) => Number(p.codigoProv) === Number(formGasto.codigoProv));
+    if (hayLineaGravada && (!proveedorSeleccionado || !String(proveedorSeleccionado.rif || proveedorSeleccionado.RIF || '').trim())) {
+      alert('⚠️ Los gastos con IVA (crédito fiscal) requieren seleccionar un proveedor con RIF.');
       return;
     }
     // Retención ISLR desde el formulario (modo híbrido): exige sujeto retenido.
@@ -132,12 +175,14 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     const codigoProvGasto = formGasto.codigoProv;
 
     const tasaDia = Number(tasa) || 1;
-    const etiquetaIva = alicuotaGasto === 0
-      ? 'exento de IVA'
-      : `IVA ${alicuotaGasto}%: Bs. ${ivaGastoBs.toFixed(2)} (total Bs. ${(baseGastoBs + ivaGastoBs).toFixed(2)})`;
+    const tasasActivas = [...new Set(lineasGastoCalc.filter((linea) => linea.baseBs > 0).map((linea) => linea.tasaIVA))];
+    const alicuota = tasasActivas.length === 1 ? tasasActivas[0] : 0;
+    const descripciones = lineasGastoCalc.map((linea) => linea.descripcion.trim()).filter(Boolean);
+    const conceptoDocumento = (descripciones.join(' / ') || conceptosGasto.find((x) => Number(x.id) === Number(conceptoGastoId))?.nombreConcepto || 'Gasto fiscal').slice(0, 300);
+    const etiquetaIva = `IVA total Bs. ${totalesGasto.iva.toFixed(2)} (alícuotas: ${tasasActivas.join('%, ')}%)`;
 
     const confirmado = window.confirm(
-      `Registrar el gasto «${formGasto.concepto}» por Bs. ${baseGastoBs.toFixed(2)} — ${etiquetaIva}.\n\n` +
+      `Registrar el gasto «${conceptoDocumento}» por Bs. ${totalesGasto.base.toFixed(2)} — ${etiquetaIva}; total Bs. ${totalesGasto.total.toFixed(2)}.\n\n` +
       `Periodo de imputación: ${etiquetaPeriodo(periodoDocGasto)}\n` +
       `Fecha de emisión (documento): ${formGasto.fecha || '—'}\n` +
       'El monto es la BASE sin IVA; el gasto es un documento fiscal propio: NO toca inventario ni compras.' +
@@ -151,7 +196,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
         empresaId,
         periodoFiscalId: formGasto.periodoId ? Number(formGasto.periodoId) : null,
         fecha: `${formGasto.fecha}T12:00:00`,
-        concepto: formGasto.concepto.trim(),
+        concepto: conceptoDocumento,
         // Concepto operacional (puente con el plan de cuentas): su CuentaContable
         // define la cuenta del Debe del comprobante contable.
         conceptoOperacionalId: Number(formGasto.conceptoId),
@@ -163,10 +208,28 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
         tipoTransaccion: formGasto.tipoTransaccion,
         // Verdad fiscal en Bs. EXACTOS (montoMonedaExt/ivaMonedaExt) + moneda
         // base USD derivada con la tasa para el asiento contable.
-        monto: Number((baseGastoBs / tasaDia).toFixed(2)),
-        montoMonedaExt: baseGastoBs,
-        ivaMonedaExt: ivaGastoBs,
-        tasaDeCambio: tasaDia
+        monto: Number((totalesGasto.base / tasaDia).toFixed(2)),
+        montoMonedaExt: totalesGasto.base,
+        ivaMonedaExt: totalesGasto.iva,
+        tasaDeCambio: tasaDia,
+        exento: totalesGasto.exento,
+        base8: totalesGasto.base8,
+        iva8: totalesGasto.iva8,
+        base16: totalesGasto.base16,
+        iva16: totalesGasto.iva16,
+        base31: totalesGasto.base31,
+        iva31: totalesGasto.iva31,
+        iva: totalesGasto.iva,
+        total: totalesGasto.total,
+        alicuota,
+        detalles: lineasGastoCalc.map((linea) => ({
+          conceptoOperacionalId: Number(formGasto.conceptoId),
+          descripcion: linea.descripcion.trim(),
+          montoBase: linea.baseBs,
+          tasaIVA: linea.tasaIVA,
+          montoIva: linea.ivaBs,
+          totalLinea: linea.totalLinea
+        }))
       });
 
       if (contabilizarGastoAuto && creado?.id) {
@@ -205,9 +268,10 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
 
   return {
     formGasto, setFormGasto,
+    lineasGastoCalc, totalesGasto,
+    agregarLineaGasto, modificarLineaGasto, quitarLineaGasto,
     conceptosGasto, cargarConceptos,
     islrEnGasto, setIslrEnGasto,
-    alicuotaGasto, baseGastoBs, ivaGastoBs,
     contabilizarGastoAuto, setContabilizarGastoAuto,
     guardandoGasto,
     guardarGasto, limpiar,
