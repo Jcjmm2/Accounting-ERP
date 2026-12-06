@@ -48,6 +48,7 @@ namespace Tyted.API.Data
         // --- FISCAL (IVA SENIAT) ---
         public DbSet<RetencionIvaEmitida> RetencionesIvaEmitidas { get; set; } = default!;
         public DbSet<Gasto> Gastos { get; set; } = default!;
+        public DbSet<GastoDetalle> GastosDetalles { get; set; } = default!;
         /// <summary>Retenciones de ISLR emitidas (valor legal en Bolívares, inmutables).</summary>
         public DbSet<RetencionIslrEmitida> RetencionesIslrEmitidas { get; set; } = default!;
         /// <summary>Resúmenes de la máquina fiscal (cierre Z) del Libro de Ventas SENIAT.</summary>
@@ -231,6 +232,12 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .WithMany()
                 .HasForeignKey(g => g.ConceptoOperacionalId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<GastoDetalle>()
+                .HasOne(d => d.Gasto)
+                .WithMany(g => g.Detalles)
+                .HasForeignKey(d => d.GastoId)
+                .OnDelete(DeleteBehavior.Cascade);
 
             // Línea de venta fiscal → concepto de ingreso
             modelBuilder.Entity<VentaDetalle>()

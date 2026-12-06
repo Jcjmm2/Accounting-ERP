@@ -203,3 +203,30 @@ input[type=number] {
     align-items: center;
     z-index: 1000;
 }
+/* Panel contenedor de formularios fiscales */
+.fiscal-form-panel {
+  background: #1e293b;
+  border-radius: 12px;
+  padding: 20px;
+  margin-bottom: 20px;
+}
+
+/* Expansión de columnas en la grilla de 12 */
+.fiscal-span-1  { grid-column: span 1; }
+.fiscal-span-2  { grid-column: span 2; }
+.fiscal-span-3  { grid-column: span 3; }
+.fiscal-span-4  { grid-column: span 4; }
+.fiscal-span-5  { grid-column: span 5; }
+.fiscal-span-6  { grid-column: span 6; }
+.fiscal-span-8  { grid-column: span 8; }
+.fiscal-span-12 { grid-column: span 12; }
+
+/* Adaptación en pantallas medianas / laptops pequeñas */
+@media (max-width: 1024px) {
+  .fiscal-span-1,
+  .fiscal-span-2,
+  .fiscal-span-3 { grid-column: span 6; }
+  .fiscal-span-4,
+  .fiscal-span-5,
+  .fiscal-span-6 { grid-column: span 12; }
+}

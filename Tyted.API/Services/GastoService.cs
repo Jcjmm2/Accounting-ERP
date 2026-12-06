@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
 using Tyted.API.Helpers;
 using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
 
 namespace Tyted.API.Services;
 
@@ -26,6 +27,7 @@ public class GastoService
         var query = _context.Gastos
             .AsNoTracking()
             .Include(g => g.Proveedor)
+            .Include(g => g.Detalles)
             .AsQueryable();
 
         if (empresaId.HasValue)
@@ -42,13 +44,68 @@ public class GastoService
         return await query.OrderByDescending(g => g.Fecha).ThenByDescending(g => g.Id).ToListAsync();
     }
 
-    /// <summary>Alta de un gasto fiscal (sin inventario ni POS).</summary>
-    public async Task<Gasto> CrearGastoAsync(Gasto gasto, string? usuario = null)
+    public Task<Gasto> CrearGastoAsync(Gasto gasto, string? usuario = null)
     {
+        var dto = new CrearGastoFiscalDto
+        {
+            EmpresaId = gasto.EmpresaId,
+            PeriodoFiscalId = gasto.PeriodoFiscalId,
+            Fecha = gasto.Fecha,
+            Concepto = gasto.Concepto,
+            Categoria = gasto.Categoria,
+            ConceptoOperacionalId = gasto.ConceptoOperacionalId,
+            CodigoProv = gasto.CodigoProv,
+            NumeroFactura = gasto.NumeroFactura,
+            NumeroControl = gasto.NumeroControl,
+            TipoTransaccion = gasto.TipoTransaccion,
+            Monto = gasto.Monto,
+            MontoMonedaExt = gasto.MontoMonedaExt,
+            IvaMonedaExt = gasto.IvaMonedaExt,
+            TasaDeCambio = gasto.TasaDeCambio,
+            Exento = gasto.Exento,
+            Base8 = gasto.Base8,
+            Iva8 = gasto.Iva8,
+            Base16 = gasto.Base16,
+            Iva16 = gasto.Iva16,
+            Base31 = gasto.Base31,
+            Iva31 = gasto.Iva31,
+            Detalles = gasto.Detalles.Select(d => new CrearGastoFiscalDetalleDto
+            {
+                ConceptoOperacionalId = d.ConceptoOperacionalId,
+                Descripcion = d.Descripcion,
+                MontoBase = d.MontoBase,
+                TasaIVA = d.TasaIVA,
+                MontoIva = d.MontoIva,
+                TotalLinea = d.TotalLinea
+            }).ToList()
+        };
+        return CrearGastoAsync(dto, usuario);
+    }
+
+    /// <summary>Alta de un gasto fiscal (sin inventario ni POS).</summary>
+    public async Task<Gasto> CrearGastoAsync(CrearGastoFiscalDto dto, string? usuario = null)
+    {
+        if (dto is null)
+            throw new InvalidOperationException("El cuerpo de la petición no es un gasto válido.");
+
+        var tasa = dto.TasaDeCambio > 0 ? dto.TasaDeCambio : 1m;
+        var gasto = new Gasto
+        {
+            EmpresaId = dto.EmpresaId,
+            PeriodoFiscalId = dto.PeriodoFiscalId,
+            Fecha = dto.Fecha,
+            Concepto = dto.Concepto?.Trim() ?? string.Empty,
+            Categoria = dto.Categoria,
+            ConceptoOperacionalId = dto.ConceptoOperacionalId,
+            CodigoProv = dto.CodigoProv,
+            NumeroFactura = dto.NumeroFactura,
+            NumeroControl = dto.NumeroControl,
+            TipoTransaccion = dto.TipoTransaccion ?? string.Empty,
+            TasaDeCambio = tasa
+        };
+
         if (string.IsNullOrWhiteSpace(gasto.Concepto))
             throw new InvalidOperationException("El concepto del gasto es obligatorio.");
-        if (gasto.Monto <= 0)
-            throw new InvalidOperationException("El monto del gasto debe ser mayor a cero.");
         if (gasto.EmpresaId <= 0)
             throw new InvalidOperationException("Indique la empresa a la que pertenece el gasto.");
 
@@ -96,18 +153,118 @@ public class GastoService
         if (gasto.Fecha == default)
             gasto.Fecha = DateHelper.GetVenezuelaTime();
 
-        // DUALIDAD FISCAL (Inmutabilidad Fiscal): el formulario fiscal captura en
-        // Bolívares (Bs.) y envía MontoMonedaExt (base) e IvaMonedaExt ya en Bs.;
-        // esos valores son la VERDAD FISCAL y NO se recalculan. El Monto (moneda
-        // base USD) alimenta el asiento contable; si no viene MontoMonedaExt
-        // (datos antiguos), se deriva con la tasa vigente (retrocompatible: sin
-        // tasa se asume 1, gasto ya expresado en Bs.).
-        var tasa = gasto.TasaDeCambio > 0 ? gasto.TasaDeCambio : 1m;
+        var lineas = dto.Detalles ?? new List<CrearGastoFiscalDetalleDto>();
+        var hayDetalle = lineas.Count > 0;
+        if (hayDetalle)
+        {
+            foreach (var linea in lineas)
+            {
+                if (linea.MontoBase < 0)
+                    throw new InvalidOperationException("El monto base de cada línea no puede ser negativo.");
+                if (linea.TasaIVA is not (0m or 8m or 16m or 31m))
+                    throw new InvalidOperationException("La alícuota IVA de cada línea debe ser 0%, 8%, 16% o 31%.");
+            }
+
+            var lineasCalculadas = lineas.Select(linea =>
+            {
+                var baseLinea = Math.Round(linea.MontoBase, 2, MidpointRounding.AwayFromZero);
+                var ivaLinea = Math.Round(baseLinea * linea.TasaIVA / 100m, 2, MidpointRounding.AwayFromZero);
+                return new GastoDetalle
+                {
+                    ConceptoOperacionalId = linea.ConceptoOperacionalId ?? dto.ConceptoOperacionalId,
+                    Descripcion = (linea.Descripcion ?? string.Empty).Trim(),
+                    MontoBase = baseLinea,
+                    TasaIVA = linea.TasaIVA,
+                    MontoIva = ivaLinea,
+                    TotalLinea = baseLinea + ivaLinea
+                };
+            }).ToList();
+
+            gasto.Detalles = lineasCalculadas;
+            gasto.Exento = lineasCalculadas.Where(d => d.TasaIVA == 0).Sum(d => d.MontoBase);
+            gasto.Base8 = lineasCalculadas.Where(d => d.TasaIVA == 8).Sum(d => d.MontoBase);
+            gasto.Iva8 = lineasCalculadas.Where(d => d.TasaIVA == 8).Sum(d => d.MontoIva);
+            gasto.Base16 = lineasCalculadas.Where(d => d.TasaIVA == 16).Sum(d => d.MontoBase);
+            gasto.Iva16 = lineasCalculadas.Where(d => d.TasaIVA == 16).Sum(d => d.MontoIva);
+            gasto.Base31 = lineasCalculadas.Where(d => d.TasaIVA == 31).Sum(d => d.MontoBase);
+            gasto.Iva31 = lineasCalculadas.Where(d => d.TasaIVA == 31).Sum(d => d.MontoIva);
+        }
+        else
+        {
+            var baseDeclarada = dto.Exento + dto.Base8 + dto.Base16 + dto.Base31;
+            var baseTotal = baseDeclarada > 0
+                ? baseDeclarada
+                : dto.MontoMonedaExt > 0
+                    ? dto.MontoMonedaExt
+                    : Math.Round(dto.Monto * tasa, 2, MidpointRounding.AwayFromZero);
+            if (baseTotal < 0)
+                throw new InvalidOperationException("El monto base del gasto no puede ser negativo.");
+
+            var ivaTotal = dto.Iva > 0 ? dto.Iva : dto.IvaMonedaExt;
+            if (ivaTotal < 0)
+                throw new InvalidOperationException("El IVA del gasto no puede ser negativo.");
+
+            gasto.Exento = dto.Exento;
+            gasto.Base8 = dto.Base8;
+            gasto.Iva8 = dto.Iva8;
+            gasto.Base16 = dto.Base16;
+            gasto.Iva16 = dto.Iva16;
+            gasto.Base31 = dto.Base31;
+            gasto.Iva31 = dto.Iva31;
+
+            if (baseDeclarada <= 0 && baseTotal > 0)
+            {
+                var alicuota = dto.Alicuota;
+                if (alicuota == 0 && ivaTotal > 0)
+                {
+                    alicuota = new[] { 8m, 16m, 31m }
+                        .FirstOrDefault(t => Math.Abs(ivaTotal - Math.Round(baseTotal * t / 100m, 2, MidpointRounding.AwayFromZero)) <= 0.01m);
+                    if (alicuota == 0) alicuota = 16m;
+                }
+
+                switch (alicuota)
+                {
+                    case 8:
+                        gasto.Base8 = baseTotal;
+                        gasto.Iva8 = ivaTotal;
+                        break;
+                    case 16:
+                        gasto.Base16 = baseTotal;
+                        gasto.Iva16 = ivaTotal;
+                        break;
+                    case 31:
+                        gasto.Base31 = baseTotal;
+                        gasto.Iva31 = ivaTotal;
+                        break;
+                    default:
+                        gasto.Exento = baseTotal;
+                        break;
+                }
+            }
+        }
+
+        var baseBsFinal = Math.Round(gasto.Exento + gasto.Base8 + gasto.Base16 + gasto.Base31, 2, MidpointRounding.AwayFromZero);
+        var ivaBsFinal = Math.Round(gasto.Iva8 + gasto.Iva16 + gasto.Iva31, 2, MidpointRounding.AwayFromZero);
+        if (baseBsFinal <= 0)
+            throw new InvalidOperationException("El monto del gasto debe incluir al menos una línea con base mayor a cero.");
+
+        var tieneBaseGravada = gasto.Base8 > 0 || gasto.Base16 > 0 || gasto.Base31 > 0;
+        if (tieneBaseGravada)
+        {
+            if (!gasto.CodigoProv.HasValue)
+                throw new InvalidOperationException("Los gastos gravados con IVA requieren un proveedor con RIF.");
+
+            var proveedor = await _context.Proveedores.FirstOrDefaultAsync(p =>
+                p.CodigoProv == gasto.CodigoProv.Value && p.EmpresaId == gasto.EmpresaId);
+            if (proveedor is null || string.IsNullOrWhiteSpace(proveedor.RIF))
+                throw new InvalidOperationException("Seleccione un proveedor de la empresa con RIF para registrar líneas gravadas.");
+        }
+
         gasto.TasaDeCambio = tasa;
-        if (gasto.MontoMonedaExt <= 0)
-            gasto.MontoMonedaExt = Math.Round(gasto.Monto * tasa, 2, MidpointRounding.AwayFromZero);
-        if (gasto.IvaMonedaExt < 0)
-            gasto.IvaMonedaExt = 0m;
+        gasto.MontoMonedaExt = baseBsFinal;
+        gasto.IvaMonedaExt = ivaBsFinal;
+        gasto.TotalMonedaExt = Math.Round(baseBsFinal + ivaBsFinal, 2, MidpointRounding.AwayFromZero);
+        gasto.Monto = Math.Round(baseBsFinal / tasa, 2, MidpointRounding.AwayFromZero);
 
         // DESACOPLE EMISIÓN / IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071): la
         // FECHA DE EMISIÓN (Fecha) puede ser anterior al PERIODO DE IMPUTACIÓN

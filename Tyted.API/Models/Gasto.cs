@@ -63,6 +63,32 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18,4)")]
         public decimal IvaMonedaExt { get; set; } // Bs. (Si aplica)
 
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal TotalMonedaExt { get; set; } // Bs. (base + IVA)
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal Exento { get; set; }
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal Base8 { get; set; }
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal Iva8 { get; set; }
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal Base16 { get; set; }
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal Iva16 { get; set; }
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal Base31 { get; set; }
+
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal Iva31 { get; set; }
+
+        public virtual ICollection<GastoDetalle> Detalles { get; set; } = new List<GastoDetalle>();
+
         // ------------------------------------------------------------------
         // DATOS FISCALES DEL DOCUMENTO SOPORTE (Libro de Compras SENIAT):
         // N° de factura/boleta y N° de control. Obligatorios al registrar un

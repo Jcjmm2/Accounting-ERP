@@ -299,32 +299,69 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
   };
 };
 // ---------------------------------------------------------------------------
-// DESGLOSE DE UN GASTO FISCAL (base/IVA congelados en Bs.)
-// La alícuota NO se almacena en el modelo Gasto: se infiere del par base
-// (montoMonedaExt) / IVA (ivaMonedaExt). Es determinista para los gastos
-// creados con el formulario unificado (IVA = base × 8%/16% redondeado a 2);
-// si el IVA no coincide con ninguna alícuota se atribuye a la general 16%
-// (mismo criterio de aproximación que usa el libro para facturas sin líneas).
+// DESGLOSE DE UN GASTO FISCAL (base/IVA congelados en Bs.). Usa los totales
+// por alícuota persistidos o los detalles; para gastos históricos sin desglose
+// conserva la inferencia de una sola tasa.
 // ---------------------------------------------------------------------------
 export const desgloseGasto = (g) => {
-  const base = Number(g?.montoMonedaExt ?? g?.monto ?? 0);
-  const iva = Number(g?.ivaMonedaExt ?? 0);
-  let alicuota = 0;
-  if (iva > 0) {
-    if (Math.abs(iva - Number((base * 0.08).toFixed(2))) < 0.011) alicuota = 8;
-    else if (Math.abs(iva - Number((base * 0.16).toFixed(2))) < 0.011) alicuota = 16;
-    else alicuota = 16;
+  const base = Number(g?.montoMonedaExt || g?.monto || 0);
+  const detalles = g?.detalles?.$values || g?.detalles || [];
+  const tieneDesglose = ['exento', 'base8', 'iva8', 'base16', 'iva16', 'base31', 'iva31']
+    .some((campo) => Number(g?.[campo] || 0) !== 0);
+  let exento = 0, base8 = 0, iva8 = 0, base16 = 0, iva16 = 0, base31 = 0, iva31 = 0;
+  if (tieneDesglose) {
+    exento = Number(g.exento || 0);
+    base8 = Number(g.base8 || 0);
+    iva8 = Number(g.iva8 || 0);
+    base16 = Number(g.base16 || 0);
+    iva16 = Number(g.iva16 || 0);
+    base31 = Number(g.base31 || 0);
+    iva31 = Number(g.iva31 || 0);
+  } else if (detalles.length > 0) {
+    const basePorTasa = (tasa) => detalles.filter((linea) => Number(linea.tasaIVA) === tasa)
+      .reduce((suma, linea) => suma + Number(linea.montoBase ?? linea.subtotalLineaMonedaExt ?? 0), 0);
+    const ivaPorTasa = (tasa) => detalles.filter((linea) => Number(linea.tasaIVA) === tasa)
+      .reduce((suma, linea) => suma + Number(linea.montoIva ?? linea.ivaLineaMonedaExt ?? 0), 0);
+    exento = basePorTasa(0);
+    base8 = basePorTasa(8);
+    iva8 = ivaPorTasa(8);
+    base16 = basePorTasa(16);
+    iva16 = ivaPorTasa(16);
+    base31 = basePorTasa(31);
+    iva31 = ivaPorTasa(31);
+  } else {
+    const ivaHistorico = Number(g?.ivaMonedaExt ?? g?.iva ?? 0);
+    let alicuota = 0;
+    if (ivaHistorico > 0) {
+      if (Math.abs(ivaHistorico - Number((base * 0.08).toFixed(2))) < 0.011) alicuota = 8;
+      else if (Math.abs(ivaHistorico - Number((base * 0.31).toFixed(2))) < 0.011) alicuota = 31;
+      else alicuota = 16;
+    }
+    if (alicuota === 8) { base8 = base; iva8 = ivaHistorico; }
+    else if (alicuota === 31) { base31 = base; iva31 = ivaHistorico; }
+    else if (alicuota === 16) { base16 = base; iva16 = ivaHistorico; }
+    else exento = base;
   }
+  const iva = Number(g?.iva ?? g?.ivaMonedaExt ?? (iva8 + iva16 + iva31));
+  const baseDesglosada = exento + base8 + base16 + base31;
+  const baseTotal = baseDesglosada || base;
+  const total = Number(g?.total || g?.totalMonedaExt || (baseTotal + iva));
+  let alicuota = 0;
+  const tasas = [base8 > 0 && 8, base16 > 0 && 16, base31 > 0 && 31].filter(Boolean);
+  if (tasas.length === 1) alicuota = tasas[0];
+  else if (tasas.length > 1) alicuota = 'Varias';
   return {
-    base,
+    base: baseTotal,
     iva,
-    total: base + iva,
+    total,
     alicuota,
-    exento: alicuota === 0 ? base : 0,
-    base8: alicuota === 8 ? base : 0,
-    base16: alicuota === 16 ? base : 0,
-    iva8: alicuota === 8 ? iva : 0,
-    iva16: alicuota === 16 ? iva : 0
+    exento,
+    base8,
+    iva8,
+    base16,
+    iva16,
+    base31,
+    iva31
   };
 };
 
@@ -370,7 +407,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
   excelMerges.push({ s: { r: 0, c: 20 }, e: { r: 1, c: 20 } });
   excelMerges.push({ s: { r: 0, c: 21 }, e: { r: 1, c: 21 } });
 
-  let sumTotal = 0, sumExento = 0, sumB16 = 0, sumI16 = 0, sumB8 = 0, sumI8 = 0, sumRet = 0;
+  let sumTotal = 0, sumExento = 0, sumB16 = 0, sumI16 = 0, sumB31 = 0, sumI31 = 0, sumB8 = 0, sumI8 = 0, sumRet = 0;
 
   // Filas de AMBOS orígenes (facturas + gastos): se fusionan en un único
   // libro y se ordenan cronológicamente antes de numerar (N° Op correlativo).
@@ -396,6 +433,8 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
     let exento = porTasa(0);
     let base16 = porTasa(16);
     let iva16 = ivaPorTasa(16);
+    let base31 = porTasa(31);
+    let iva31 = ivaPorTasa(31);
     let base8 = porTasa(8);
     let iva8 = ivaPorTasa(8);
 
@@ -415,6 +454,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
     sumTotal += total;
     sumExento += exento;
     sumB16 += base16; sumI16 += iva16;
+    sumB31 += base31; sumI31 += iva31;
     sumB8 += base8; sumI8 += iva8;
     sumRet += montoRet;
 
@@ -429,7 +469,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
         c.numeroFactura || '—', c.numeroControl || '—', '', '',
         c.tipoTransaccion || '01-REG', '',
         fmtMoneda(total), fmtMoneda(exento),
-        fmtMoneda(base16), '16%', fmtMoneda(iva16),
+        fmtMoneda(base16 + base31), base31 > 0 ? (base16 > 0 ? '16% / 31%' : '31%') : '16%', fmtMoneda(iva16 + iva31),
         fmtMoneda(base8), '8%', fmtMoneda(iva8),
         fmtMoneda(montoRet)
       ]
@@ -444,6 +484,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
     sumTotal += d.total;
     sumExento += d.exento;
     sumB16 += d.base16; sumI16 += d.iva16;
+    sumB31 += d.base31; sumI31 += d.iva31;
     sumB8 += d.base8; sumI8 += d.iva8;
 
     filasRaw.push({
@@ -459,7 +500,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
         g.numeroControl || '—', '', '',
         g.tipoTransaccion || '01-REG', '',
         fmtMoneda(d.total), fmtMoneda(d.exento),
-        fmtMoneda(d.base16), '16%', fmtMoneda(d.iva16),
+        fmtMoneda(d.base16 + d.base31), d.base31 > 0 ? (d.base16 > 0 ? '16% / 31%' : '31%') : '16%', fmtMoneda(d.iva16 + d.iva31),
         fmtMoneda(d.base8), '8%', fmtMoneda(d.iva8),
         fmtMoneda(0)
       ]
@@ -476,7 +517,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
     `TOTALES (${filasRaw.length} op${anuladas > 0 ? ` · ${anuladas} anuladas` : ''})`,
     '', '', '', '', '', '', '', '', '',
     fmtMoneda(sumTotal), fmtMoneda(sumExento),
-    fmtMoneda(sumB16), '', fmtMoneda(sumI16),
+    fmtMoneda(sumB16 + sumB31), '', fmtMoneda(sumI16 + sumI31),
     fmtMoneda(sumB8), '', fmtMoneda(sumI8),
     fmtMoneda(sumRet)
   ];
@@ -484,8 +525,8 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
   // --- RESUMEN DE FORMA 30: CRÉDITOS FISCALES (se inyecta al final del libro) ---
   // Ahora incluye el IVA de las facturas Y de los gastos del período (mismo
   // crédito fiscal deducible: casillas 14/16 y 10 del formulario 30).
-  const totalBaseCreditos = sumExento + sumB16 + sumB8;
-  const totalIvaCreditos = sumI16 + sumI8;
+  const totalBaseCreditos = sumExento + sumB16 + sumB31 + sumB8;
+  const totalIvaCreditos = sumI16 + sumI31 + sumI8;
 
   const resumenExcel = [
     [], [], // Espacios en blanco
@@ -495,7 +536,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
     ['', '12', 'Importaciones Gravadas por Alícuota General más Adicional', '', '', 0, '', 0],
     ['', '13', 'Importaciones Gravadas por Alícuota Reducida', '', '', 0, '', 0],
     ['', '14', 'Compras Internas Gravadas por Alícuota General 16%', '', '', sumB16, '', sumI16],
-    ['', '15', 'Compras Internas Gravadas por Alícuota General más Adicional', '', '', 0, '', 0],
+    ['', '15', 'Compras Internas Gravadas por Alícuota General más Adicional', '', '', sumB31, '', sumI31],
     ['', '16', 'Compras Internas Gravadas por Alícuota Reducida 8%', '', '', sumB8, '', sumI8],
     ['', '17', 'Total Compras y Créditos Fiscales del Período', '', '', totalBaseCreditos, '', totalIvaCreditos],
     ['', '18', 'Créditos Fiscales Totalmente Deducibles', '', '', '', '', totalIvaCreditos],
@@ -524,7 +565,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
       ['12', 'Importaciones Gravadas por Alícuota General más Adicional', fmtMoneda(0), fmtMoneda(0)],
       ['13', 'Importaciones Gravadas por Alícuota Reducida', fmtMoneda(0), fmtMoneda(0)],
       ['14', 'Compras Internas Gravadas por Alícuota General 16%', fmtMoneda(sumB16), fmtMoneda(sumI16)],
-      ['15', 'Compras Internas Gravadas por Alícuota General más Adicional', fmtMoneda(0), fmtMoneda(0)],
+      ['15', 'Compras Internas Gravadas por Alícuota General más Adicional', fmtMoneda(sumB31), fmtMoneda(sumI31)],
       ['16', 'Compras Internas Gravadas por Alícuota Reducida 8%', fmtMoneda(sumB8), fmtMoneda(sumI8)],
       ['17', 'Total Compras y Créditos Fiscales del Período', fmtMoneda(totalBaseCreditos), fmtMoneda(totalIvaCreditos)],
       ['18', 'Créditos Fiscales Totalmente Deducibles', '', fmtMoneda(totalIvaCreditos)],

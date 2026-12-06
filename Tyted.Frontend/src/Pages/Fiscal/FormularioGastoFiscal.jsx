@@ -23,12 +23,14 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
   const {
     formGasto, setFormGasto, conceptosGasto,
     islrEnGasto, setIslrEnGasto,
-    alicuotaGasto, baseGastoBs, ivaGastoBs,
+    lineasGastoCalc, totalesGasto,
+    agregarLineaGasto, modificarLineaGasto, quitarLineaGasto,
     contabilizarGastoAuto, setContabilizarGastoAuto,
     guardandoGasto, guardarGasto,
     cambiarFechaGasto, cambiarPeriodoGasto, avisoPeriodo,
     avisoEmision, esEmisionAnterior
   } = alta;
+  const hayLineaGravada = lineasGastoCalc.some((linea) => linea.tasaIVA > 0 && linea.baseBs > 0);
 
   return (
     <>
@@ -52,7 +54,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
           />
         </div>
         <div className="fiscal-span-6">
-          <label style={labelFiscal}>Proveedor {alicuotaGasto > 0 ? '*' : '(opcional)'}</label>
+          <label style={labelFiscal}>Proveedor {hayLineaGravada ? '*' : '(opcional)'}</label>
           <div style={{ display: 'flex', gap: '6px' }}>
             <select value={formGasto.codigoProv} onChange={(e) => setFormGasto({ ...formGasto, codigoProv: e.target.value })} style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}>
               <option value="">— Caja —</option>
@@ -71,10 +73,10 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
           </div>
         </div>
       </div>
-      {(proveedores.length === 0 || alicuotaGasto > 0) && (
+      {(proveedores.length === 0 || hayLineaGravada) && (
         <div style={{ color: '#fbbf24', fontSize: '0.75rem', marginBottom: '12px' }}>
           {proveedores.length === 0 && <div>No hay proveedores en esta empresa. Use ➕ para dar de alta un RIF nuevo.</div>}
-          {alicuotaGasto > 0 && <div>Obligatorio: gasto gravado ⇒ crédito fiscal con RIF.</div>}
+          {hayLineaGravada && <div>Obligatorio: gasto gravado ⇒ crédito fiscal con RIF.</div>}
         </div>
       )}
 
@@ -94,7 +96,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
           </select>
         </div>
         <div className="fiscal-span-3">
-          <label style={labelFiscal}>Categoría de Gasto (contable)</label>
+          <label style={labelFiscal}>Categoría de Gasto (contable) *</label>
           <select
             value={formGasto.conceptoId}
             onChange={(e) => {
@@ -131,32 +133,44 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
         </div>
       )}
 
-      <div className="fiscal-grid" style={{ ...grid12, marginBottom: '14px' }}>
-        <div className="fiscal-span-6">
-          <label style={labelFiscal}>Concepto</label>
-          <input type="text" value={formGasto.concepto} onChange={(e) => setFormGasto({ ...formGasto, concepto: e.target.value })} placeholder="Ej: Pago de servicios públicos" style={controlFiscal} />
+      <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '14px', marginBottom: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginBottom: '12px', flexWrap: 'wrap' }}>
+          <strong style={{ color: '#e2e8f0', fontSize: '0.9rem' }}>Líneas del gasto</strong>
+          <button type="button" onClick={agregarLineaGasto} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '7px', padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold' }}>
+            + Agregar línea
+          </button>
         </div>
-        <div className="fiscal-span-2">
-          <label style={labelFiscal}>Monto base (Bs.) — sin IVA</label>
-          <input type="number" min="0.01" step="0.01" value={formGasto.monto} onChange={(e) => setFormGasto({ ...formGasto, monto: e.target.value })} placeholder="0.00" style={controlFiscal} />
-        </div>
-        <div className="fiscal-span-2">
-          <label style={labelFiscal}>Alícuota IVA</label>
-          <select value={formGasto.alicuota} onChange={(e) => setFormGasto({ ...formGasto, alicuota: e.target.value })} style={controlFiscal}>
-            <option value="0">0% — EXENTO</option>
-            <option value="8">8% — reducida</option>
-            <option value="16">16% — general</option>
-          </select>
-        </div>
-        <div className="fiscal-span-2">
-          <label style={labelFiscal}>IVA (Bs.) — calculado</label>
-          <input
-            type="text"
-            readOnly
-            value={alicuotaGasto === 0 ? 'EXENTO' : fmt(ivaGastoBs)}
-            style={{ ...controlFiscal, background: '#111827', color: alicuotaGasto === 0 ? '#94a3b8' : '#93c5fd', cursor: 'not-allowed' }}
-          />
-        </div>
+        {lineasGastoCalc.map((linea, idx) => (
+          <div key={linea.id} className="fiscal-grid" style={{ ...grid12, marginBottom: idx === lineasGastoCalc.length - 1 ? 0 : '10px' }}>
+            <div className="fiscal-span-5">
+              <label style={labelFiscal}>Concepto / Descripción de la línea</label>
+              <input type="text" value={linea.descripcion} onChange={(e) => modificarLineaGasto(idx, 'descripcion', e.target.value)} placeholder="Ej: Servicio de electricidad" style={controlFiscal} />
+            </div>
+            <div className="fiscal-span-2">
+              <label style={labelFiscal}>Monto base (Bs.) *</label>
+              <input type="number" min="0" step="0.01" value={linea.monto} onChange={(e) => modificarLineaGasto(idx, 'monto', e.target.value)} placeholder="0.00" style={controlFiscal} />
+            </div>
+            <div className="fiscal-span-2">
+              <label style={labelFiscal}>Alícuota IVA</label>
+              <select value={linea.tasaIVA} onChange={(e) => modificarLineaGasto(idx, 'tasaIVA', e.target.value)} style={controlFiscal}>
+                <option value="0">0% — EXENTO</option>
+                <option value="8">8% — reducida</option>
+                <option value="16">16% — general</option>
+                <option value="31">31% — adicional</option>
+              </select>
+            </div>
+            <div className="fiscal-span-2">
+              <label style={labelFiscal}>IVA (Bs.) — calculado</label>
+              <input type="text" readOnly value={linea.tasaIVA === 0 ? 'EXENTO' : fmt(linea.ivaBs)} style={{ ...controlFiscal, background: '#111827', color: linea.tasaIVA === 0 ? '#94a3b8' : '#93c5fd', cursor: 'not-allowed' }} />
+            </div>
+            <div className="fiscal-span-1">
+              <label style={labelFiscal}>Quitar</label>
+              <button type="button" title="Quitar línea" aria-label="Quitar línea" disabled={formGasto.lineasGasto.length <= 1} onClick={() => quitarLineaGasto(idx)} style={{ ...controlFiscal, background: '#7f1d1d', color: '#fff', cursor: formGasto.lineasGasto.length <= 1 ? 'not-allowed' : 'pointer', opacity: formGasto.lineasGasto.length <= 1 ? 0.5 : 1, padding: 0 }}>
+                🗑️
+              </button>
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* --- SUJECIÓN A ISLR (MODO HÍBRIDO): el concepto GASTO puede
@@ -181,10 +195,14 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
       })()}
 
       <div style={barraPieFormulario}>
-        <div style={{ fontSize: '0.85rem' }}>
-          <b style={{ color: '#94a3b8' }}>Base:</b> Bs. {fmt(baseGastoBs)} ·{' '}
-          <b style={{ color: '#fbbf24' }}>IVA:</b> Bs. {fmt(ivaGastoBs)} ·{' '}
-          <b style={{ color: '#34d399', fontSize: '1.05rem' }}>Total: Bs. {fmt(baseGastoBs + ivaGastoBs)}</b>
+        <div style={{ display: 'flex', gap: '8px 16px', flexWrap: 'wrap', fontSize: '0.8rem' }}>
+          <span><b style={{ color: '#94a3b8' }}>Exento:</b> Bs. {fmt(totalesGasto.exento)}</span>
+          <span><b style={{ color: '#94a3b8' }}>Base 8% + IVA 8%:</b> Bs. {fmt(totalesGasto.base8)} + {fmt(totalesGasto.iva8)}</span>
+          <span><b style={{ color: '#94a3b8' }}>Base 16% + IVA 16%:</b> Bs. {fmt(totalesGasto.base16)} + {fmt(totalesGasto.iva16)}</span>
+          <span><b style={{ color: '#94a3b8' }}>Base 31% + IVA 31%:</b> Bs. {fmt(totalesGasto.base31)} + {fmt(totalesGasto.iva31)}</span>
+          <span><b style={{ color: '#94a3b8' }}>Base total:</b> Bs. {fmt(totalesGasto.base)}</span>
+          <span><b style={{ color: '#fbbf24' }}>IVA total:</b> Bs. {fmt(totalesGasto.iva)}</span>
+          <b style={{ color: '#34d399', fontSize: '1rem' }}>Total Bs.: {fmt(totalesGasto.total)}</b>
         </div>
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>

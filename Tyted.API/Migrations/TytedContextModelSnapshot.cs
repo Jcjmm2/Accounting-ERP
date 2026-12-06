@@ -804,6 +804,15 @@ namespace Tyted.API.Migrations
                     b.Property<int?>("AsientoContableId")
                         .HasColumnType("integer");
 
+                    b.Property<decimal>("Base16")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("Base31")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("Base8")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<string>("Categoria")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -822,6 +831,9 @@ namespace Tyted.API.Migrations
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
+                    b.Property<decimal>("Exento")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<DateTime>("Fecha")
                         .HasColumnType("timestamp without time zone");
 
@@ -830,6 +842,15 @@ namespace Tyted.API.Migrations
 
                     b.Property<bool>("IsAnulada")
                         .HasColumnType("boolean");
+
+                    b.Property<decimal>("Iva16")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("Iva31")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("Iva8")
+                        .HasColumnType("decimal(18, 4)");
 
                     b.Property<decimal>("IvaMonedaExt")
                         .HasColumnType("decimal(18, 4)");
@@ -862,6 +883,9 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(2)
                         .HasColumnType("character varying(2)");
 
+                    b.Property<decimal>("TotalMonedaExt")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<string>("Usuario")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -875,6 +899,43 @@ namespace Tyted.API.Migrations
                     b.HasIndex("PeriodoFiscalId");
 
                     b.ToTable("Gastos");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.GastoDetalle", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("ConceptoOperacionalId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Descripcion")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<int>("GastoId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("MontoBase")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoIva")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("TasaIVA")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("TotalLinea")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("GastoId");
+
+                    b.ToTable("GastosDetalles");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.InventarioMovimiento", b =>
@@ -2343,6 +2404,17 @@ namespace Tyted.API.Migrations
                     b.Navigation("Proveedor");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.GastoDetalle", b =>
+                {
+                    b.HasOne("Tyted.API.Models.Gasto", "Gasto")
+                        .WithMany("Detalles")
+                        .HasForeignKey("GastoId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Gasto");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.InventarioMovimiento", b =>
                 {
                     b.HasOne("Tyted.API.Models.Producto", "Producto")
@@ -2622,6 +2694,11 @@ namespace Tyted.API.Migrations
             modelBuilder.Entity("Tyted.API.Models.CuentaContable", b =>
                 {
                     b.Navigation("Hijos");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.Gasto", b =>
+                {
+                    b.Navigation("Detalles");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.NotaEntregaCompra", b =>
