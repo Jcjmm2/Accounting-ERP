@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
-import { contabilidadApi } from '../Services/Contabilidad/ContabilidadApi';
+import { contabilidadApi, mensajeErrorApi } from '../Services/Contabilidad/ContabilidadApi';
 
 // ---------------------------------------------------------------------------
 // HELPERS DE PERIODOS (fuera del componente)
@@ -102,6 +102,7 @@ const ConfiguracionEmpresa = () => {
     // --- Validación del Plan de Cuentas de la empresa activa ---
     const [cuentasTodas, setCuentasTodas] = useState([]); // Plan completo (todas las empresas)
     const [cargandoPlan, setCargandoPlan] = useState(true);
+    const [errorPlan, setErrorPlan] = useState('');
     const [empresaOrigenPlanId, setEmpresaOrigenPlanId] = useState('');
     const [importandoPlan, setImportandoPlan] = useState(false);
 
@@ -137,18 +138,42 @@ const ConfiguracionEmpresa = () => {
     // Normaliza la respuesta de la API de cuentas (array o $values de .NET)
     const normalizarCuentas = (data) => Array.isArray(data) ? data : (data?.$values || []);
 
-    // Carga el plan de cuentas completo para validar si la empresa activa posee cuentas
+    // Consulta cada empresa disponible con su propio ámbito de acceso. El API
+    // exige empresaId y no permite una consulta global sin filtrar.
     const validarPlanCuentas = async () => {
-        try {
-            setCargandoPlan(true);
-            const data = await contabilidadApi.getCuentas();
-            setCuentasTodas(normalizarCuentas(data));
-        } catch (error) {
-            console.error('Error validando el plan de cuentas:', error);
-            setCuentasTodas([]);
-        } finally {
-            setCargandoPlan(false);
+        setCargandoPlan(true);
+        setErrorPlan('');
+
+        const empresasConsulta = [...empresas];
+        const idActiva = Number(empresaActiva?.id ?? 0);
+        if (idActiva > 0 && !empresasConsulta.some(e => Number(e.id) === idActiva)) {
+            empresasConsulta.push(empresaActiva);
         }
+
+        const resultados = await Promise.allSettled(empresasConsulta.map(async (empresa) => {
+            const empresaId = Number(empresa.id);
+            const data = await contabilidadApi.getCuentas(empresaId);
+            return normalizarCuentas(data).map(cuenta => ({
+                ...cuenta,
+                empresaId: Number(cuenta.empresaId ?? cuenta.EmpresaId ?? empresaId)
+            }));
+        }));
+
+        const cuentasCargadas = resultados
+            .filter(resultado => resultado.status === 'fulfilled')
+            .flatMap(resultado => resultado.value);
+        const errores = resultados
+            .map((resultado, indice) => resultado.status === 'rejected'
+                ? `${empresasConsulta[indice].razonSocial || empresasConsulta[indice].nombre}: ${mensajeErrorApi(resultado.reason)}`
+                : null)
+            .filter(Boolean);
+
+        if (errores.length > 0) {
+            console.error('No se pudieron consultar todos los planes de cuentas:', errores);
+            setErrorPlan(errores.join(' · '));
+        }
+        setCuentasTodas(cuentasCargadas);
+        setCargandoPlan(false);
     };
 
     const validarConceptosOperacionales = async () => {
@@ -182,7 +207,7 @@ const ConfiguracionEmpresa = () => {
         validarPlanCuentas();
         validarConceptosOperacionales();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [empresaActiva?.id]);
+    }, [empresaActiva?.id, empresas]);
 
     const importarConceptosOperacionales = async () => {
         const origenId = Number(empresaOrigenPlanId);
@@ -229,7 +254,7 @@ const ConfiguracionEmpresa = () => {
         return cuentasTodas.filter(c => Number(c.empresaId ?? c.EmpresaId ?? 0) === idActiva);
     }, [cuentasTodas, empresaActiva]);
 
-    const planVacio = !cargandoPlan && cuentasEmpresaActiva.length === 0;
+    const planVacio = !cargandoPlan && !errorPlan && cuentasEmpresaActiva.length === 0;
 
     // Empresas distintas a la activa que SÍ tienen plan de cuentas (candidatas a origen)
     const empresasConPlan = useMemo(() => {
@@ -655,6 +680,10 @@ const ConfiguracionEmpresa = () => {
             {cargandoPlan ? (
                 <div style={{ background: '#1e293b', padding: '14px 20px', borderRadius: '10px', border: '1px solid #334155', marginBottom: '32px', color: '#94a3b8', fontSize: '0.9rem' }}>
                     ⏳ Verificando el plan de cuentas de la empresa activa...
+                </div>
+            ) : errorPlan ? (
+                <div role="alert" style={{ background: '#422006', padding: '14px 20px', borderRadius: '10px', border: '1px solid #f59e0b', marginBottom: '32px', color: '#fde68a', fontSize: '0.9rem' }}>
+                    ⚠️ No fue posible verificar los planes de cuentas de todas las empresas disponibles, por lo que no se puede confirmar si hay planes para importar. {errorPlan}
                 </div>
             ) : planVacio ? (
                 <div style={{ background: '#422006', padding: '20px 24px', borderRadius: '12px', border: '1px solid #f59e0b', marginBottom: '32px' }}>
