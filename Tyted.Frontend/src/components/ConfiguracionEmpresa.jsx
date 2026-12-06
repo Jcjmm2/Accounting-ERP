@@ -263,9 +263,8 @@ const ConfiguracionEmpresa = () => {
         return empresas.filter(e => idsConPlan.has(Number(e.id)) && Number(e.id) !== idActiva);
     }, [cuentasTodas, empresas, empresaActiva]);
 
-    // Importa (copia) el plan de cuentas de otra empresa hacia la empresa activa.
-    // Se crean las cuentas por nivel/código para conservar la jerarquía y se
-    // remapea PadreCuentaId a los IDs recién creados en la empresa destino.
+    // Completa el plan de cuentas de la empresa activa. Los códigos existentes
+    // se reutilizan y sólo se crean las cuentas faltantes.
     const importarPlanCuentas = async () => {
         const origenId = Number(empresaOrigenPlanId);
         const destinoId = Number(empresaActiva?.id);
@@ -284,23 +283,70 @@ const ConfiguracionEmpresa = () => {
             return;
         }
 
+        const cuentasDestinoPorCodigo = new Map(
+            cuentasEmpresaActiva
+                .map(c => [
+                    String(c.codigoCuenta ?? c.CodigoCuenta ?? '').trim(),
+                    c
+                ])
+                .filter(([codigo, cuenta]) => codigo && Number(cuenta.id ?? cuenta.Id) > 0)
+        );
+        const cuentasFaltantes = origen.filter(c =>
+            !cuentasDestinoPorCodigo.has(String(c.codigoCuenta ?? c.CodigoCuenta ?? '').trim())
+        );
+        const cuentasExistentes = origen.length - cuentasFaltantes.length;
         const confirmar = window.confirm(
-            `Se importarán ${origen.length} cuentas de la empresa origen a "${empresaActiva.razonSocial || empresaActiva.nombre}". ¿Desea continuar?`
+            `Se agregarán ${cuentasFaltantes.length} cuentas faltantes al plan de "${empresaActiva.razonSocial || empresaActiva.nombre}" y se reutilizarán ${cuentasExistentes} códigos que ya existen, sin sobrescribirlos. ¿Desea continuar?`
         );
         if (!confirmar) return;
 
         setImportandoPlan(true);
         const mapaIds = new Map(); // ID origen -> ID creado en el destino
         let creadas = 0;
+        let reutilizadas = 0;
         let fallidas = 0;
 
         try {
             for (const c of origen) {
                 const padreOrigenId = c.padreCuentaId ?? c.PadreCuentaId ?? null;
+                const codigo = String(c.codigoCuenta ?? c.CodigoCuenta ?? '').trim();
+                const cuentaDestino = cuentasDestinoPorCodigo.get(codigo);
+                const idExistente = Number(cuentaDestino?.id ?? cuentaDestino?.Id ?? 0);
+                if (idExistente) {
+                    mapaIds.set(Number(c.id ?? c.Id), idExistente);
+                    reutilizadas++;
+
+                    const idPadreDestino = padreOrigenId
+                        ? mapaIds.get(Number(padreOrigenId))
+                        : null;
+                    const padreDestinoActual = cuentaDestino.padreCuentaId ?? cuentaDestino.PadreCuentaId ?? null;
+                    if (idPadreDestino && !padreDestinoActual) {
+                        try {
+                            await contabilidadApi.actualizarCuenta(idExistente, {
+                                empresaId: destinoId,
+                                codigoCuenta: cuentaDestino.codigoCuenta ?? cuentaDestino.CodigoCuenta,
+                                nombreCuenta: cuentaDestino.nombreCuenta ?? cuentaDestino.NombreCuenta,
+                                tipoCuenta: cuentaDestino.tipoCuenta ?? cuentaDestino.TipoCuenta ?? 'Activo',
+                                naturaleza: cuentaDestino.naturaleza ?? cuentaDestino.Naturaleza ?? 'D',
+                                esMovimiento: cuentaDestino.esMovimiento ?? cuentaDestino.EsMovimiento ?? true,
+                                nivel: Number(cuentaDestino.nivel ?? cuentaDestino.Nivel ?? 1),
+                                padreCuentaId: idPadreDestino,
+                                aceptaTerceros: cuentaDestino.aceptaTerceros ?? cuentaDestino.AceptaTerceros ?? false,
+                                aceptaCentroCosto: cuentaDestino.aceptaCentroCosto ?? cuentaDestino.AceptaCentroCosto ?? false,
+                                activa: cuentaDestino.activa ?? cuentaDestino.Activa ?? true
+                            });
+                        } catch (errorCuenta) {
+                            console.error(`No se pudo vincular la cuenta existente ${codigo} con su cuenta padre:`, errorCuenta);
+                            fallidas++;
+                        }
+                    }
+                    continue;
+                }
+
                 try {
                     const creada = await contabilidadApi.crearCuenta({
                         empresaId: destinoId,
-                        codigoCuenta: c.codigoCuenta ?? c.CodigoCuenta,
+                        codigoCuenta: codigo,
                         nombreCuenta: c.nombreCuenta ?? c.NombreCuenta,
                         tipoCuenta: c.tipoCuenta ?? c.TipoCuenta ?? 'Activo',
                         naturaleza: c.naturaleza ?? c.Naturaleza ?? 'D',
@@ -317,18 +363,19 @@ const ConfiguracionEmpresa = () => {
                     const nuevoId = Number(creada?.id ?? creada?.Id);
                     if (Number.isFinite(nuevoId) && nuevoId > 0) {
                         mapaIds.set(Number(c.id ?? c.Id), nuevoId);
+                        cuentasDestinoPorCodigo.set(codigo, creada);
                     }
                     creadas++;
                 } catch (errorCuenta) {
-                    console.error(`No se pudo importar la cuenta ${c.codigoCuenta}:`, errorCuenta);
+                    console.error(`No se pudo importar la cuenta ${codigo}:`, errorCuenta);
                     fallidas++;
                 }
             }
 
             if (fallidas === 0) {
-                alert(`✅ Plan de cuentas importado con éxito: ${creadas} cuentas creadas.`);
+                alert(`✅ Plan de cuentas completado: ${creadas} cuentas nuevas y ${reutilizadas} cuentas existentes reutilizadas.`);
             } else {
-                alert(`⚠️ Importación parcial: ${creadas} cuentas creadas, ${fallidas} fallaron (posibles códigos duplicados).`);
+                alert(`⚠️ Importación parcial: ${creadas} cuentas nuevas, ${reutilizadas} existentes reutilizadas y ${fallidas} fallidas.`);
             }
         } finally {
             setImportandoPlan(false);
@@ -336,6 +383,47 @@ const ConfiguracionEmpresa = () => {
             await validarPlanCuentas();
         }
     };
+
+    const controlesImportarPlan = empresasConPlan.length > 0 && (
+        <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '14px', marginTop: '14px' }}>
+            <h4 style={{ margin: '0 0 8px 0', color: '#e2e8f0', fontSize: '0.9rem' }}>
+                📄 Completar plan desde otra empresa
+            </h4>
+            <p style={{ margin: '0 0 12px 0', color: '#94a3b8', fontSize: '0.82rem' }}>
+                Se agregarán las cuentas faltantes; los códigos existentes se conservarán y se reutilizarán para mantener la jerarquía.
+            </p>
+            <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: '300px' }}>
+                    <label style={{ color: '#cbd5e1', fontSize: '0.8rem', fontWeight: 'bold' }}>
+                        Empresa origen del plan
+                    </label>
+                    <select
+                        value={empresaOrigenPlanId}
+                        onChange={(e) => setEmpresaOrigenPlanId(e.target.value)}
+                        style={{ padding: '10px', borderRadius: '8px', background: '#1e293b', border: '1px solid #475569', color: '#fff' }}
+                    >
+                        <option value="">Seleccione la empresa origen...</option>
+                        {empresasConPlan.map(emp => (
+                            <option key={emp.id} value={emp.id}>
+                                🏢 {emp.razonSocial || emp.nombre} (RIF: {emp.rif || 'S/N'})
+                            </option>
+                        ))}
+                    </select>
+                </div>
+                <button
+                    onClick={importarPlanCuentas}
+                    disabled={importandoPlan || !empresaOrigenPlanId}
+                    style={{
+                        padding: '10px 18px', background: importandoPlan ? '#475569' : '#059669',
+                        color: '#fff', border: 'none', borderRadius: '8px', cursor: importandoPlan ? 'wait' : 'pointer',
+                        fontWeight: 'bold', opacity: empresaOrigenPlanId ? 1 : 0.6
+                    }}
+                >
+                    {importandoPlan ? '⏳ Importando cuentas...' : '📥 Importar cuentas faltantes'}
+                </button>
+            </div>
+        </div>
+    );
 
     // Solo autocalcula 01-01 / 12-31 si el ejercicio NO es irregular (para
     // ejercicios personalizados, cambiar el año no debe sobrescribir las fechas).
@@ -700,43 +788,15 @@ const ConfiguracionEmpresa = () => {
                         <p style={{ margin: 0, color: '#fcd34d', fontSize: '0.85rem' }}>
                             ℹ️ Ninguna otra empresa del sistema tiene plan de cuentas disponible para importar.
                         </p>
-                    ) : (
-                        <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: '300px' }}>
-                                <label style={{ color: '#fde68a', fontSize: '0.8rem', fontWeight: 'bold' }}>
-                                    📄 Empresa origen del plan de cuentas
-                                </label>
-                                <select
-                                    value={empresaOrigenPlanId}
-                                    onChange={(e) => setEmpresaOrigenPlanId(e.target.value)}
-                                    style={{ padding: '10px', borderRadius: '8px', background: '#0f172a', border: '1px solid #92400e', color: '#fff' }}
-                                >
-                                    <option value="">Seleccione la empresa origen...</option>
-                                    {empresasConPlan.map(emp => (
-                                        <option key={emp.id} value={emp.id}>
-                                            🏢 {emp.razonSocial || emp.nombre} (RIF: {emp.rif || 'S/N'})
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                            <button
-                                onClick={importarPlanCuentas}
-                                disabled={importandoPlan || !empresaOrigenPlanId}
-                                style={{
-                                    padding: '10px 18px', background: importandoPlan ? '#475569' : '#059669',
-                                    color: '#fff', border: 'none', borderRadius: '8px', cursor: importandoPlan ? 'wait' : 'pointer',
-                                    fontWeight: 'bold', opacity: empresaOrigenPlanId ? 1 : 0.6
-                                }}
-                            >
-                                {importandoPlan ? '⏳ Importando cuentas...' : '📥 Importar plan de cuentas'}
-                            </button>
-                        </div>
-                    )}
+                    ) : controlesImportarPlan}
                 </div>
             ) : (
-                <div style={{ background: '#052e16', padding: '10px 20px', borderRadius: '10px', border: '1px solid #16a34a', marginBottom: '32px', color: '#86efac', fontSize: '0.85rem' }}>
-                    ✅ Plan de cuentas válido: la empresa <strong>{empresaActiva.razonSocial || empresaActiva.nombre}</strong> tiene <strong>{cuentasEmpresaActiva.length}</strong> cuenta(s) registradas.
-                </div>
+                <>
+                    <div style={{ background: '#052e16', padding: '10px 20px', borderRadius: '10px', border: '1px solid #16a34a', marginBottom: '32px', color: '#86efac', fontSize: '0.85rem' }}>
+                        ✅ Plan de cuentas válido: la empresa <strong>{empresaActiva.razonSocial || empresaActiva.nombre}</strong> tiene <strong>{cuentasEmpresaActiva.length}</strong> cuenta(s) registradas.
+                    </div>
+                    {controlesImportarPlan}
+                </>
             )}
 
             {/* =========================================================

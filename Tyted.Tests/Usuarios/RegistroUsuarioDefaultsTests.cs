@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using System.Security.Claims;
 using Tyted.API.Controllers;
 using Tyted.API.Data;
+using Tyted.API.Models;
 using Tyted.API.Services;
 
 namespace Tyted.Tests.Usuarios;
@@ -153,6 +154,27 @@ public class RegistroUsuarioDefaultsTests
 
         // Plan base de cuentas creado
         Assert.True(await context.CuentasContables.AnyAsync(c => c.EmpresaId == empresa.Id));
+    }
+
+    [Fact]
+    public async Task SembrarDatosIniciales_NoCreaCuentasEnEmpresaNuevaSinPlan()
+    {
+        await using var context = CrearContexto();
+        DbInitializer.SembrarDatosIniciales(context);
+
+        var nuevaEmpresa = new Empresa
+        {
+            RazonSocial = "Empresa de prueba",
+            RIF = "J-98765432-1"
+        };
+        context.Empresa.Add(nuevaEmpresa);
+        await context.SaveChangesAsync();
+
+        DbInitializer.SembrarDatosIniciales(context);
+
+        Assert.Empty(await context.CuentasContables
+            .Where(c => c.EmpresaId == nuevaEmpresa.Id)
+            .ToListAsync());
     }
 
     [Fact]
