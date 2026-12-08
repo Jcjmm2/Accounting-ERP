@@ -1,0 +1,796 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Tyted.API.Data;
+using Tyted.API.Helpers;
+using Tyted.API.Models;
+using Tyted.API.Services;
+
+namespace Tyted.API.Controllers
+{
+    [Route("api/[controller]")]
+    [ApiController]
+    [Authorize]
+    public class BancosController : ControllerBase
+    {
+        private readonly TytedContext _context;
+        private readonly EmpresaAccessService _access;
+        private readonly BancosService _bancos;
+        private readonly MotorAsientosAutomaticos _motor;
+
+        public BancosController(
+            TytedContext context,
+            EmpresaAccessService access,
+            BancosService bancos,
+            MotorAsientosAutomaticos motor)
+        {
+            _context = context;
+            _access = access;
+            _bancos = bancos;
+            _motor = motor;
+        }
+
+        // =====================================================================
+        // 1. MAESTRO DE CUENTAS BANCARIAS
+        // =====================================================================
+
+        [HttpGet("cuentas")]
+        public async Task<IActionResult> GetCuentasBancarias([FromQuery] int empresaId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja", "AlmacenCompras");
+
+            var cuentas = await _context.CuentasBancarias
+                .AsNoTracking()
+                .Include(c => c.CuentaContable)
+                .Where(c => c.EmpresaId == empresaId)
+                .OrderBy(c => c.Banco)
+                .ThenBy(c => c.NumeroCuenta)
+                .ToListAsync();
+
+            var resultado = new List<object>();
+            foreach (var c in cuentas)
+            {
+                var (saldoLibros, pendIn, pendOut) = await _bancos.CalcularSaldoCuentaAsync(empresaId, c.Id);
+                resultado.Add(new
+                {
+                    c.Id,
+                    c.EmpresaId,
+                    c.CuentaContableId,
+                    codigoCuenta = c.CuentaContable?.CodigoCuenta ?? string.Empty,
+                    nombreCuenta = c.CuentaContable?.NombreCuenta ?? string.Empty,
+                    c.Banco,
+                    c.NumeroCuenta,
+                    c.TipoCuenta,
+                    c.Moneda,
+                    c.SaldoInicial,
+                    c.FechaSaldoInicial,
+                    c.Titular,
+                    c.Activa,
+                    saldoLibros,
+                    pendientesIngresos = pendIn,
+                    pendientesEgresos = pendOut
+                });
+            }
+
+            return Ok(resultado);
+        }
+
+        [HttpPost("cuentas")]
+        public async Task<IActionResult> CrearCuentaBancaria([FromBody] CuentaBancaria dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.CuentaContableId <= 0)
+                return BadRequest(new { message = "EmpresaId y CuentaContableId son obligatorios." });
+            if (string.IsNullOrWhiteSpace(dto.Banco) || string.IsNullOrWhiteSpace(dto.NumeroCuenta))
+                return BadRequest(new { message = "El nombre del banco y número de cuenta son obligatorios." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+
+            var cuentaContable = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == dto.CuentaContableId && c.EmpresaId == dto.EmpresaId);
+            if (cuentaContable == null || !cuentaContable.Activa || !cuentaContable.EsMovimiento)
+                return BadRequest(new { message = "La cuenta contable debe existir, estar activa y ser de movimiento." });
+
+            var duplicada = await _context.CuentasBancarias
+                .AnyAsync(b => b.EmpresaId == dto.EmpresaId && b.CuentaContableId == dto.CuentaContableId);
+            if (duplicada)
+                return BadRequest(new { message = "Esa cuenta contable ya está vinculada a otro banco." });
+
+            dto.Id = 0;
+            dto.Banco = dto.Banco.Trim();
+            dto.NumeroCuenta = dto.NumeroCuenta.Trim();
+            dto.Moneda = string.Equals(dto.Moneda, "USD", StringComparison.OrdinalIgnoreCase) ? "USD" : "VES";
+            dto.TipoCuenta = string.IsNullOrWhiteSpace(dto.TipoCuenta) ? "CORRIENTE" : dto.TipoCuenta.Trim().ToUpperInvariant();
+
+            _context.CuentasBancarias.Add(dto);
+            await _context.SaveChangesAsync();
+            return Ok(dto);
+        }
+
+        [HttpPut("cuentas/{id}")]
+        public async Task<IActionResult> ActualizarCuentaBancaria(int id, [FromBody] CuentaBancaria dto)
+        {
+            var existente = await _context.CuentasBancarias.FirstOrDefaultAsync(b => b.Id == id);
+            if (existente == null) return NotFound();
+
+            await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "Contador");
+
+            existente.Banco = string.IsNullOrWhiteSpace(dto.Banco) ? existente.Banco : dto.Banco.Trim();
+            existente.NumeroCuenta = string.IsNullOrWhiteSpace(dto.NumeroCuenta) ? existente.NumeroCuenta : dto.NumeroCuenta.Trim();
+            existente.TipoCuenta = string.IsNullOrWhiteSpace(dto.TipoCuenta) ? existente.TipoCuenta : dto.TipoCuenta.Trim().ToUpperInvariant();
+            existente.Moneda = string.Equals(dto.Moneda, "USD", StringComparison.OrdinalIgnoreCase) ? "USD" : "VES";
+            existente.SaldoInicial = dto.SaldoInicial;
+            existente.FechaSaldoInicial = dto.FechaSaldoInicial;
+            existente.Titular = dto.Titular;
+            existente.Activa = dto.Activa;
+
+            await _context.SaveChangesAsync();
+            return Ok(existente);
+        }
+
+        // =====================================================================
+        // 2. LIBRO AUXILIAR DE MOVIMIENTOS Y TRANSFERENCIAS
+        // =====================================================================
+
+        [HttpGet("movimientos")]
+        public async Task<IActionResult> GetMovimientos(
+            [FromQuery] int empresaId,
+            [FromQuery] int? cuentaBancariaId,
+            [FromQuery] DateTime? desde,
+            [FromQuery] DateTime? hasta,
+            [FromQuery] string? estado)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor");
+
+            var query = _context.MovimientosBancarios
+                .AsNoTracking()
+                .Include(m => m.CuentaBancaria)
+                .Where(m => m.EmpresaId == empresaId);
+
+            if (cuentaBancariaId.HasValue && cuentaBancariaId.Value > 0)
+                query = query.Where(m => m.CuentaBancariaId == cuentaBancariaId.Value);
+            if (desde.HasValue)
+                query = query.Where(m => m.Fecha >= desde.Value.Date);
+            if (hasta.HasValue)
+                query = query.Where(m => m.Fecha < hasta.Value.Date.AddDays(1));
+            if (!string.IsNullOrWhiteSpace(estado))
+                query = query.Where(m => m.EstadoConciliacion == estado);
+
+            var movs = await query
+                .OrderByDescending(m => m.Fecha)
+                .ThenByDescending(m => m.Id)
+                .ToListAsync();
+
+            return Ok(movs);
+        }
+
+        [HttpPost("movimientos")]
+        public async Task<IActionResult> RegistrarMovimientoManual([FromBody] RegistrarMovimientoBancarioDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.CuentaBancariaId <= 0 || dto.MontoMonedaCuenta <= 0m)
+                return BadRequest(new { message = "Datos del movimiento bancario inválidos." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+
+            var banco = await _context.CuentasBancarias
+                .FirstOrDefaultAsync(b => b.Id == dto.CuentaBancariaId && b.EmpresaId == dto.EmpresaId);
+            if (banco == null) return NotFound(new { message = "Cuenta bancaria no encontrada." });
+
+            var tasa = dto.TasaDeCambio > 0m ? dto.TasaDeCambio : 1m;
+            var montoBs = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                ? Math.Round(dto.MontoMonedaCuenta * tasa, 2)
+                : Math.Round(dto.MontoMonedaCuenta, 2);
+
+            var esIngreso = string.Equals(dto.Tipo, "INGRESO", StringComparison.OrdinalIgnoreCase);
+            var fecha = dto.Fecha == default ? DateHelper.GetVenezuelaTime() : dto.Fecha;
+            var usuarioId = _access.GetUsuarioId(User) ?? 1;
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                int? asientoId = null;
+                if (dto.CuentaContableContrapartidaId.HasValue && dto.CuentaContableContrapartidaId.Value > 0)
+                {
+                    var resp = await _motor.GenerarAsientoMovimientoBancarioAsync(
+                        dto.EmpresaId,
+                        banco.CuentaContableId,
+                        dto.CuentaContableContrapartidaId.Value,
+                        esIngreso,
+                        montoBs,
+                        fecha,
+                        dto.Concepto,
+                        dto.Referencia,
+                        usuarioId);
+                    if (!resp.Generada)
+                        throw new InvalidOperationException(resp.Advertencia ?? resp.Mensaje);
+                    asientoId = resp.AsientoId;
+                }
+
+                var mov = new MovimientoBancario
+                {
+                    EmpresaId = dto.EmpresaId,
+                    CuentaBancariaId = banco.Id,
+                    AsientoContableId = asientoId,
+                    Fecha = fecha,
+                    Tipo = esIngreso ? "INGRESO" : "EGRESO",
+                    TipoMovimiento = string.IsNullOrWhiteSpace(dto.TipoMovimiento) ? "MANUAL" : dto.TipoMovimiento.Trim().ToUpperInvariant(),
+                    Referencia = dto.Referencia,
+                    Concepto = dto.Concepto,
+                    OrigenModulo = "BANCO",
+                    MontoMonedaCuenta = Math.Round(dto.MontoMonedaCuenta, 2),
+                    TasaDeCambio = tasa,
+                    MontoBs = montoBs,
+                    EstadoConciliacion = "PENDIENTE"
+                };
+
+                _context.MovimientosBancarios.Add(mov);
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Ok(mov);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = "Error al registrar movimiento: " + ex.Message });
+            }
+        }
+
+        [HttpPost("transferencia")]
+        public async Task<IActionResult> TransferirEntreCuentas([FromBody] TransferenciaBancariaDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.CuentaOrigenId <= 0 || dto.CuentaDestinoId <= 0 || dto.MontoOrigen <= 0m)
+                return BadRequest(new { message = "Indique cuentas de origen/destino y monto válido." });
+            if (dto.CuentaOrigenId == dto.CuentaDestinoId)
+                return BadRequest(new { message = "La cuenta origen y destino no pueden ser iguales." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+
+            var origen = await _context.CuentasBancarias.FirstOrDefaultAsync(b => b.Id == dto.CuentaOrigenId && b.EmpresaId == dto.EmpresaId);
+            var destino = await _context.CuentasBancarias.FirstOrDefaultAsync(b => b.Id == dto.CuentaDestinoId && b.EmpresaId == dto.EmpresaId);
+            if (origen == null || destino == null)
+                return NotFound(new { message = "Cuenta bancaria origen o destino no encontrada." });
+
+            var tasa = dto.TasaDeCambio > 0m ? dto.TasaDeCambio : 1m;
+            var montoBs = string.Equals(origen.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                ? Math.Round(dto.MontoOrigen * tasa, 2)
+                : Math.Round(dto.MontoOrigen, 2);
+
+            var montoDestino = string.Equals(origen.Moneda, destino.Moneda, StringComparison.OrdinalIgnoreCase)
+                ? Math.Round(dto.MontoOrigen, 2)
+                : (string.Equals(destino.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                    ? Math.Round(montoBs / tasa, 2)
+                    : montoBs);
+
+            var fecha = dto.Fecha == default ? DateHelper.GetVenezuelaTime() : dto.Fecha;
+            var usuarioId = _access.GetUsuarioId(User) ?? 1;
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var concepto = string.IsNullOrWhiteSpace(dto.Concepto)
+                    ? $"Transferencia {origen.Banco} -> {destino.Banco}"
+                    : dto.Concepto.Trim();
+
+                var asientoRes = await _motor.GenerarAsientoMovimientoBancarioAsync(
+                    dto.EmpresaId,
+                    destino.CuentaContableId,
+                    origen.CuentaContableId,
+                    true,
+                    montoBs,
+                    fecha,
+                    concepto,
+                    dto.Referencia,
+                    usuarioId);
+
+                if (!asientoRes.Generada)
+                    throw new InvalidOperationException(asientoRes.Advertencia ?? asientoRes.Mensaje);
+
+                var movSalida = new MovimientoBancario
+                {
+                    EmpresaId = dto.EmpresaId,
+                    CuentaBancariaId = origen.Id,
+                    AsientoContableId = asientoRes.AsientoId,
+                    Fecha = fecha,
+                    Tipo = "EGRESO",
+                    TipoMovimiento = "TRANSFERENCIA",
+                    Referencia = dto.Referencia,
+                    Concepto = concepto,
+                    OrigenModulo = "BANCO",
+                    MontoMonedaCuenta = Math.Round(dto.MontoOrigen, 2),
+                    TasaDeCambio = tasa,
+                    MontoBs = montoBs,
+                    EstadoConciliacion = "PENDIENTE"
+                };
+
+                var movEntrada = new MovimientoBancario
+                {
+                    EmpresaId = dto.EmpresaId,
+                    CuentaBancariaId = destino.Id,
+                    AsientoContableId = asientoRes.AsientoId,
+                    Fecha = fecha,
+                    Tipo = "INGRESO",
+                    TipoMovimiento = "TRANSFERENCIA",
+                    Referencia = dto.Referencia,
+                    Concepto = concepto,
+                    OrigenModulo = "BANCO",
+                    MontoMonedaCuenta = montoDestino,
+                    TasaDeCambio = tasa,
+                    MontoBs = montoBs,
+                    EstadoConciliacion = "PENDIENTE"
+                };
+
+                _context.MovimientosBancarios.AddRange(movSalida, movEntrada);
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                return Ok(new { message = "Transferencia registrada", asientoId = asientoRes.AsientoId, movSalida, movEntrada });
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        // =====================================================================
+        // 3. EXTRACTOS Y CONCILIACIÓN BANCARIA
+        // =====================================================================
+
+        [HttpGet("extracto")]
+        public async Task<IActionResult> GetExtracto([FromQuery] int empresaId, [FromQuery] int cuentaBancariaId)
+        {
+            if (empresaId <= 0 || cuentaBancariaId <= 0)
+                return BadRequest(new { message = "empresaId y cuentaBancariaId son obligatorios." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor");
+
+            var lineas = await _context.ExtractosBancariosLineas
+                .AsNoTracking()
+                .Where(e => e.EmpresaId == empresaId && e.CuentaBancariaId == cuentaBancariaId)
+                .OrderByDescending(e => e.Fecha)
+                .ThenByDescending(e => e.Id)
+                .ToListAsync();
+
+            return Ok(lineas);
+        }
+
+        [HttpPost("extracto/importar")]
+        public async Task<IActionResult> ImportarExtracto([FromBody] ImportarExtractoDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.CuentaBancariaId <= 0 || dto.Lineas == null || dto.Lineas.Count == 0)
+                return BadRequest(new { message = "Debe enviar al menos una línea de extracto bancario." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+
+            var existeBanco = await _context.CuentasBancarias
+                .AnyAsync(b => b.Id == dto.CuentaBancariaId && b.EmpresaId == dto.EmpresaId);
+            if (!existeBanco)
+                return NotFound(new { message = "Cuenta bancaria no encontrada." });
+
+            var nuevas = dto.Lineas.Select(l => new ExtractoBancarioLinea
+            {
+                EmpresaId = dto.EmpresaId,
+                CuentaBancariaId = dto.CuentaBancariaId,
+                Fecha = l.Fecha == default ? DateTime.Today : l.Fecha,
+                Referencia = string.IsNullOrWhiteSpace(l.Referencia) ? null : l.Referencia.Trim(),
+                Descripcion = string.IsNullOrWhiteSpace(l.Descripcion) ? "Movimiento extracto" : l.Descripcion.Trim(),
+                Cargo = Math.Round(Math.Max(0m, l.Cargo), 2),
+                Abono = Math.Round(Math.Max(0m, l.Abono), 2),
+                SaldoBanco = l.SaldoBanco,
+                Estado = "PENDIENTE"
+            }).ToList();
+
+            _context.ExtractosBancariosLineas.AddRange(nuevas);
+            await _context.SaveChangesAsync();
+            return Ok(new { message = $"{nuevas.Count} línea(s) de extracto importadas.", cantidad = nuevas.Count });
+        }
+
+        [HttpGet("conciliaciones")]
+        public async Task<IActionResult> GetConciliaciones([FromQuery] int empresaId, [FromQuery] int? cuentaBancariaId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor");
+
+            var query = _context.ConciliacionesBancarias
+                .AsNoTracking()
+                .Include(c => c.CuentaBancaria)
+                .Include(c => c.Detalles)
+                .Where(c => c.EmpresaId == empresaId);
+
+            if (cuentaBancariaId.HasValue && cuentaBancariaId.Value > 0)
+                query = query.Where(c => c.CuentaBancariaId == cuentaBancariaId.Value);
+
+            return Ok(await query.OrderByDescending(c => c.FechaCorte).ThenByDescending(c => c.Id).ToListAsync());
+        }
+
+        [HttpPost("conciliar/auto")]
+        public async Task<IActionResult> EjecutarConciliacionAutomatica([FromBody] EjecutarConciliacionDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.CuentaBancariaId <= 0)
+                return BadRequest(new { message = "EmpresaId y CuentaBancariaId son obligatorios." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+
+            var fechaCorte = dto.FechaCorte == default ? DateTime.Today : dto.FechaCorte.Date;
+            var conciliacion = await _context.ConciliacionesBancarias
+                .Include(c => c.Detalles)
+                .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId
+                    && c.CuentaBancariaId == dto.CuentaBancariaId
+                    && c.Estado == "Borrador");
+
+            if (conciliacion == null)
+            {
+                conciliacion = new ConciliacionBancaria
+                {
+                    EmpresaId = dto.EmpresaId,
+                    CuentaBancariaId = dto.CuentaBancariaId,
+                    FechaCorte = fechaCorte,
+                    SaldoExtractoBanco = dto.SaldoExtractoBanco,
+                    Estado = "Borrador",
+                    UsuarioId = _access.GetUsuarioId(User) ?? 1,
+                    FechaCreacion = DateTime.Now
+                };
+                _context.ConciliacionesBancarias.Add(conciliacion);
+                await _context.SaveChangesAsync();
+            }
+            else
+            {
+                conciliacion.FechaCorte = fechaCorte;
+                conciliacion.SaldoExtractoBanco = dto.SaldoExtractoBanco;
+            }
+
+            var finCorte = fechaCorte.AddDays(1);
+            var movsPendientes = await _context.MovimientosBancarios
+                .Where(m => m.EmpresaId == dto.EmpresaId
+                    && m.CuentaBancariaId == dto.CuentaBancariaId
+                    && m.EstadoConciliacion == "PENDIENTE"
+                    && m.Fecha < finCorte)
+                .OrderBy(m => m.Fecha)
+                .ToListAsync();
+
+            var extractoPendientes = await _context.ExtractosBancariosLineas
+                .Where(e => e.EmpresaId == dto.EmpresaId
+                    && e.CuentaBancariaId == dto.CuentaBancariaId
+                    && e.Estado == "PENDIENTE"
+                    && e.Fecha < finCorte)
+                .OrderBy(e => e.Fecha)
+                .ToListAsync();
+
+            int cruces = 0;
+            var movsUsados = new HashSet<int>();
+
+            foreach (var linea in extractoPendientes)
+            {
+                bool esAbono = linea.Abono > 0m;
+                decimal montoLinea = esAbono ? linea.Abono : linea.Cargo;
+                if (montoLinea <= 0m) continue;
+                string tipoEsperado = esAbono ? "INGRESO" : "EGRESO";
+
+                // 1. Coincidencia exacta por tipo + monto + referencia
+                MovimientoBancario? match = null;
+                if (!string.IsNullOrWhiteSpace(linea.Referencia))
+                {
+                    var refLinea = linea.Referencia.Trim();
+                    match = movsPendientes.FirstOrDefault(m =>
+                        !movsUsados.Contains(m.Id)
+                        && m.Tipo == tipoEsperado
+                        && Math.Abs(m.MontoMonedaCuenta - montoLinea) < 0.01m
+                        && !string.IsNullOrWhiteSpace(m.Referencia)
+                        && (m.Referencia.Contains(refLinea, StringComparison.OrdinalIgnoreCase)
+                            || refLinea.Contains(m.Referencia, StringComparison.OrdinalIgnoreCase)));
+                }
+
+                // 2. Coincidencia por tipo + monto + fecha (±3 días) si es única
+                if (match == null)
+                {
+                    var candidatos = movsPendientes.Where(m =>
+                        !movsUsados.Contains(m.Id)
+                        && m.Tipo == tipoEsperado
+                        && Math.Abs(m.MontoMonedaCuenta - montoLinea) < 0.01m
+                        && Math.Abs((m.Fecha.Date - linea.Fecha.Date).TotalDays) <= 3).ToList();
+                    if (candidatos.Count == 1)
+                        match = candidatos[0];
+                }
+
+                if (match != null)
+                {
+                    movsUsados.Add(match.Id);
+                    var det = new ConciliacionDetalle
+                    {
+                        ConciliacionBancariaId = conciliacion.Id,
+                        MovimientoBancarioId = match.Id,
+                        ExtractoBancarioLineaId = linea.Id,
+                        TipoCruce = "AUTOMATICO",
+                        MontoConciliado = montoLinea,
+                        FechaCruce = DateTime.Now
+                    };
+                    _context.ConciliacionesDetalles.Add(det);
+                    match.EstadoConciliacion = "CONCILIADO";
+                    linea.Estado = "CONCILIADO";
+                    linea.ConciliacionBancariaId = conciliacion.Id;
+                    cruces++;
+                }
+            }
+
+            await _context.SaveChangesAsync();
+            await RecalcularTotalesConciliacionAsync(conciliacion);
+            await _context.SaveChangesAsync();
+
+            return Ok(await ArmarResumenConciliacionAsync(conciliacion.Id));
+        }
+
+        [HttpPost("conciliar/manual")]
+        public async Task<IActionResult> ConciliarManual([FromBody] ConciliarManualDto dto)
+        {
+            if (dto == null || dto.ConciliacionBancariaId <= 0 || dto.MovimientoBancarioId <= 0 || dto.ExtractoBancarioLineaId <= 0)
+                return BadRequest(new { message = "Debe seleccionar un movimiento en libros y una línea del extracto." });
+
+            var conciliacion = await _context.ConciliacionesBancarias.FirstOrDefaultAsync(c => c.Id == dto.ConciliacionBancariaId);
+            if (conciliacion == null) return NotFound();
+            await _access.ValidarAccesoYRolAsync(User, conciliacion.EmpresaId, "AdminEmpresa", "Contador");
+            if (conciliacion.Estado == "Cerrada") return BadRequest(new { message = "La conciliación ya está cerrada." });
+
+            var mov = await _context.MovimientosBancarios.FirstOrDefaultAsync(m => m.Id == dto.MovimientoBancarioId && m.EmpresaId == conciliacion.EmpresaId);
+            var ext = await _context.ExtractosBancariosLineas.FirstOrDefaultAsync(e => e.Id == dto.ExtractoBancarioLineaId && e.EmpresaId == conciliacion.EmpresaId);
+            if (mov == null || ext == null) return NotFound(new { message = "Movimiento o línea de extracto no encontrados." });
+
+            var montoExt = ext.Abono > 0m ? ext.Abono : ext.Cargo;
+            var det = new ConciliacionDetalle
+            {
+                ConciliacionBancariaId = conciliacion.Id,
+                MovimientoBancarioId = mov.Id,
+                ExtractoBancarioLineaId = ext.Id,
+                TipoCruce = "MANUAL",
+                MontoConciliado = montoExt,
+                FechaCruce = DateTime.Now
+            };
+            _context.ConciliacionesDetalles.Add(det);
+            mov.EstadoConciliacion = "CONCILIADO";
+            ext.Estado = "CONCILIADO";
+            ext.ConciliacionBancariaId = conciliacion.Id;
+
+            await _context.SaveChangesAsync();
+            await RecalcularTotalesConciliacionAsync(conciliacion);
+            await _context.SaveChangesAsync();
+
+            return Ok(await ArmarResumenConciliacionAsync(conciliacion.Id));
+        }
+
+        [HttpPost("conciliar/ajuste-extracto")]
+        public async Task<IActionResult> CrearAjusteDesdeExtracto([FromBody] AjusteDesdeExtractoDto dto)
+        {
+            if (dto == null || dto.ConciliacionBancariaId <= 0 || dto.ExtractoBancarioLineaId <= 0 || dto.CuentaContableContrapartidaId <= 0)
+                return BadRequest(new { message = "Indique la conciliación, la línea del extracto y la cuenta contable de contrapartida." });
+
+            var conciliacion = await _context.ConciliacionesBancarias
+                .Include(c => c.CuentaBancaria)
+                .FirstOrDefaultAsync(c => c.Id == dto.ConciliacionBancariaId);
+            if (conciliacion == null) return NotFound();
+            await _access.ValidarAccesoYRolAsync(User, conciliacion.EmpresaId, "AdminEmpresa", "Contador");
+            if (conciliacion.Estado == "Cerrada") return BadRequest(new { message = "La conciliación ya está cerrada." });
+
+            var ext = await _context.ExtractosBancariosLineas.FirstOrDefaultAsync(e =>
+                e.Id == dto.ExtractoBancarioLineaId && e.EmpresaId == conciliacion.EmpresaId);
+            if (ext == null) return NotFound();
+            if (ext.Estado == "CONCILIADO") return BadRequest(new { message = "La línea ya está conciliada." });
+
+            var banco = conciliacion.CuentaBancaria!;
+            var esIngreso = ext.Abono > 0m;
+            var montoCuenta = esIngreso ? ext.Abono : ext.Cargo;
+            var tasa = dto.TasaDeCambio > 0m ? dto.TasaDeCambio : 1m;
+            var montoBs = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                ? Math.Round(montoCuenta * tasa, 2)
+                : Math.Round(montoCuenta, 2);
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var usuarioId = _access.GetUsuarioId(User) ?? 1;
+                var asientoRes = await _motor.GenerarAsientoMovimientoBancarioAsync(
+                    conciliacion.EmpresaId,
+                    banco.CuentaContableId,
+                    dto.CuentaContableContrapartidaId,
+                    esIngreso,
+                    montoBs,
+                    ext.Fecha,
+                    $"AJUSTE CONCILIACIÓN: {ext.Descripcion}",
+                    ext.Referencia,
+                    usuarioId);
+
+                if (!asientoRes.Generada)
+                    throw new InvalidOperationException(asientoRes.Advertencia ?? asientoRes.Mensaje);
+
+                var mov = new MovimientoBancario
+                {
+                    EmpresaId = conciliacion.EmpresaId,
+                    CuentaBancariaId = banco.Id,
+                    AsientoContableId = asientoRes.AsientoId,
+                    Fecha = ext.Fecha,
+                    Tipo = esIngreso ? "INGRESO" : "EGRESO",
+                    TipoMovimiento = esIngreso ? "NOTA_CREDITO" : "COMISION_BANCARIA",
+                    Referencia = ext.Referencia,
+                    Concepto = ext.Descripcion,
+                    OrigenModulo = "CONCILIACION",
+                    MontoMonedaCuenta = montoCuenta,
+                    TasaDeCambio = tasa,
+                    MontoBs = montoBs,
+                    EstadoConciliacion = "CONCILIADO"
+                };
+                _context.MovimientosBancarios.Add(mov);
+                await _context.SaveChangesAsync();
+
+                var det = new ConciliacionDetalle
+                {
+                    ConciliacionBancariaId = conciliacion.Id,
+                    MovimientoBancarioId = mov.Id,
+                    ExtractoBancarioLineaId = ext.Id,
+                    TipoCruce = "AJUSTE",
+                    MontoConciliado = montoCuenta,
+                    FechaCruce = DateTime.Now
+                };
+                _context.ConciliacionesDetalles.Add(det);
+                ext.Estado = "CONCILIADO";
+                ext.ConciliacionBancariaId = conciliacion.Id;
+
+                await _context.SaveChangesAsync();
+                await RecalcularTotalesConciliacionAsync(conciliacion);
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                return Ok(await ArmarResumenConciliacionAsync(conciliacion.Id));
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        [HttpPost("conciliar/{conciliacionId}/cerrar")]
+        public async Task<IActionResult> CerrarConciliacion(int conciliacionId, [FromBody] CerrarConciliacionDto? dto)
+        {
+            var conciliacion = await _context.ConciliacionesBancarias.FirstOrDefaultAsync(c => c.Id == conciliacionId);
+            if (conciliacion == null) return NotFound();
+            await _access.ValidarAccesoYRolAsync(User, conciliacion.EmpresaId, "AdminEmpresa", "Contador");
+            if (conciliacion.Estado == "Cerrada") return BadRequest(new { message = "La conciliación ya está cerrada." });
+
+            await RecalcularTotalesConciliacionAsync(conciliacion);
+            conciliacion.Estado = "Cerrada";
+            conciliacion.FechaCierre = DateTime.Now;
+            if (!string.IsNullOrWhiteSpace(dto?.Observaciones))
+                conciliacion.Observaciones = dto.Observaciones;
+
+            await _context.SaveChangesAsync();
+            return Ok(await ArmarResumenConciliacionAsync(conciliacion.Id));
+        }
+
+        private async Task RecalcularTotalesConciliacionAsync(ConciliacionBancaria conciliacion)
+        {
+            var (saldoLibros, pendIn, pendOut) = await _bancos.CalcularSaldoCuentaAsync(
+                conciliacion.EmpresaId, conciliacion.CuentaBancariaId, conciliacion.FechaCorte);
+            conciliacion.SaldoLibros = saldoLibros;
+            conciliacion.PartidasTransitoIngresos = pendIn;
+            conciliacion.PartidasTransitoEgresos = pendOut;
+            // Saldo banco conciliado = SaldoExtracto + Depósitos en tránsito - Pagos/Cheques en tránsito
+            var saldoBancoAjustado = conciliacion.SaldoExtractoBanco + pendIn - pendOut;
+            conciliacion.Diferencia = Math.Round(saldoBancoAjustado - saldoLibros, 2);
+        }
+
+        private async Task<object> ArmarResumenConciliacionAsync(int conciliacionId)
+        {
+            var c = await _context.ConciliacionesBancarias
+                .AsNoTracking()
+                .Include(x => x.CuentaBancaria)
+                .Include(x => x.Detalles)
+                .FirstAsync(x => x.Id == conciliacionId);
+
+            var finCorte = c.FechaCorte.Date.AddDays(1);
+            var movsPendientes = await _context.MovimientosBancarios
+                .AsNoTracking()
+                .Where(m => m.EmpresaId == c.EmpresaId
+                    && m.CuentaBancariaId == c.CuentaBancariaId
+                    && m.EstadoConciliacion == "PENDIENTE"
+                    && m.Fecha < finCorte)
+                .OrderBy(m => m.Fecha)
+                .ToListAsync();
+
+            var extractoPendientes = await _context.ExtractosBancariosLineas
+                .AsNoTracking()
+                .Where(e => e.EmpresaId == c.EmpresaId
+                    && e.CuentaBancariaId == c.CuentaBancariaId
+                    && e.Estado == "PENDIENTE"
+                    && e.Fecha < finCorte)
+                .OrderBy(e => e.Fecha)
+                .ToListAsync();
+
+            return new
+            {
+                conciliacion = c,
+                movsPendientes,
+                extractoPendientes
+            };
+        }
+    }
+
+    public class RegistrarMovimientoBancarioDto
+    {
+        public int EmpresaId { get; set; }
+        public int CuentaBancariaId { get; set; }
+        public int? CuentaContableContrapartidaId { get; set; }
+        public DateTime Fecha { get; set; }
+        public string Tipo { get; set; } = "EGRESO";
+        public string TipoMovimiento { get; set; } = "MANUAL";
+        public string? Referencia { get; set; }
+        public string Concepto { get; set; } = string.Empty;
+        public decimal MontoMonedaCuenta { get; set; }
+        public decimal TasaDeCambio { get; set; } = 1m;
+    }
+
+    public class TransferenciaBancariaDto
+    {
+        public int EmpresaId { get; set; }
+        public int CuentaOrigenId { get; set; }
+        public int CuentaDestinoId { get; set; }
+        public DateTime Fecha { get; set; }
+        public decimal MontoOrigen { get; set; }
+        public decimal TasaDeCambio { get; set; } = 1m;
+        public string? Referencia { get; set; }
+        public string? Concepto { get; set; }
+    }
+
+    public class ImportarExtractoDto
+    {
+        public int EmpresaId { get; set; }
+        public int CuentaBancariaId { get; set; }
+        public List<LineaExtractoInput> Lineas { get; set; } = new();
+    }
+
+    public class LineaExtractoInput
+    {
+        public DateTime Fecha { get; set; }
+        public string? Referencia { get; set; }
+        public string? Descripcion { get; set; }
+        public decimal Cargo { get; set; }
+        public decimal Abono { get; set; }
+        public decimal? SaldoBanco { get; set; }
+    }
+
+    public class EjecutarConciliacionDto
+    {
+        public int EmpresaId { get; set; }
+        public int CuentaBancariaId { get; set; }
+        public DateTime FechaCorte { get; set; }
+        public decimal SaldoExtractoBanco { get; set; }
+    }
+
+    public class ConciliarManualDto
+    {
+        public int ConciliacionBancariaId { get; set; }
+        public int MovimientoBancarioId { get; set; }
+        public int ExtractoBancarioLineaId { get; set; }
+    }
+
+    public class AjusteDesdeExtractoDto
+    {
+        public int ConciliacionBancariaId { get; set; }
+        public int ExtractoBancarioLineaId { get; set; }
+        public int CuentaContableContrapartidaId { get; set; }
+        public decimal TasaDeCambio { get; set; } = 1m;
+    }
+
+    public class CerrarConciliacionDto
+    {
+        public string? Observaciones { get; set; }
+    }
+}

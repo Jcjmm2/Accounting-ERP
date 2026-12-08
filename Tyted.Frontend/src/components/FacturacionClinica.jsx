@@ -146,6 +146,9 @@ export default function FacturacionClinica() {
   const [productos, setProductos] = useState([]);
   const [conceptos, setConceptos] = useState([]);
   const [cuentasCaja, setCuentasCaja] = useState([]);
+  const [cuentasBancarias, setCuentasBancarias] = useState([]);
+  const [cuentaBancariaId, setCuentaBancariaId] = useState('');
+  const [referenciaPago, setReferenciaPago] = useState('');
   const [cargando, setCargando] = useState(true);
 
   // --- cabecera clínica ---
@@ -219,13 +222,14 @@ export default function FacturacionClinica() {
         return r.json();
       };
       try {
-        const [cli, pacs, meds, prods, conc, ctas] = await Promise.all([
+        const [cli, pacs, meds, prods, conc, ctas, bancosRes] = await Promise.all([
           get('/Clientes?empresaId=' + empresaId),
           get('/Clientes?empresaId=' + empresaId + '&soloPacientes=true'),
           get('/Medicos?empresaId=' + empresaId),
           get('/Productos?empresaId=' + empresaId),
           get('/conceptos-operacionales?empresaId=' + empresaId + '&tipo=VENTA'),
-          get('/contabilidad/cuentas?empresaId=' + empresaId)
+          get('/contabilidad/cuentas?empresaId=' + empresaId),
+          get('/Bancos/cuentas?empresaId=' + empresaId).catch(() => [])
         ]);
         if (!activo) return;
         let cliLista = Array.isArray(cli) ? cli : (cli?.$values || []);
@@ -249,6 +253,8 @@ export default function FacturacionClinica() {
         setConceptos(concLista);
         const ctasLista = Array.isArray(ctas) ? ctas : (ctas?.$values || []);
         setCuentasCaja(ctasLista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1')));
+        const bancosLista = Array.isArray(bancosRes) ? bancosRes : (bancosRes?.$values || []);
+        setCuentasBancarias(bancosLista.filter((b) => b.activa !== false));
         const prodLista = Array.isArray(prods) ? prods : (prods?.$values || []);
         setProductos(aplanar(prodLista));
       } catch (e) {
@@ -425,15 +431,6 @@ export default function FacturacionClinica() {
 
   const metodosActivos = Object.entries(pagos).filter(([, v]) => num(v) > 0).map(([k, v]) => ({ clave: k, valor: num(v) }));
   const totalPagadoBase = metodosActivos.reduce((a, m) => a + (esMetodoUSD(m.clave) ? m.valor : (num(tasa) > 0 ? m.valor / num(tasa) : 0)), 0);
-  const pagosPayload = metodosActivos.map((m) => {
-    const esDolar = esMetodoUSD(m.clave);
-    return {
-      metodoPago: METODOS[m.clave] || m.clave,
-      montoMonedaBase: esDolar ? round2(m.valor) : round2(m.valor / num(tasa)),
-      montoMonedaExt: esDolar ? round2(m.valor * num(tasa)) : m.valor,
-      tasaDeCambio: esDolar ? 1 : num(tasa)
-    };
-  });
   // Partición reactiva en tiempo real mientras el cajero arma la cuenta.
   const facturasPlanificadas = particionarCarritoEnFacturas(carrito, categoriaDe, num(tasa), modoEmision === 'FORMA_LIBRE');
   const esControlValido = modoEmision === 'DIGITAL' || /^\d{2}-\d{6,8}$/.test(numeroControlInicial.trim());
@@ -701,7 +698,9 @@ export default function FacturacionClinica() {
           metodoPago: METODOS[b.clave] || b.clave,
           montoMonedaBase: tomarUsd,
           montoMonedaExt: round2(tomarUsd * num(tasa)),
-          tasaDeCambio: b.esDolar ? 1 : num(tasa)
+          tasaDeCambio: b.esDolar ? 1 : num(tasa),
+          cuentaBancariaId: (b.clave !== 'efectivoUSD' && b.clave !== 'efectivoVES' && cuentaBancariaId) ? Number(cuentaBancariaId) : null,
+          referencia: (b.clave !== 'efectivoUSD' && b.clave !== 'efectivoVES' && referenciaPago.trim()) ? referenciaPago.trim() : null
         });
       }
       return asignados;
@@ -816,6 +815,8 @@ export default function FacturacionClinica() {
       setMedicoTratanteId(''); setCartaAval('');
       setPagos({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
       setCuentaCajaId('');
+      setCuentaBancariaId('');
+      setReferenciaPago('');
       setCondicion('contado');
     } catch {
       alert('Error de conexión al registrar las facturas.');
@@ -1205,6 +1206,26 @@ export default function FacturacionClinica() {
                     )}
                   </div>
                 ))}
+                {cuentasBancarias.length > 0 && (
+                  <>
+                    <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Banco Receptor (Zelle / Pago Móvil / POS)</label>
+                    <select
+                      value={cuentaBancariaId}
+                      onChange={(e) => {
+                        const bId = e.target.value;
+                        setCuentaBancariaId(bId);
+                        const b = cuentasBancarias.find((x) => String(x.id) === String(bId));
+                        if (b?.cuentaContableId) setCuentaCajaId(String(b.cuentaContableId));
+                      }}
+                      style={{ ...inputEstilo, width: '100%' }}
+                    >
+                      <option value="">— Sin banco específico —</option>
+                      {cuentasBancarias.map((b) => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
+                    </select>
+                    <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '6px' }}>N° Referencia / Lote</label>
+                    <input value={referenciaPago} onChange={(e) => setReferenciaPago(e.target.value)} placeholder="Opcional (ej: Ref. Zelle / Lote POS)" style={{ ...inputEstilo, width: '100%' }} />
+                  </>
+                )}
                 <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Cuenta Caja/Banco (1.1.1.*)</label>
                 <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
                   <option value="">— Caja por defecto —</option>

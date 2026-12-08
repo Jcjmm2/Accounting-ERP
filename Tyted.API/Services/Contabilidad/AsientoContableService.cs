@@ -873,7 +873,7 @@ public class AsientoContableService
     /// Los comprobantes legados (ej: COMP-261007143055) no alteran la secuencia porque
     /// su sufijo no es numérico.
     /// </summary>
-    private async Task<string> GenerarNumeroComprobanteAsync(int empresaId, DateTime fechaComprobante)
+    internal async Task<string> GenerarNumeroComprobanteAsync(int empresaId, DateTime fechaComprobante)
     {
         var prefijo = fechaComprobante.ToString("yyMM", CultureInfo.InvariantCulture);
 

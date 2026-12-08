@@ -18,7 +18,7 @@ import ModalConsultaEdicionDocFiscal from './ModalConsultaEdicionDocFiscal';
 import { controlFiscal, labelFiscal } from '../../components/Fiscal/fiscalFormStyles';
 
 export default function RegistroComprasFiscal() {
-  const { empresaActiva, periodoActivo, tasa } = useContext(ConfigContext);
+  const { empresaActiva, periodoActivo, tasa, periodos } = useContext(ConfigContext);
 
   // --- DATOS DEL LIBRO ---
   const libro = useLibroCompras();
@@ -486,6 +486,7 @@ export default function RegistroComprasFiscal() {
         docWrapper={docConsultaEdicion}
         proveedores={proveedores}
         conceptosGasto={altaGasto.conceptosGasto || []}
+        periodos={periodos || []}
         retencionIva={retIvaModal}
         retencionIslr={retIslrModal}
         onCerrar={() => setDocConsultaEdicion(null)}

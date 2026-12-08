@@ -71,6 +71,11 @@ namespace Tyted.API.Models
         // Tasa de IVA (se mantiene)
         [Column(TypeName = "decimal(18, 2)")] // Permite números como 16.00, 100.00, etc.
         public decimal TasaIVA { get; set; }
+
+        [StringLength(60)]
+        public string? NumeroLote { get; set; }
+
+        public DateTime? FechaVencimiento { get; set; }
          
 
 

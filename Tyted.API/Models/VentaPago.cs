@@ -33,5 +33,10 @@ namespace Tyted.API.Models
         [Required]
         [Column(TypeName = "decimal(18,4)")]
         public decimal TasaDeCambio { get; set; } // Tasa usada en este pago específico
+
+        public int? CuentaBancariaId { get; set; }
+
+        [StringLength(100)]
+        public string? Referencia { get; set; }
     }
 }

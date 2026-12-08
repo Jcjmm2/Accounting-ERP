@@ -25,8 +25,9 @@ const Proveedores = () => {
     });
 
     useEffect(() => {
-        cargarProveedores();
-    }, []);
+        if (empresaId > 0) cargarProveedores();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [empresaId]);
 
     const cargarProveedores = async (termino = "") => {
         try {

@@ -15,10 +15,13 @@ import Compras from './components/Compras';
 import Proveedores from './components/Proveedores';
 import Reportes from './components/Reportes';
 import CuentasPorCobrar from './components/CuentasPorCobrar';
+import CuentasPorPagar from './components/CuentasPorPagar';
 import Usuarios from './components/Usuarios';
 import ConfiguracionEmpresa from './components/ConfiguracionEmpresa';
 import Clientes from './components/Clientes';
 import Medicos from './components/Medicos';
+import LiquidacionesMedicos from './components/LiquidacionesMedicos';
+import Bancos from './components/Bancos';
 import Pedidos from './components/Pedidos';
 import ModuloContable from './Pages/Contabilidad/ModuloContable';
 import RegistroVentasFiscal from './Pages/Fiscal/RegistroVentasFiscal';
@@ -36,6 +39,7 @@ const GRUPOS_MENU = [
       { id: 'pos', icono: '🛒', label: 'Punto de Venta' },
       { id: 'facturacion-clinica', icono: '🏥', label: 'Facturación Clínica' },
       { id: 'medicos', icono: '🩺', label: 'Médicos' },
+      { id: 'honorarios-medicos', icono: '💼', label: 'Honorarios Médicos' },
       { id: 'cxc', icono: '📋', label: 'Cuentas por Cobrar' },
       { id: 'clientes', icono: '👩‍💼', label: 'Clientes' },
       { id: 'pedidos', icono: '🥫', label: 'Pedidos' },
@@ -55,6 +59,7 @@ const GRUPOS_MENU = [
     titulo: 'COMPRAS',
     items: [
       { id: 'compras', icono: '🧾', label: 'Compras / Notas' },
+      { id: 'cxp', icono: '💳', label: 'Cuentas por Pagar' },
       { id: 'proveedores', icono: '🤝', label: 'Proveedores' },
     ],
   },
@@ -63,6 +68,7 @@ const GRUPOS_MENU = [
     titulo: 'CONTABILIDAD',
     items: [
       { id: 'contabilidad', icono: '📒', label: 'Contabilidad' },
+      { id: 'bancos', icono: '🏦', label: 'Bancos y Conciliación' },
     ],
   },
   {
@@ -97,15 +103,15 @@ const GRUPOS_MENU = [
 const MODULOS_POR_PERFIL = {
   CONTABLE: [
     'clientes', 'proveedores',
-    'contabilidad',
+    'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
   ],
   ERP_CLINICA: [
-    'dashboard', 'facturacion-clinica', 'medicos', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
+    'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
     'productos', 'categorias', 'inventario',
-    'compras', 'proveedores',
-    'contabilidad',
+    'compras', 'cxp', 'proveedores',
+    'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
   ]
@@ -121,18 +127,18 @@ const VISTAS_POR_ROL = {
   // Contador externo o interno: auditoría contable-fiscal; en ERP_CLINICA sólo
   // lectura sobre operativos (dashboard, cxc, inventario, compras).
   Contador: [
-    'dashboard', 'cxc', 'clientes', 'inventario', 'compras', 'proveedores',
-    'contabilidad',
+    'dashboard', 'cxc', 'honorarios-medicos', 'clientes', 'inventario', 'compras', 'cxp', 'proveedores',
+    'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa'
   ],
 
   // Gerente/administrador de la clínica: control total administrativo-contable.
   AdminEmpresa: [
-    'dashboard', 'facturacion-clinica', 'medicos', 'pos', 'cxc', 'clientes',
+    'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'pos', 'cxc', 'clientes',
     'productos', 'categorias', 'inventario',
-    'compras', 'proveedores',
-    'contabilidad',
+    'compras', 'cxp', 'proveedores',
+    'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
   ],
@@ -141,12 +147,12 @@ const VISTAS_POR_ROL = {
   FacturacionCaja: ['facturacion-clinica', 'medicos', 'pos', 'cxc', 'clientes', 'productos', 'tasa'],
 
   // Farmacia/depósito/compras.
-  AlmacenCompras: ['productos', 'categorias', 'inventario', 'compras', 'proveedores'],
+  AlmacenCompras: ['productos', 'categorias', 'inventario', 'compras', 'cxp', 'proveedores'],
 
   // Auditor/comisario: revisión y control sin alterar registros.
   Auditor: [
-    'dashboard', 'cxc', 'inventario', 'compras',
-    'contabilidad', 'ventas-fiscal', 'compras-fiscal', 'forma30', 'declaraciones-seniat',
+    'dashboard', 'cxc', 'honorarios-medicos', 'inventario', 'compras', 'cxp',
+    'contabilidad', 'bancos', 'ventas-fiscal', 'compras-fiscal', 'forma30', 'declaraciones-seniat',
     'reportes'
   ]
 };
@@ -307,13 +313,16 @@ function App() {
       case 'pos': return <POS />;
       case 'facturacion-clinica': return <FacturacionClinica />;
       case 'medicos': return <Medicos />;
+      case 'honorarios-medicos': return <LiquidacionesMedicos />;
       case 'pedidos': return <Pedidos />;
       case 'productos': return <Productos />;
       case 'categorias': return <Categorias />;
       case 'inventario': return <Inventario />;
       case 'compras': return <Compras />;
+      case 'cxp': return <CuentasPorPagar />;
       case 'proveedores': return <Proveedores />;
       case 'cxc': return <CuentasPorCobrar />;
+      case 'bancos': return <Bancos />;
       case 'reportes': return <Reportes />;
       case 'tasa': return <TasaDeCambio />;
       case 'usuarios': return <Usuarios />;

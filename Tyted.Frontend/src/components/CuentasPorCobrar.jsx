@@ -3,9 +3,14 @@ import { ConfigContext } from '../Context/ConfigContext';
 
 const CuentasPorCobrar = () => {
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
+    const empresaId = Number(empresaActiva?.id ?? 1);
     const [cuentas, setCuentas] = useState([]);
     const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
-    const [cuentaContableId, setCuentaContableId] = useState(null);
+    const [cuentasBancarias, setCuentasBancarias] = useState([]);
+    const [cuentaContableId, setCuentaContableId] = useState('');
+    const [cuentaBancariaId, setCuentaBancariaId] = useState('');
+    const [referencia, setReferencia] = useState('');
+    const [metodoPago, setMetodoPago] = useState('Transferencia');
     const [loading, setLoading] = useState(true);
     
     // Estado para el modal de abono
@@ -24,18 +29,25 @@ const CuentasPorCobrar = () => {
     };
 
     useEffect(() => {
-        cargarCuentas();
-    }, []);
+        if (empresaId > 0) cargarCuentas();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [empresaId]);
 
     const cargarCuentasCajaBanco = async () => {
         try {
-            const res = await fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaActiva?.id ?? 1}`, {
-                headers: getAuthHeaders(false)
-            });
-            if (res.ok) {
-                const data = await res.json();
+            const [resCtas, resBancos] = await Promise.all([
+                fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }),
+                fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { headers: getAuthHeaders(false) })
+            ]);
+            if (resCtas.ok) {
+                const data = await resCtas.json();
                 const lista = Array.isArray(data) ? data : (data?.$values || []);
                 setCuentasCajaBanco(lista.filter(a => String(a.codigoCuenta || '').startsWith('1.1.1')));
+            }
+            if (resBancos.ok) {
+                const dataB = await resBancos.json();
+                const listaB = Array.isArray(dataB) ? dataB : (dataB?.$values || []);
+                setCuentasBancarias(listaB.filter(b => b.activa !== false));
             }
         } catch (e) {
             console.error('No se pudieron cargar las cuentas de caja/banco', e);
@@ -45,14 +57,19 @@ const CuentasPorCobrar = () => {
     useEffect(() => {
         if (seleccionada) {
             cargarCuentasCajaBanco();
+            setCuentaBancariaId('');
+            setCuentaContableId('');
+            setReferencia('');
+            setMetodoPago('Transferencia');
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [seleccionada]);
 
 const cargarCuentas = async () => {
         try {
             setLoading(true);
             
-            const res = await fetch(`${API_URL}/Pagos/cxc/pendientes`, {
+            const res = await fetch(`${API_URL}/Pagos/cxc/pendientes?empresaId=${empresaId}`, {
                 method: 'GET',
                 headers: getAuthHeaders(false) 
             });
@@ -77,13 +94,17 @@ const cargarCuentas = async () => {
 
         const abonoDto = {
             idCuenta: seleccionada.id,
-            // Cuenta de caja/banco (1.1.1.*); null = cuenta por defecto.
             cuentaContableId: cuentaContableId ? Number(cuentaContableId) : null,
-            montoAbonadoMonedaBase: parseFloat(montoAbono) // El backend espera USD
+            cuentaBancariaId: cuentaBancariaId ? Number(cuentaBancariaId) : null,
+            metodoPago,
+            referencia: referencia.trim() || null,
+            notas: referencia.trim() ? `Ref: ${referencia.trim()}` : '',
+            tasaDeCambio: Number(tasa) > 0 ? Number(tasa) : null,
+            montoAbonadoMonedaBase: parseFloat(montoAbono)
         };
 
         try {
-            const res = await fetch(`${API_URL}/Pagos/cxc/abono`, {
+            const res = await fetch(`${API_URL}/Pagos/cxc/abono?empresaId=${empresaId}`, {
                 method: 'POST',
                 headers: getAuthHeaders(true),
                 body: JSON.stringify(abonoDto)
@@ -179,8 +200,29 @@ const cargarCuentas = async () => {
                                 style={{ marginBottom: '15px' }}
                             />
                             
+                            {cuentasBancarias.length > 0 && (
+                                <div style={{ marginBottom: '12px' }}>
+                                    <label>Banco Receptor (Conciliación):</label>
+                                    <select
+                                        value={cuentaBancariaId}
+                                        onChange={(e) => {
+                                            const bId = e.target.value;
+                                            setCuentaBancariaId(bId);
+                                            const b = cuentasBancarias.find(x => String(x.id) === String(bId));
+                                            if (b?.cuentaContableId) setCuentaContableId(String(b.cuentaContableId));
+                                        }}
+                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                    >
+                                        <option value=''>— Seleccione banco (opcional) —</option>
+                                        {cuentasBancarias.map(b => (
+                                            <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
+
                             <div style={{ marginBottom: '12px' }}>
-                                <label>Cuenta Caja/Banco (opcional):</label>
+                                <label>Cuenta Caja/Banco Contable:</label>
                                 <select
                                     value={cuentaContableId || ''}
                                     onChange={(e) => setCuentaContableId(e.target.value)}
@@ -191,6 +233,28 @@ const cargarCuentas = async () => {
                                         <option key={a.id} value={a.id}>{a.codigoCuenta} {a.nombreCuenta}</option>
                                     ))}
                                 </select>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '12px' }}>
+                                <div>
+                                    <label>Método:</label>
+                                    <select value={metodoPago} onChange={(e) => setMetodoPago(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                                        <option value="Transferencia">Transferencia</option>
+                                        <option value="Zelle">Zelle</option>
+                                        <option value="Pago Móvil">Pago Móvil</option>
+                                        <option value="Efectivo">Efectivo</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label>N° Referencia:</label>
+                                    <input
+                                        type="text"
+                                        value={referencia}
+                                        onChange={(e) => setReferencia(e.target.value)}
+                                        placeholder="Ej: 491028"
+                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
+                                    />
+                                </div>
                             </div>
 
                             <div style={{ display: 'flex', gap: '10px' }}>

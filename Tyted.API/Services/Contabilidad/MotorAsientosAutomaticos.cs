@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
 using Tyted.API.Helpers;
@@ -521,12 +523,28 @@ public class MotorAsientosAutomaticos
         var codigoDebe = compra.EsGastoServicio
             ? await ResolverCodigoCuentaAsync(compra.EmpresaId, "GASTOS", _mapping.Gastos)
             : await ResolverCodigoCuentaAsync(compra.EmpresaId, "INVENTARIO", _mapping.Inventario);
-        var codigoHaber = compra.EsCredito
-            ? await ResolverCodigoCuentaAsync(compra.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
-            : await ResolverCodigoCuentaAsync(compra.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
         var faltantes = new List<string>();
         var cuentaDebe = await BuscarCuentaActivaAsync(compra.EmpresaId, codigoDebe, faltantes);
-        var cuentaHaber = await BuscarCuentaActivaAsync(compra.EmpresaId, codigoHaber, faltantes);
+
+        CuentaContable? cuentaHaber = null;
+        if (!compra.EsCredito && compra.CuentaCajaBancoId.HasValue)
+        {
+            cuentaHaber = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == compra.CuentaCajaBancoId.Value && c.EmpresaId == compra.EmpresaId);
+            if (cuentaHaber != null && (!cuentaHaber.Activa || !cuentaHaber.EsMovimiento))
+            {
+                faltantes.Add(cuentaHaber.CodigoCuenta + " - no es una cuenta de movimiento");
+                cuentaHaber = null;
+            }
+        }
+        if (cuentaHaber == null)
+        {
+            var codigoHaber = compra.EsCredito
+                ? await ResolverCodigoCuentaAsync(compra.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
+                : await ResolverCodigoCuentaAsync(compra.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
+            cuentaHaber = await BuscarCuentaActivaAsync(compra.EmpresaId, codigoHaber, faltantes);
+        }
         var cuentaIva = montoIva > 0m
             ? await BuscarCuentaActivaAsync(compra.EmpresaId,
                 await ResolverCodigoCuentaAsync(compra.EmpresaId, "IVA_CREDITO", _mapping.IvaCreditoFiscal), faltantes)
@@ -1314,6 +1332,344 @@ public class MotorAsientosAutomaticos
         };
     }
 
+    /// <summary>
+    /// Comprobante de ABONO/PAGO a Cuenta por Pagar (Proveedores):
+    /// Debe PROVEEDORES | Haber Banco/Caja.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoPagoCxpAsync(
+        CuentaPorPagar cxp, decimal montoBs, int? cuentaBancoCajaId, DateTime fecha, int usuarioId = 1, string? referencia = null)
+    {
+        montoBs = Math.Abs(montoBs);
+        if (montoBs <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Sin monto que contabilizar." };
+
+        var faltantes = new List<string>();
+        var codigoProv = await ResolverCodigoCuentaAsync(cxp.EmpresaId, "PROVEEDORES", _mapping.Proveedores);
+        var cuentaProv = await BuscarCuentaActivaAsync(cxp.EmpresaId, codigoProv, faltantes);
+
+        CuentaContable? cuentaHaber = null;
+        if (cuentaBancoCajaId.HasValue)
+        {
+            cuentaHaber = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == cuentaBancoCajaId.Value && c.EmpresaId == cxp.EmpresaId);
+            if (cuentaHaber != null && (!cuentaHaber.Activa || !cuentaHaber.EsMovimiento))
+            {
+                faltantes.Add(cuentaHaber.CodigoCuenta + " - no es una cuenta de movimiento");
+                cuentaHaber = null;
+            }
+        }
+        if (cuentaHaber == null)
+            cuentaHaber = await BuscarCuentaActivaAsync(cxp.EmpresaId,
+                await ResolverCodigoCuentaAsync(cxp.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
+
+        if (cuentaProv == null || cuentaHaber == null)
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto.",
+                Advertencia = "No se encontró la cuenta PROVEEDORES o la cuenta de caja/banco activa: " + string.Join(", ", faltantes)
+            };
+
+        var periodo = await BuscarPeriodoAbiertoAsync(cxp.EmpresaId, fecha);
+        var refTxt = string.IsNullOrWhiteSpace(referencia) ? string.Empty : $" (Ref. {referencia.Trim()})";
+
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = cxp.EmpresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fecha,
+            Concepto = $"ABONO CXP #{cxp.Id}{refTxt} monto {Math.Round(montoBs, 2):0.00} Bs.",
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = new List<AsientoDetalle>
+            {
+                new() { CuentaContableId = cuentaProv.Id, Debe = montoBs, Haber = 0m, Referencia = referencia ?? string.Empty },
+                new() { CuentaContableId = cuentaHaber.Id, Debe = 0m, Haber = montoBs, Referencia = referencia ?? string.Empty }
+            }
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = montoBs,
+            TotalHaber = montoBs,
+            Mensaje = "Comprobante contable del abono CXP generado."
+        };
+    }
+
+    /// <summary>
+    /// Reversión contable automática al anular una venta (invierte Debe ↔ Haber
+    /// del asiento original, incluyendo cuentas de ingresos, IVA y pasivos de médicos).
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoReversionVentaAsync(Venta venta, int usuarioId = 1)
+    {
+        if (!venta.AsientoContableId.HasValue)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "La venta no tenía asiento contable asociado." };
+
+        var original = await _context.AsientosContables
+            .Include(a => a.Detalles)
+            .FirstOrDefaultAsync(a => a.Id == venta.AsientoContableId.Value && a.EmpresaId == venta.EmpresaId);
+
+        if (original == null || original.Detalles.Count == 0 || string.Equals(original.Estado, "Anulado", StringComparison.OrdinalIgnoreCase))
+            return new MotorAsientosResponse { Generada = false, Mensaje = "No hay comprobante original activo que revertir." };
+
+        var yaExisteReverso = await _context.AsientosContables
+            .AsNoTracking()
+            .AnyAsync(a => a.EmpresaId == venta.EmpresaId
+                && a.Estado != "Anulado"
+                && a.Concepto.Contains($"REVERSO ANULACIÓN VENTA {venta.NumeroFactura}"));
+        if (yaExisteReverso)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "La venta ya tiene comprobante de reversión." };
+
+        var fechaReverso = DateHelper.GetVenezuelaTime();
+        var periodo = await _context.BuscarPeriodoAbiertoAsync(venta.EmpresaId, fechaReverso)
+            ?? await BuscarPeriodoAbiertoAsync(venta.EmpresaId, venta.FechaVenta);
+        var fechaAsiento = ValidacionPeriodoFiscal.FechaDentroDelPeriodo(fechaReverso, periodo);
+
+        var detallesReverso = original.Detalles.Select(d => new AsientoDetalle
+        {
+            CuentaContableId = d.CuentaContableId,
+            Debe = d.Haber,
+            Haber = d.Debe,
+            Referencia = d.Referencia
+        }).ToList();
+
+        var concepto = $"REVERSO ANULACIÓN VENTA {venta.NumeroFactura} (Comp. {original.NumeroComprobante})";
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = venta.EmpresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fechaAsiento,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = detallesReverso
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = asiento.TotalDebe,
+            TotalHaber = asiento.TotalHaber,
+            Mensaje = "Asiento de reversión de venta generado."
+        };
+    }
+
+    /// <summary>
+    /// Asiento al liquidar honorarios de un médico (retiene comisión clínica e ISLR):
+    /// Debe Pasivo Médico (Comisión + ISLR) | Haber Ingresos Clínica (Comisión) + Haber ISLR Retenido por Pagar.
+    /// Deja en la cuenta pasivo del médico exactamente el neto a pagar.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoLiquidacionMedicoAsync(
+        LiquidacionMedico liq, Medico medico, int usuarioId = 1)
+    {
+        var montoComision = Math.Round(liq.MontoComisionClinicaBs, 2);
+        var montoIslr = Math.Round(liq.MontoIslrRetenidoBs, 2);
+        var totalDescuento = Math.Round(montoComision + montoIslr, 2);
+        if (totalDescuento <= 0.005m)
+            return new MotorAsientosResponse { Generada = true, Mensaje = "Liquidación sin comisión ni retención ISLR." };
+
+        var faltantes = new List<string>();
+        var codigoPasivo = !string.IsNullOrWhiteSpace(medico.CuentaContablePasivo)
+            ? medico.CuentaContablePasivo.Trim()
+            : await ResolverCodigoCuentaAsync(liq.EmpresaId, "HONORARIOS_MEDICOS_POR_PAGAR", _mapping.HonorariosMedicosPorPagar);
+
+        var cuentaPasivo = await BuscarCuentaActivaAsync(liq.EmpresaId, codigoPasivo, faltantes);
+        var cuentaIngreso = montoComision > 0.005m
+            ? await BuscarCuentaActivaAsync(liq.EmpresaId,
+                await ResolverCodigoCuentaAsync(liq.EmpresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas), faltantes)
+            : null;
+        var cuentaIslr = montoIslr > 0.005m
+            ? await BuscarCuentaActivaAsync(liq.EmpresaId,
+                await ResolverCodigoCuentaAsync(liq.EmpresaId, "ISLR_RETENIDO", _mapping.IslrRetenidoPorPagar), faltantes)
+            : null;
+
+        if (faltantes.Count > 0 || cuentaPasivo == null)
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto para liquidación médica.",
+                Advertencia = "Faltan cuentas activas: " + string.Join(", ", faltantes)
+            };
+
+        var periodo = await BuscarPeriodoAbiertoAsync(liq.EmpresaId, liq.FechaLiquidacion);
+        var lineas = new List<AsientoDetalle>
+        {
+            new() { CuentaContableId = cuentaPasivo.Id, Debe = totalDescuento, Haber = 0m, Referencia = liq.NumeroLiquidacion }
+        };
+        if (montoComision > 0.005m && cuentaIngreso != null)
+            lineas.Add(new() { CuentaContableId = cuentaIngreso.Id, Debe = 0m, Haber = montoComision, Referencia = liq.NumeroLiquidacion });
+        if (montoIslr > 0.005m && cuentaIslr != null)
+            lineas.Add(new() { CuentaContableId = cuentaIslr.Id, Debe = 0m, Haber = montoIslr, Referencia = liq.NumeroLiquidacion });
+
+        var concepto = $"LIQUIDACIÓN HONORARIOS {liq.NumeroLiquidacion} — {medico.NombreCompleto} (Comisión {montoComision:0.00} Bs, ISLR {montoIslr:0.00} Bs)";
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = liq.EmpresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = liq.FechaLiquidacion,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = lineas
+        });
+
+        liq.AsientoLiquidacionId = asiento.Id;
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = totalDescuento,
+            TotalHaber = totalDescuento,
+            Mensaje = "Asiento de liquidación de honorarios generado."
+        };
+    }
+
+    /// <summary>
+    /// Asiento de pago neto al médico: Debe Pasivo Médico | Haber Banco/Caja.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoPagoMedicoAsync(
+        LiquidacionMedico liq, Medico medico, DateTime fechaPago, int usuarioId = 1)
+    {
+        var montoNeto = Math.Round(liq.NetoAPagarMedicoBs, 2);
+        if (montoNeto <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "El neto a pagar al médico debe ser mayor a cero." };
+
+        var faltantes = new List<string>();
+        var codigoPasivo = !string.IsNullOrWhiteSpace(medico.CuentaContablePasivo)
+            ? medico.CuentaContablePasivo.Trim()
+            : await ResolverCodigoCuentaAsync(liq.EmpresaId, "HONORARIOS_MEDICOS_POR_PAGAR", _mapping.HonorariosMedicosPorPagar);
+        var cuentaPasivo = await BuscarCuentaActivaAsync(liq.EmpresaId, codigoPasivo, faltantes);
+
+        CuentaContable? cuentaBanco = null;
+        if (liq.CuentaContableBancoId.HasValue)
+        {
+            cuentaBanco = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == liq.CuentaContableBancoId.Value && c.EmpresaId == liq.EmpresaId);
+            if (cuentaBanco != null && (!cuentaBanco.Activa || !cuentaBanco.EsMovimiento))
+            {
+                faltantes.Add(cuentaBanco.CodigoCuenta + " - no es una cuenta de movimiento");
+                cuentaBanco = null;
+            }
+        }
+        if (cuentaBanco == null)
+            cuentaBanco = await BuscarCuentaActivaAsync(liq.EmpresaId,
+                await ResolverCodigoCuentaAsync(liq.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
+
+        if (faltantes.Count > 0 || cuentaPasivo == null || cuentaBanco == null)
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto para pago médico.",
+                Advertencia = "Faltan cuentas activas: " + string.Join(", ", faltantes)
+            };
+
+        var periodo = await BuscarPeriodoAbiertoAsync(liq.EmpresaId, fechaPago);
+        var concepto = $"PAGO HONORARIOS {liq.NumeroLiquidacion} — {medico.NombreCompleto} (Ref. {liq.ReferenciaPago ?? "-"})";
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = liq.EmpresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fechaPago,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = new List<AsientoDetalle>
+            {
+                new() { CuentaContableId = cuentaPasivo.Id, Debe = montoNeto, Haber = 0m, Referencia = liq.ReferenciaPago ?? liq.NumeroLiquidacion },
+                new() { CuentaContableId = cuentaBanco.Id, Debe = 0m, Haber = montoNeto, Referencia = liq.ReferenciaPago ?? liq.NumeroLiquidacion }
+            }
+        });
+
+        liq.AsientoPagoId = asiento.Id;
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = montoNeto,
+            TotalHaber = montoNeto,
+            Mensaje = "Asiento de pago al médico generado."
+        };
+    }
+
+    /// <summary>
+    /// Asiento contable para movimiento bancario directo (nota de débito/comisión/IGTF o nota de crédito/transferencia).
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoMovimientoBancarioAsync(
+        int empresaId,
+        int cuentaContableBancoId,
+        int cuentaContableContrapartidaId,
+        bool esIngresoBanco,
+        decimal montoBs,
+        DateTime fecha,
+        string concepto,
+        string? referencia,
+        int usuarioId = 1)
+    {
+        montoBs = Math.Round(Math.Abs(montoBs), 2);
+        if (montoBs <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "El monto debe ser mayor a cero." };
+
+        var periodo = await BuscarPeriodoAbiertoAsync(empresaId, fecha);
+        var refTxt = referencia ?? string.Empty;
+
+        var detalles = esIngresoBanco
+            ? new List<AsientoDetalle>
+            {
+                new() { CuentaContableId = cuentaContableBancoId, Debe = montoBs, Haber = 0m, Referencia = refTxt },
+                new() { CuentaContableId = cuentaContableContrapartidaId, Debe = 0m, Haber = montoBs, Referencia = refTxt }
+            }
+            : new List<AsientoDetalle>
+            {
+                new() { CuentaContableId = cuentaContableContrapartidaId, Debe = montoBs, Haber = 0m, Referencia = refTxt },
+                new() { CuentaContableId = cuentaContableBancoId, Debe = 0m, Haber = montoBs, Referencia = refTxt }
+            };
+
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = empresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fecha,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = detalles
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = montoBs,
+            TotalHaber = montoBs,
+            Mensaje = "Comprobante bancario generado."
+        };
+    }
+
     private static decimal MontoBs(decimal montoExt, decimal montoBase, decimal tasa)
         => montoExt != 0m
             ? montoExt
@@ -1409,5 +1765,142 @@ public class MotorAsientosAutomaticos
             ? ValidacionPeriodoFiscal.FechaDentroDelPeriodo(DateHelper.GetVenezuelaTime(), periodo)
             : fechaEmision;
         return (periodo, fecha);
+    }
+
+    /// <summary>
+    /// Sincroniza la fecha y el periodo contable del asiento automático de una COMPRA
+    /// cuando el usuario corrige la fecha de emisión o su periodo de imputación, sin
+    /// anular el comprobante ni marcarlo como modificado manualmente.
+    /// </summary>
+    public Task<MotorAsientosResponse> SincronizarFechaAsientoCompraAsync(Compra compra, int usuarioId = 1)
+        => SincronizarFechaAsientoDocumentoAsync(
+            compra.EmpresaId,
+            compra.AsientoContableId,
+            compra.PeriodoFiscalId,
+            compra.FechaCompra,
+            $"COMPRA {compra.NumeroFactura ?? "(s/n)"}",
+            usuarioId);
+
+    /// <summary>
+    /// Sincroniza la fecha y el periodo contable del asiento automático de un GASTO
+    /// fiscal cuando el usuario corrige la fecha o el periodo de imputación.
+    /// </summary>
+    public Task<MotorAsientosResponse> SincronizarFechaAsientoGastoAsync(Gasto gasto, int usuarioId = 1)
+        => SincronizarFechaAsientoDocumentoAsync(
+            gasto.EmpresaId,
+            gasto.AsientoContableId,
+            gasto.PeriodoFiscalId,
+            gasto.Fecha,
+            $"GASTO {gasto.NumeroFactura ?? gasto.Concepto}",
+            usuarioId);
+
+    private async Task<MotorAsientosResponse> SincronizarFechaAsientoDocumentoAsync(
+        int empresaId,
+        int? asientoContableId,
+        int? periodoFiscalId,
+        DateTime fechaEmision,
+        string origenDescripcion,
+        int usuarioId)
+    {
+        if (!asientoContableId.HasValue)
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "El documento no posee comprobante contable vinculado."
+            };
+        }
+
+        var asiento = await _context.AsientosContables
+            .FirstOrDefaultAsync(a => a.Id == asientoContableId.Value && a.EmpresaId == empresaId);
+
+        if (asiento == null || string.Equals(asiento.Estado, "Anulado", StringComparison.OrdinalIgnoreCase))
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "El comprobante contable vinculado no existe o está anulado."
+            };
+        }
+
+        var periodoActual = await _context.PeriodosContables
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == asiento.PeriodoContableId && p.EmpresaId == empresaId);
+
+        if (periodoActual != null &&
+            (periodoActual.Cerrado || string.Equals(periodoActual.Estado, "Cerrado", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException(
+                $"No se puede sincronizar la fecha porque el periodo contable «{periodoActual.Nombre}» del comprobante {asiento.NumeroComprobante} está CERRADO.");
+        }
+
+        var periodoDestino = periodoFiscalId.HasValue
+            ? await _context.ResolverPeriodoImputacionAsync(empresaId, periodoFiscalId, fechaEmision, origenDescripcion)
+            : await BuscarPeriodoAbiertoAsync(empresaId, fechaEmision);
+
+        if (fechaEmision.Date > periodoDestino.FechaFin.Date)
+        {
+            throw new InvalidOperationException(
+                $"La fecha de emisión {fechaEmision:dd/MM/yyyy} no puede ser posterior al cierre del periodo contable «{periodoDestino.Nombre}».");
+        }
+
+        var fechaContable = (fechaEmision.Date >= periodoDestino.FechaInicio.Date && fechaEmision.Date <= periodoDestino.FechaFin.Date)
+            ? fechaEmision.Date
+            : ValidacionPeriodoFiscal.FechaDentroDelPeriodo(asiento.FechaComprobante, periodoDestino);
+
+        var numeroAnterior = asiento.NumeroComprobante;
+        var fechaAnterior = asiento.FechaComprobante;
+        var prefijoAnterior = fechaAnterior.ToString("yyMM", CultureInfo.InvariantCulture);
+        var prefijoNuevo = fechaContable.ToString("yyMM", CultureInfo.InvariantCulture);
+
+        if (!string.Equals(prefijoAnterior, prefijoNuevo, StringComparison.Ordinal))
+            asiento.NumeroComprobante = await _asientos.GenerarNumeroComprobanteAsync(empresaId, fechaContable);
+
+        asiento.PeriodoContableId = periodoDestino.Id;
+        asiento.FechaComprobante = fechaContable;
+
+        var tagEmision = $" (Emisión: {fechaEmision:dd/MM/yyyy})";
+        var conceptoActual = asiento.Concepto ?? string.Empty;
+        if (Regex.IsMatch(conceptoActual, @"\s*\(Emisión:\s*\d{2}/\d{2}/\d{4}\)"))
+        {
+            conceptoActual = Regex.Replace(conceptoActual, @"\s*\(Emisión:\s*\d{2}/\d{2}/\d{4}\)", tagEmision);
+        }
+        else if (fechaEmision.Date < periodoDestino.FechaInicio.Date)
+        {
+            conceptoActual += tagEmision;
+        }
+        asiento.Concepto = conceptoActual.Length > 500 ? conceptoActual[..500] : conceptoActual;
+        asiento.FechaUltimaModificacion = DateTime.Now;
+
+        var usuarioNombre = await _context.Usuarios
+            .AsNoTracking()
+            .Where(u => u.Id == usuarioId)
+            .Select(u => u.Username)
+            .FirstOrDefaultAsync() ?? "Sistema";
+
+        var cambioNumero = numeroAnterior != asiento.NumeroComprobante
+            ? $" Comprobante renumerado: {numeroAnterior} -> {asiento.NumeroComprobante}."
+            : string.Empty;
+
+        _context.AuditoriasContables.Add(new AuditoriaContable
+        {
+            Fecha = DateTime.Now,
+            Usuario = usuarioNombre,
+            Accion = "Sincronización de fecha",
+            Detalle = $"Fecha actualizada desde {origenDescripcion}: {fechaAnterior:dd/MM/yyyy} -> {asiento.FechaComprobante:dd/MM/yyyy} (Emisión: {fechaEmision:dd/MM/yyyy}).{cambioNumero}",
+            AsientoContableId = asiento.Id
+        });
+
+        await _context.SaveChangesAsync();
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = asiento.TotalDebe,
+            TotalHaber = asiento.TotalHaber,
+            Mensaje = "Fecha del comprobante contable sincronizada correctamente."
+        };
     }
 }

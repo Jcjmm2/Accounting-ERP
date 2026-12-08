@@ -247,8 +247,8 @@ namespace Tyted.API.Controllers
 
             try
             {
-                await _ventaService.AnularVentaAsync(id);
-                return Ok(new { message = "Venta anulada y stock devuelto al inventario con éxito." });
+                await _ventaService.AnularVentaAsync(id, await ObtenerUsuarioIdAsync());
+                return Ok(new { message = "Venta anulada, stock devuelto y comprobante revertido con éxito." });
             }
             catch (Exception ex)
             {
@@ -691,8 +691,10 @@ namespace Tyted.API.Controllers
         public string? NumeroControl { get; set; }
         /// <summary>N° de factura/documento (editable siempre).</summary>
         public string? NumeroFactura { get; set; }
-        /// <summary>Fecha del documento (editable solo si aún no está contabilizado).</summary>
+        /// <summary>Fecha del documento (editable incluso si está contabilizado, sincronizando el asiento si corresponde).</summary>
         public DateTime? Fecha { get; set; }
+        /// <summary>Periodo contable de imputación fiscal (opcional).</summary>
+        public int? PeriodoFiscalId { get; set; }
         /// <summary>Proveedor (editable solo si aún no está contabilizado).</summary>
         public int? ProveedorId { get; set; }
     }

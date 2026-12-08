@@ -26,6 +26,8 @@ const Compras = () => {
     const [proveedores, setProveedores] = useState([]);
     const [productosMaster, setProductosMaster] = useState([]);
     const [tasasReferencia, setTasasReferencia] = useState([]);
+    const [cuentasBancarias, setCuentasBancarias] = useState([]);
+    const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
 
     // Flujo y parámetros monetarios
     const [paso, setPaso] = useState(1);
@@ -46,6 +48,11 @@ const Compras = () => {
         numeroControl: '',
         fechaEmision: hoyISO,
         aplicaLibroCompras: true,
+        esCredito: true,
+        fechaVencimiento: new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0],
+        cuentaBancariaId: '',
+        cuentaCajaBancoId: '',
+        referenciaPago: '',
         porcentajeRetencionIva: 0, // 0, 75, 100
         aplicaIgtf: false,
         detalles: []
@@ -55,7 +62,9 @@ const Compras = () => {
     const [productoEdicion, setProductoEdicion] = useState({
         idProductoUnidad: '',
         cantidad: 1,
-        costoUnitario: ''
+        costoUnitario: '',
+        numeroLote: '',
+        fechaVencimiento: ''
     });
     const [busquedaTexto, setBusquedaTexto] = useState('');
     const [sugerencias, setSugerencias] = useState([]);
@@ -97,10 +106,22 @@ useEffect(() => {
 
     const cargarDatosIniciales = async () => {
         try {
-            const [resProv, resProd] = await Promise.all([
+            const [resProv, resProd, resCtas, resBancos] = await Promise.all([
                 fetch(`${API_URL}/Proveedores?empresaId=${empresaId}`, { method: 'GET', headers: getAuthHeaders(false) }),
-                fetch(`${API_URL}/Productos?empresaId=${empresaId}&soloInventariables=true`, { method: 'GET', headers: getAuthHeaders(false) })
+                fetch(`${API_URL}/Productos?empresaId=${empresaId}&soloInventariables=true`, { method: 'GET', headers: getAuthHeaders(false) }),
+                fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaId}`, { method: 'GET', headers: getAuthHeaders(false) }),
+                fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { method: 'GET', headers: getAuthHeaders(false) }).catch(() => ({ ok: false }))
             ]);
+            if (resCtas.ok) {
+                const ctas = await resCtas.json();
+                const listaCtas = Array.isArray(ctas) ? ctas : (ctas?.$values || []);
+                setCuentasCajaBanco(listaCtas.filter(c => String(c.codigoCuenta || '').startsWith('1.1.1')));
+            }
+            if (resBancos.ok) {
+                const bData = await resBancos.json();
+                const listaB = Array.isArray(bData) ? bData : (bData?.$values || []);
+                setCuentasBancarias(listaB.filter(b => b.activa !== false));
+            }
 
             if (resProv.ok) {
                 const provData = await resProv.json();
@@ -270,12 +291,14 @@ const handleBusquedaChange = (texto) => {
             nuevosDetalles.push({
                 idProductoUnidad: Number(productoEdicion.idProductoUnidad),
                 cantidad: cant,
-                costoUnitario: costo
+                costoUnitario: costo,
+                numeroLote: (productoEdicion.numeroLote || '').trim(),
+                fechaVencimiento: productoEdicion.fechaVencimiento || ''
             });
         }
 
         setCompra({ ...compra, detalles: nuevosDetalles });
-        setProductoEdicion({ idProductoUnidad: '', cantidad: 1, costoUnitario: '' });
+        setProductoEdicion({ idProductoUnidad: '', cantidad: 1, costoUnitario: '', numeroLote: '', fechaVencimiento: '' });
         setBusquedaTexto('');
         inputBuscadorRef.current?.focus();
     };
@@ -300,6 +323,11 @@ const handleBusquedaChange = (texto) => {
             numeroControl: '',
             fechaEmision: hoyISO,
             aplicaLibroCompras: true,
+            esCredito: true,
+            fechaVencimiento: new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0],
+            cuentaBancariaId: '',
+            cuentaCajaBancoId: '',
+            referenciaPago: '',
             porcentajeRetencionIva: 0,
             aplicaIgtf: false,
             detalles: []
@@ -379,7 +407,9 @@ const handleBusquedaChange = (texto) => {
                 SubtotalLineaMonedaExt: subtotalExt,
                 TotalLineaMonedaExt: totalExt,
                 IvaLineaMonedaExt: ivaExt,
-                TasaIVA: porcentajeIva
+                TasaIVA: porcentajeIva,
+                NumeroLote: d.numeroLote ? String(d.numeroLote).trim() : null,
+                FechaVencimiento: d.fechaVencimiento ? new Date(d.fechaVencimiento + 'T12:00:00').toISOString() : null
             });
 
             // 2. VALORES DE REPOSICIÓN PARA FIJAR PRECIOS DE VENTA (Paso 2)
@@ -424,6 +454,11 @@ const compraParaEnviar = {
             TotalMonedaExt: round2(detallesCalculados.reduce((acc, cur) => acc + cur.TotalLineaMonedaExt, 0)),
 
             AplicaLibroCompras: Boolean(compra.aplicaLibroCompras),
+            EsCredito: Boolean(compra.esCredito),
+            FechaVencimiento: compra.esCredito && compra.fechaVencimiento ? new Date(compra.fechaVencimiento + 'T12:00:00').toISOString() : null,
+            CuentaBancariaId: !compra.esCredito && compra.cuentaBancariaId ? Number(compra.cuentaBancariaId) : null,
+            CuentaCajaBancoId: !compra.esCredito && compra.cuentaCajaBancoId ? Number(compra.cuentaCajaBancoId) : null,
+            ReferenciaPago: !compra.esCredito && compra.referenciaPago?.trim() ? compra.referenciaPago.trim() : null,
             PorcentajeRetencionIva: num(compra.porcentajeRetencionIva),
             AplicaIgtf: Boolean(compra.aplicaIgtf),
             MontoIgtfPagado: convertirAUsd(igtfDoc)
@@ -751,6 +786,28 @@ return (
                                 </button>
                             </div>
 
+                            <div style={{ display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
+                                <div style={{ flex: '1 1 160px' }}>
+                                    <label style={{ fontSize: '0.72rem', fontWeight: 'bold', color: '#475569' }}>N° Lote (Opcional)</label>
+                                    <input
+                                        type="text"
+                                        placeholder="Ej: L-2026A"
+                                        value={productoEdicion.numeroLote || ''}
+                                        onChange={(e) => setProductoEdicion({ ...productoEdicion, numeroLote: e.target.value.toUpperCase() })}
+                                        style={{ width: '100%', padding: '7px', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+                                    />
+                                </div>
+                                <div style={{ flex: '1 1 160px' }}>
+                                    <label style={{ fontSize: '0.72rem', fontWeight: 'bold', color: '#475569' }}>Fecha Vencimiento (Medicina)</label>
+                                    <input
+                                        type="date"
+                                        value={productoEdicion.fechaVencimiento || ''}
+                                        onChange={(e) => setProductoEdicion({ ...productoEdicion, fechaVencimiento: e.target.value })}
+                                        style={{ width: '100%', padding: '6px', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+                                    />
+                                </div>
+                            </div>
+
                             {costoEnEdicion > 0 && (
                                 <div style={{
                                     marginTop: '10px', padding: '8px 12px', backgroundColor: '#f0fdf4',
@@ -917,6 +974,68 @@ return (
                         />
 
                         <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '10px', marginBottom: '12px' }}>
+                            <label style={{ fontSize: '0.78rem', fontWeight: 'bold', display: 'block', marginBottom: '4px' }}>Condición de Pago</label>
+                            <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setCompra({ ...compra, esCredito: true })}
+                                    style={{ flex: 1, padding: '7px', borderRadius: '5px', border: '1px solid #cbd5e1', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem', background: compra.esCredito ? '#d97706' : '#fff', color: compra.esCredito ? '#fff' : '#334155' }}
+                                >
+                                    Crédito (CxP)
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setCompra({ ...compra, esCredito: false })}
+                                    style={{ flex: 1, padding: '7px', borderRadius: '5px', border: '1px solid #cbd5e1', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem', background: !compra.esCredito ? '#059669' : '#fff', color: !compra.esCredito ? '#fff' : '#334155' }}
+                                >
+                                    Contado
+                                </button>
+                            </div>
+
+                            {compra.esCredito ? (
+                                <div style={{ marginBottom: '8px' }}>
+                                    <label style={{ fontSize: '0.74rem', fontWeight: 'bold', color: '#475569', display: 'block', marginBottom: '3px' }}>Fecha Vencimiento CxP</label>
+                                    <input
+                                        type="date"
+                                        value={compra.fechaVencimiento || ''}
+                                        onChange={(e) => setCompra({ ...compra, fechaVencimiento: e.target.value })}
+                                        style={{ width: '100%', padding: '7px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '0.84rem' }}
+                                    />
+                                </div>
+                            ) : (
+                                <div style={{ marginBottom: '8px', display: 'grid', gap: '6px' }}>
+                                    {cuentasBancarias.length > 0 && (
+                                        <select
+                                            value={compra.cuentaBancariaId || ''}
+                                            onChange={(e) => {
+                                                const bId = e.target.value;
+                                                const b = cuentasBancarias.find(x => String(x.id) === String(bId));
+                                                setCompra({ ...compra, cuentaBancariaId: bId, cuentaCajaBancoId: b?.cuentaContableId ? String(b.cuentaContableId) : compra.cuentaCajaBancoId });
+                                            }}
+                                            style={{ width: '100%', padding: '7px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '0.82rem' }}
+                                        >
+                                            <option value="">-- Banco emisor (opcional) --</option>
+                                            {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
+                                        </select>
+                                    )}
+                                    <select
+                                        value={compra.cuentaCajaBancoId || ''}
+                                        onChange={(e) => setCompra({ ...compra, cuentaCajaBancoId: e.target.value })}
+                                        style={{ width: '100%', padding: '7px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '0.82rem' }}
+                                    >
+                                        <option value="">-- Caja por defecto (1.1.1) --</option>
+                                        {cuentasCajaBanco.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
+                                    </select>
+                                    <input
+                                        type="text"
+                                        placeholder="N° Referencia de pago (opcional)"
+                                        value={compra.referenciaPago || ''}
+                                        onChange={(e) => setCompra({ ...compra, referenciaPago: e.target.value })}
+                                        style={{ width: '100%', padding: '7px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '0.82rem' }}
+                                    />
+                                </div>
+                            )}
+
                             <label style={{ fontSize: '0.78rem', fontWeight: 'bold', display: 'block', marginBottom: '4px' }}>Retención IVA (Contrib. Especial)</label>
                             <select
                                 value={compra.porcentajeRetencionIva}

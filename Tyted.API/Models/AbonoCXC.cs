@@ -16,5 +16,8 @@ namespace Tyted.API.Models
 
         public string MetodoPago { get; set; } // Efectivo, Zelle, Transferencia
         public string Notas { get; set; }
+        public int? CuentaBancariaId { get; set; }
+        [StringLength(100)]
+        public string? Referencia { get; set; }
     }
 }

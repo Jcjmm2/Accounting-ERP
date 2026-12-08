@@ -1,0 +1,495 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Tyted.API.Data;
+using Tyted.API.Helpers;
+using Tyted.API.Models;
+using Tyted.API.Services;
+
+namespace Tyted.API.Controllers
+{
+    [Route("api/[controller]")]
+    [ApiController]
+    [Authorize]
+    public class LiquidacionesMedicosController : ControllerBase
+    {
+        private readonly TytedContext _context;
+        private readonly EmpresaAccessService _access;
+        private readonly MotorAsientosAutomaticos _motor;
+        private readonly BancosService _bancos;
+
+        public LiquidacionesMedicosController(
+            TytedContext context,
+            EmpresaAccessService access,
+            MotorAsientosAutomaticos motor,
+            BancosService bancos)
+        {
+            _context = context;
+            _access = access;
+            _motor = motor;
+            _bancos = bancos;
+        }
+
+        [HttpGet("pendientes")]
+        public async Task<IActionResult> GetHonorariosPendientes(
+            [FromQuery] int empresaId,
+            [FromQuery] int? medicoId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            var liquidadosIds = await _context.LiquidacionesMedicosDetalles
+                .AsNoTracking()
+                .Include(d => d.LiquidacionMedico)
+                .Where(d => d.LiquidacionMedico != null
+                    && d.LiquidacionMedico.EmpresaId == empresaId
+                    && d.LiquidacionMedico.Estado != "Anulada")
+                .Select(d => d.VentaDetalleId)
+                .ToListAsync();
+
+            var query = _context.VentasDetalle
+                .AsNoTracking()
+                .Include(d => d.Venta)
+                    .ThenInclude(v => v!.Cliente)
+                .Include(d => d.Producto)
+                .Where(d => d.EsCuentaDeTerceros
+                    && d.MedicoId.HasValue
+                    && d.Venta != null
+                    && d.Venta.EmpresaId == empresaId
+                    && !d.Venta.IsAnulada
+                    && !liquidadosIds.Contains(d.IdDetalle));
+
+            if (medicoId.HasValue && medicoId.Value > 0)
+                query = query.Where(d => d.MedicoId == medicoId.Value);
+
+            var detalles = await query
+                .OrderBy(d => d.Venta!.FechaVenta)
+                .ThenBy(d => d.IdDetalle)
+                .ToListAsync();
+
+            var medicosDict = await _context.Medicos
+                .AsNoTracking()
+                .Where(m => m.EmpresaId == empresaId)
+                .ToDictionaryAsync(m => m.Id);
+
+            var ventaIds = detalles.Select(d => d.VentaId).Distinct().ToList();
+            var cxcDict = await _context.CuentasPorCobrar
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId && ventaIds.Contains(c.VentaId))
+                .ToDictionaryAsync(c => c.VentaId);
+
+            var items = detalles.Select(d =>
+            {
+                var v = d.Venta!;
+                medicosDict.TryGetValue(d.MedicoId!.Value, out var med);
+
+                string estatusCobro = "Contado";
+                if (v.EsCredito)
+                {
+                    if (cxcDict.TryGetValue(v.VentaId, out var cxc))
+                        estatusCobro = string.Equals(cxc.Estado, "Pagada", StringComparison.OrdinalIgnoreCase)
+                            ? "CxC Cobrada"
+                            : "CxC Pendiente";
+                    else
+                        estatusCobro = "CxC Pendiente";
+                }
+
+                var pctComision = d.PorcentajeComisionClinica > 0m
+                    ? d.PorcentajeComisionClinica
+                    : (med?.PorcentajeComisionClinica ?? 0m);
+
+                var rawBrutoUsd = d.SubtotalLineaMonedaBase > 0m ? d.SubtotalLineaMonedaBase : d.TotalLineaMonedaBase;
+                var rawBrutoBs = d.SubtotalLineaMonedaExt > 0m ? d.SubtotalLineaMonedaExt : d.TotalLineaMonedaExt;
+                var brutoUsd = Math.Round(rawBrutoUsd, 2);
+                var brutoBs = rawBrutoBs > 0m
+                    ? Math.Round(rawBrutoBs, 2)
+                    : Math.Round(brutoUsd * (v.TasaDeCambio > 0m ? v.TasaDeCambio : 1m), 2);
+
+                var comUsd = Math.Round(brutoUsd * (pctComision / 100m), 2);
+                var comBs = Math.Round(brutoBs * (pctComision / 100m), 2);
+
+                return new
+                {
+                    ventaDetalleId = d.IdDetalle,
+                    ventaId = v.VentaId,
+                    numeroFactura = v.NumeroFactura,
+                    numeroControl = v.NumeroControl,
+                    fechaVenta = v.FechaVenta,
+                    paciente = v.Paciente,
+                    clienteNombre = v.Cliente?.Nombre ?? string.Empty,
+                    esCredito = v.EsCredito,
+                    estatusCobro,
+                    medicoId = d.MedicoId.Value,
+                    medicoNombre = med?.NombreCompleto ?? d.MedicoNombre ?? "Médico",
+                    medicoRif = med?.Rif ?? d.MedicoRif ?? string.Empty,
+                    cuentaContablePasivo = !string.IsNullOrWhiteSpace(med?.CuentaContablePasivo) ? med!.CuentaContablePasivo : "2.1.1.1.08",
+                    descripcion = d.Producto?.Descripcion ?? d.DescripcionFiscal ?? d.CodigoProd ?? "Honorario",
+                    porcentajeComisionClinica = pctComision,
+                    montoBrutoUSD = brutoUsd,
+                    montoBrutoBs = brutoBs,
+                    montoComisionUSD = comUsd,
+                    montoComisionBs = comBs,
+                    netoMedicoUSD = Math.Round(brutoUsd - comUsd, 2),
+                    netoMedicoBs = Math.Round(brutoBs - comBs, 2)
+                };
+            }).ToList();
+
+            var resumenPorMedico = items
+                .GroupBy(i => new { i.medicoId, i.medicoNombre, i.medicoRif, i.cuentaContablePasivo })
+                .Select(g => new
+                {
+                    g.Key.medicoId,
+                    g.Key.medicoNombre,
+                    g.Key.medicoRif,
+                    g.Key.cuentaContablePasivo,
+                    cantidadItems = g.Count(),
+                    totalBrutoUSD = Math.Round(g.Sum(x => x.montoBrutoUSD), 2),
+                    totalBrutoBs = Math.Round(g.Sum(x => x.montoBrutoBs), 2),
+                    disponibleCobradoUSD = Math.Round(g.Where(x => x.estatusCobro != "CxC Pendiente").Sum(x => x.netoMedicoUSD), 2),
+                    pendienteCxcUSD = Math.Round(g.Where(x => x.estatusCobro == "CxC Pendiente").Sum(x => x.netoMedicoUSD), 2)
+                })
+                .OrderByDescending(x => x.totalBrutoUSD)
+                .ToList();
+
+            return Ok(new { items, resumenPorMedico });
+        }
+
+        [HttpGet]
+        public async Task<IActionResult> GetLiquidaciones([FromQuery] int empresaId, [FromQuery] int? medicoId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            var query = _context.LiquidacionesMedicos
+                .AsNoTracking()
+                .Include(l => l.Medico)
+                .Include(l => l.Detalles)
+                .Where(l => l.EmpresaId == empresaId);
+
+            if (medicoId.HasValue && medicoId.Value > 0)
+                query = query.Where(l => l.MedicoId == medicoId.Value);
+
+            var lista = await query
+                .OrderByDescending(l => l.FechaLiquidacion)
+                .ThenByDescending(l => l.Id)
+                .ToListAsync();
+
+            return Ok(lista);
+        }
+
+        [HttpPost]
+        public async Task<IActionResult> CrearLiquidacion([FromBody] CrearLiquidacionMedicoDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.MedicoId <= 0)
+                return BadRequest(new { message = "EmpresaId y MedicoId son obligatorios." });
+            if (dto.VentaDetalleIds == null || dto.VentaDetalleIds.Count == 0)
+                return BadRequest(new { message = "Seleccione al menos un honorario pendiente para liquidar." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+
+            var medico = await _context.Medicos
+                .FirstOrDefaultAsync(m => m.Id == dto.MedicoId && m.EmpresaId == dto.EmpresaId);
+            if (medico == null)
+                return NotFound(new { message = "Médico no encontrado en esta empresa." });
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var ids = dto.VentaDetalleIds.Distinct().ToList();
+                var yaLiquidados = await _context.LiquidacionesMedicosDetalles
+                    .Include(d => d.LiquidacionMedico)
+                    .Where(d => ids.Contains(d.VentaDetalleId)
+                        && d.LiquidacionMedico != null
+                        && d.LiquidacionMedico.Estado != "Anulada")
+                    .Select(d => d.VentaDetalleId)
+                    .ToListAsync();
+
+                if (yaLiquidados.Count > 0)
+                    return BadRequest(new { message = $"Algunos honorarios ya fueron liquidados (IDs: {string.Join(", ", yaLiquidados)})." });
+
+                var detallesVenta = await _context.VentasDetalle
+                    .Include(d => d.Venta)
+                    .Include(d => d.Producto)
+                    .Where(d => ids.Contains(d.IdDetalle)
+                        && d.EsCuentaDeTerceros
+                        && d.MedicoId == dto.MedicoId
+                        && d.Venta != null
+                        && d.Venta.EmpresaId == dto.EmpresaId
+                        && !d.Venta.IsAnulada)
+                    .ToListAsync();
+
+                if (detallesVenta.Count != ids.Count)
+                    return BadRequest(new { message = "Uno o más detalles seleccionados no corresponden a honorarios válidos de este médico." });
+
+                var fechaLiq = dto.FechaLiquidacion ?? DateHelper.GetVenezuelaTime();
+                var pctComision = dto.PorcentajeComisionClinica ?? medico.PorcentajeComisionClinica;
+                if (pctComision < 0m || pctComision > 100m)
+                    return BadRequest(new { message = "El porcentaje de comisión clínica debe estar entre 0 y 100." });
+
+                var tasaActual = dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m
+                    ? dto.TasaDeCambio.Value
+                    : await _context.TasaDeCambio
+                        .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                            && (t.EmpresaId == dto.EmpresaId || t.EmpresaId == null))
+                        .OrderByDescending(t => t.EmpresaId == dto.EmpresaId)
+                        .ThenByDescending(t => t.FechaVigencia)
+                        .Select(t => t.Tasa)
+                        .FirstOrDefaultAsync();
+                if (tasaActual <= 0m) tasaActual = 1m;
+
+                // Unidad Tributaria vigente para sustraendo ISLR (Decreto 1.808)
+                var utStr = await _context.EmpresaConfigs
+                    .AsNoTracking()
+                    .Where(c => c.Clave == "UnidadTributariaVigente" && (c.EmpresaId == dto.EmpresaId || c.EmpresaId == null))
+                    .OrderByDescending(c => c.EmpresaId == dto.EmpresaId)
+                    .Select(c => c.Valor)
+                    .FirstOrDefaultAsync();
+                var utVigente = decimal.TryParse(utStr, out var utParsed) && utParsed > 0m
+                    ? utParsed
+                    : CatalogoIslr.UnidadTributariaDefault;
+
+                var detallesLiq = new List<LiquidacionMedicoDetalle>();
+                decimal totBrutoUsd = 0m, totBrutoBs = 0m, totComUsd = 0m, totComBs = 0m;
+
+                foreach (var vd in detallesVenta)
+                {
+                    var v = vd.Venta!;
+                    var rawBrutoUsd = vd.SubtotalLineaMonedaBase > 0m ? vd.SubtotalLineaMonedaBase : vd.TotalLineaMonedaBase;
+                    var rawBrutoBs = vd.SubtotalLineaMonedaExt > 0m ? vd.SubtotalLineaMonedaExt : vd.TotalLineaMonedaExt;
+                    var brutoUsd = Math.Round(rawBrutoUsd, 2);
+                    var brutoBs = rawBrutoBs > 0m
+                        ? Math.Round(rawBrutoBs, 2)
+                        : Math.Round(brutoUsd * tasaActual, 2);
+                    var comUsd = Math.Round(brutoUsd * (pctComision / 100m), 2);
+                    var comBs = Math.Round(brutoBs * (pctComision / 100m), 2);
+                    var netoUsd = Math.Round(brutoUsd - comUsd, 2);
+                    var netoBs = Math.Round(brutoBs - comBs, 2);
+
+                    totBrutoUsd += brutoUsd;
+                    totBrutoBs += brutoBs;
+                    totComUsd += comUsd;
+                    totComBs += comBs;
+
+                    detallesLiq.Add(new LiquidacionMedicoDetalle
+                    {
+                        VentaDetalleId = vd.IdDetalle,
+                        VentaId = v.VentaId,
+                        NumeroFactura = v.NumeroFactura,
+                        FechaVenta = v.FechaVenta,
+                        DescripcionServicio = vd.Producto?.Descripcion ?? vd.DescripcionFiscal ?? vd.CodigoProd ?? "Honorario",
+                        MontoBrutoUSD = brutoUsd,
+                        MontoBrutoBs = brutoBs,
+                        PorcentajeComisionClinica = pctComision,
+                        MontoComisionUSD = comUsd,
+                        MontoComisionBs = comBs,
+                        NetoMedicoUSD = netoUsd,
+                        NetoMedicoBs = netoBs
+                    });
+                }
+
+                var netoMedicoUsd = Math.Round(totBrutoUsd - totComUsd, 2);
+                var netoMedicoAntesIslrBs = Math.Round(totBrutoBs - totComBs, 2);
+
+                var pctIslr = Math.Max(0m, dto.PorcentajeIslr);
+                var sustraendoBs = dto.AplicaSustraendo && pctIslr > 0m
+                    ? CatalogoIslr.CalcularSustraendo(pctIslr, utVigente)
+                    : 0m;
+                var islrRetenidoBs = pctIslr > 0m
+                    ? Math.Max(0m, Math.Round((netoMedicoAntesIslrBs * (pctIslr / 100m)) - sustraendoBs, 2))
+                    : 0m;
+                var netoAPagarBs = Math.Max(0m, Math.Round(netoMedicoAntesIslrBs - islrRetenidoBs, 2));
+
+                var countEmp = await _context.LiquidacionesMedicos.CountAsync(l => l.EmpresaId == dto.EmpresaId);
+                var numeroLiq = $"LIQ-{DateTime.Now:yyyyMM}-{(countEmp + 1):D4}";
+                var usuarioId = _access.GetUsuarioId(User) ?? 1;
+
+                var liq = new LiquidacionMedico
+                {
+                    EmpresaId = dto.EmpresaId,
+                    NumeroLiquidacion = numeroLiq,
+                    MedicoId = dto.MedicoId,
+                    FechaLiquidacion = fechaLiq,
+                    Estado = "Liquidada",
+                    TotalBrutoUSD = Math.Round(totBrutoUsd, 2),
+                    PorcentajeComisionClinica = pctComision,
+                    MontoComisionClinicaUSD = Math.Round(totComUsd, 2),
+                    NetoMedicoUSD = netoMedicoUsd,
+                    TasaDeCambio = tasaActual,
+                    TotalBrutoBs = Math.Round(totBrutoBs, 2),
+                    MontoComisionClinicaBs = Math.Round(totComBs, 2),
+                    PorcentajeIslr = pctIslr,
+                    MontoSustraendoBs = sustraendoBs,
+                    MontoIslrRetenidoBs = islrRetenidoBs,
+                    NetoAPagarMedicoBs = netoAPagarBs,
+                    Observaciones = dto.Observaciones,
+                    UsuarioId = usuarioId,
+                    Detalles = detallesLiq
+                };
+
+                _context.LiquidacionesMedicos.Add(liq);
+                await _context.SaveChangesAsync();
+
+                var resAsientoLiq = await _motor.GenerarAsientoLiquidacionMedicoAsync(liq, medico, usuarioId);
+                if (!resAsientoLiq.Generada)
+                    throw new InvalidOperationException(resAsientoLiq.Advertencia ?? resAsientoLiq.Mensaje);
+
+                if (dto.PagarInmediatamente)
+                {
+                    await ProcesarPagoInternoAsync(liq, medico, dto.CuentaBancariaId, dto.CuentaContableBancoId, dto.ReferenciaPago, fechaLiq, tasaActual, usuarioId);
+                }
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                return Ok(liq);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = "Error al liquidar honorarios: " + ex.Message });
+            }
+        }
+
+        [HttpPost("{id}/pagar")]
+        public async Task<IActionResult> PagarLiquidacion(int id, [FromBody] PagarLiquidacionMedicoDto dto)
+        {
+            var liq = await _context.LiquidacionesMedicos
+                .Include(l => l.Medico)
+                .FirstOrDefaultAsync(l => l.Id == id);
+            if (liq == null) return NotFound(new { message = "Liquidación no encontrada." });
+
+            await _access.ValidarAccesoYRolAsync(User, liq.EmpresaId, "AdminEmpresa", "Contador");
+            if (liq.Estado == "Pagada") return BadRequest(new { message = "Esta liquidación ya fue pagada." });
+            if (liq.Estado == "Anulada") return BadRequest(new { message = "No se puede pagar una liquidación anulada." });
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var usuarioId = _access.GetUsuarioId(User) ?? 1;
+                var fechaPago = dto?.FechaPago ?? DateHelper.GetVenezuelaTime();
+                var tasa = dto?.TasaDeCambio > 0m ? dto.TasaDeCambio.Value : liq.TasaDeCambio;
+
+                await ProcesarPagoInternoAsync(
+                    liq,
+                    liq.Medico!,
+                    dto?.CuentaBancariaId,
+                    dto?.CuentaContableBancoId,
+                    dto?.ReferenciaPago,
+                    fechaPago,
+                    tasa,
+                    usuarioId);
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Ok(liq);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = "Error al pagar liquidación: " + ex.Message });
+            }
+        }
+
+        [HttpPost("{id}/anular")]
+        public async Task<IActionResult> AnularLiquidacion(int id)
+        {
+            var liq = await _context.LiquidacionesMedicos.FirstOrDefaultAsync(l => l.Id == id);
+            if (liq == null) return NotFound(new { message = "Liquidación no encontrada." });
+
+            await _access.ValidarAccesoYRolAsync(User, liq.EmpresaId, "AdminEmpresa", "Contador");
+            if (liq.Estado == "Anulada") return BadRequest(new { message = "Ya estaba anulada." });
+            if (liq.Estado == "Pagada") return BadRequest(new { message = "No se puede anular una liquidación ya pagada." });
+
+            liq.Estado = "Anulada";
+            await _context.SaveChangesAsync();
+            return Ok(new { message = "Liquidación anulada; los honorarios quedaron nuevamente disponibles." });
+        }
+
+        private async Task ProcesarPagoInternoAsync(
+            LiquidacionMedico liq,
+            Medico medico,
+            int? cuentaBancariaId,
+            int? cuentaContableBancoId,
+            string? referenciaPago,
+            DateTime fechaPago,
+            decimal tasa,
+            int usuarioId)
+        {
+            if (cuentaBancariaId.HasValue && cuentaBancariaId.Value > 0 && !cuentaContableBancoId.HasValue)
+            {
+                cuentaContableBancoId = await _context.CuentasBancarias
+                    .AsNoTracking()
+                    .Where(b => b.Id == cuentaBancariaId.Value && b.EmpresaId == liq.EmpresaId)
+                    .Select(b => (int?)b.CuentaContableId)
+                    .FirstOrDefaultAsync();
+            }
+
+            liq.CuentaBancariaId = cuentaBancariaId;
+            liq.CuentaContableBancoId = cuentaContableBancoId;
+            liq.ReferenciaPago = referenciaPago;
+            liq.FechaPago = fechaPago;
+            liq.Estado = "Pagada";
+
+            var resPago = await _motor.GenerarAsientoPagoMedicoAsync(liq, medico, fechaPago, usuarioId);
+            if (!resPago.Generada)
+                throw new InvalidOperationException(resPago.Advertencia ?? resPago.Mensaje);
+
+            await _bancos.RegistrarMovimientoAutomaticoAsync(
+                liq.EmpresaId,
+                cuentaBancariaId,
+                cuentaContableBancoId,
+                resPago.AsientoId,
+                fechaPago,
+                "EGRESO",
+                "PAGO_MEDICO",
+                referenciaPago ?? liq.NumeroLiquidacion,
+                $"Pago Honorarios {liq.NumeroLiquidacion} — {medico.NombreCompleto}",
+                "MEDICO",
+                liq.Id,
+                liq.NetoAPagarMedicoBs,
+                tasa,
+                null,
+                saveChanges: false);
+        }
+    }
+
+    public class CrearLiquidacionMedicoDto
+    {
+        public int EmpresaId { get; set; }
+        public int MedicoId { get; set; }
+        public List<int> VentaDetalleIds { get; set; } = new();
+        public decimal? PorcentajeComisionClinica { get; set; }
+        public decimal PorcentajeIslr { get; set; }
+        public bool AplicaSustraendo { get; set; } = true;
+        public decimal? TasaDeCambio { get; set; }
+        public DateTime? FechaLiquidacion { get; set; }
+        public string? Observaciones { get; set; }
+        public bool PagarInmediatamente { get; set; } = false;
+        public int? CuentaBancariaId { get; set; }
+        public int? CuentaContableBancoId { get; set; }
+        public string? ReferenciaPago { get; set; }
+    }
+
+    public class PagarLiquidacionMedicoDto
+    {
+        public int? CuentaBancariaId { get; set; }
+        public int? CuentaContableBancoId { get; set; }
+        public string? ReferenciaPago { get; set; }
+        public DateTime? FechaPago { get; set; }
+        public decimal? TasaDeCambio { get; set; }
+    }
+}

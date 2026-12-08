@@ -8,5 +8,8 @@ namespace Tyted.API.DTOs
         public string Notas { get; set; }
         // Cuenta de Caja/Banco (1.1.1.*) que recibe el abono; null => CAJA_PRINCIPAL.
         public int? CuentaContableId { get; set; }
+        public int? CuentaBancariaId { get; set; }
+        public string? Referencia { get; set; }
+        public decimal? TasaDeCambio { get; set; }
     }
 }

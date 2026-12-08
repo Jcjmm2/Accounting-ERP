@@ -1,5 +1,12 @@
 import { useState, useEffect } from 'react';
 import { fmt } from './libroComprasHelpers';
+import {
+  etiquetaPeriodo,
+  esPeriodoCerrado,
+  periodoPorFecha,
+  periodoContieneFecha,
+  validarEmisionVsImputacion
+} from './periodoDocHelper';
 
 const inputModal = {
   background: '#0f172a',
@@ -22,6 +29,7 @@ export default function ModalConsultaEdicionDocFiscal({
   docWrapper,
   proveedores = [],
   conceptosGasto = [],
+  periodos = [],
   retencionIva = null,
   retencionIslr = null,
   onCerrar,
@@ -40,6 +48,7 @@ export default function ModalConsultaEdicionDocFiscal({
 
   const [form, setForm] = useState({
     fecha: '',
+    periodoFiscalId: '',
     proveedorId: '',
     numeroFactura: '',
     numeroControl: '',
@@ -57,6 +66,9 @@ export default function ModalConsultaEdicionDocFiscal({
     if (!docWrapper) return;
     const fechaRaw = doc.fecha || doc.fechaCompra || doc.fechaGasto || '';
     const fechaIso = fechaRaw ? String(fechaRaw).slice(0, 10) : '';
+    const periodoDetectado = doc.periodoFiscalId
+      ?? periodoPorFecha(periodos, doc.fechaRegistroFiscal || fechaIso)?.id
+      ?? '';
 
     const exentoIni = Number(doc.exento ?? doc.montoExento ?? 0);
     const baseIni = Number(doc.baseGravada ?? doc.subtotalMonedaExt ?? doc.baseImponible ?? 0);
@@ -67,6 +79,7 @@ export default function ModalConsultaEdicionDocFiscal({
 
     setForm({
       fecha: fechaIso,
+      periodoFiscalId: periodoDetectado ? String(periodoDetectado) : '',
       proveedorId: String(doc.proveedorId ?? doc.codigoProv ?? doc.proveedor?.id ?? doc.proveedor?.codigoProv ?? ''),
       numeroFactura: doc.numeroFactura || doc.numeroDocumento || '',
       numeroControl: doc.numeroControl || '',
@@ -92,11 +105,38 @@ export default function ModalConsultaEdicionDocFiscal({
 
   const totalCalculado = (Number(form.exento) || 0) + (Number(form.baseGravada) || 0) + (Number(form.iva) || 0);
   const lineasDetalle = doc.detalles?.$values || doc.detalles || [];
+  const periodoSeleccionado = periodos.find((p) => Number(p.id) === Number(form.periodoFiscalId)) || null;
+
+  const manejarCambioFecha = (nuevaFecha) => {
+    setForm((prev) => {
+      const pActual = periodos.find((p) => Number(p.id) === Number(prev.periodoFiscalId));
+      let nextPeriodoId = prev.periodoFiscalId;
+      if (!tieneRetencion && nuevaFecha && (!pActual || (periodoContieneFecha(pActual, prev.fecha) && !periodoContieneFecha(pActual, nuevaFecha)))) {
+        const pNuevo = periodoPorFecha(periodos, nuevaFecha);
+        if (pNuevo && !esPeriodoCerrado(pNuevo)) {
+          nextPeriodoId = String(pNuevo.id);
+        }
+      }
+      return { ...prev, fecha: nuevaFecha, periodoFiscalId: nextPeriodoId };
+    });
+  };
+
   const manejarGuardar = async (e) => {
     e.preventDefault();
     if (!form.fecha) {
       alert('⚠️ La fecha del documento es obligatoria.');
       return;
+    }
+    if (periodoSeleccionado) {
+      if (esPeriodoCerrado(periodoSeleccionado)) {
+        alert(`⚠️ El periodo de imputación «${periodoSeleccionado.nombre || etiquetaPeriodo(periodoSeleccionado)}» está CERRADO.`);
+        return;
+      }
+      const emision = validarEmisionVsImputacion({ fechaEmision: form.fecha, periodoImputacion: periodoSeleccionado });
+      if (!emision.valida) {
+        alert(`⚠️ ${emision.error}`);
+        return;
+      }
     }
     setGuardando(true);
     try {
@@ -106,6 +146,7 @@ export default function ModalConsultaEdicionDocFiscal({
         bloqueadoContable,
         payload: {
           fecha: `${form.fecha}T12:00:00`,
+          periodoFiscalId: form.periodoFiscalId ? Number(form.periodoFiscalId) : null,
           proveedorId: form.proveedorId ? Number(form.proveedorId) : null,
           numeroFactura: form.numeroFactura.trim() || null,
           numeroControl: form.numeroControl.trim() || null,
@@ -190,7 +231,7 @@ export default function ModalConsultaEdicionDocFiscal({
             background: '#3a2f05', border: '1px solid #f59e0b', color: '#fcd34d',
             padding: '9px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '14px'
           }}>
-            ⚠️ <b>Protección contable activa:</b> Este documento ya posee comprobante contable o retención emitida. Puedes corregir <b>N° Factura, N° Control, Tipo SENIAT y Descripción</b>; para modificar montos o proveedor debes anular primero el asiento/retención.
+            ⚠️ <b>Protección contable activa:</b> Este documento ya posee comprobante contable o retención emitida. Puedes corregir <b>Fecha del documento{!tieneRetencion ? ', Período de imputación' : ''}, N° Factura, N° Control, Tipo SENIAT y Descripción</b>{tieneAsiento ? ` (si modificas la fecha/período se sincronizará automáticamente el Asiento #${doc.asientoContableId} siempre que los períodos estén abiertos)` : ''}. Para cambiar montos o proveedor debes anular primero el asiento/retención.
           </div>
         )}
 
@@ -201,11 +242,31 @@ export default function ModalConsultaEdicionDocFiscal({
               <input
                 type="date"
                 value={form.fecha}
-                disabled={!modoEdicion || bloqueadoContable}
-                onChange={(e) => setForm({ ...form, fecha: e.target.value })}
+                disabled={!modoEdicion}
+                onChange={(e) => manejarCambioFecha(e.target.value)}
                 style={inputModal}
               />
             </div>
+
+            {periodos.length > 0 && (
+              <div>
+                <label style={{ fontSize: '0.74rem', color: '#94a3b8' }}>Período imputación (Libro / Asiento)</label>
+                <select
+                  value={form.periodoFiscalId}
+                  disabled={!modoEdicion || tieneRetencion}
+                  onChange={(e) => setForm({ ...form, periodoFiscalId: e.target.value })}
+                  style={inputModal}
+                  title={tieneRetencion ? 'No se puede cambiar de período porque tiene retención emitida.' : ''}
+                >
+                  <option value="">Automático según fecha</option>
+                  {periodos.map((p) => (
+                    <option key={p.id} value={p.id} disabled={esPeriodoCerrado(p)}>
+                      {etiquetaPeriodo(p)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label style={{ fontSize: '0.74rem', color: '#94a3b8' }}>Tipo (SENIAT)</label>
