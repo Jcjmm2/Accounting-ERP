@@ -127,7 +127,8 @@ namespace Tyted.API.Controllers
 
             try
             {
-                var nuevaCompra = await _compraService.RegistrarCompraAsync(compra);
+                var usuarioId = await ObtenerUsuarioIdAsync();
+                var nuevaCompra = await _compraService.RegistrarCompraAsync(compra, usuarioId);
                 return CreatedAtAction(nameof(GetCompra),
                     new { id = nuevaCompra.Id, empresaId = nuevaCompra.EmpresaId }, nuevaCompra);
             }
@@ -170,33 +171,106 @@ namespace Tyted.API.Controllers
         {
             var compra = await _context.Compras.FirstOrDefaultAsync(c => c.Id == id);
             if (compra == null) return NotFound(new { message = "La compra no existe." });
+            if (compra.IsAnulada) return BadRequest(new { message = "No se puede editar una compra anulada." });
             await _access.ValidarAccesoYRolAsync(User, compra.EmpresaId, "AdminEmpresa", "Contador");
 
             var tiposValidos = new[] { "01", "02", "03" };
             if (dto is null || string.IsNullOrWhiteSpace(dto.TipoTransaccion) || !tiposValidos.Contains(dto.TipoTransaccion))
                 return BadRequest(new { message = "Tipo de transacción inválido. Use 01 (Registro), 02 (Complemento) o 03 (Anulación)." });
 
-            compra.TipoTransaccion = dto.TipoTransaccion;
-            compra.NumeroControl = dto.NumeroControl;
-            if (!string.IsNullOrWhiteSpace(dto.NumeroFactura))
-                compra.NumeroFactura = dto.NumeroFactura;
-
-            // Fecha y proveedor solo si la factura aún no está contabilizada.
-            if (!compra.AsientoContableId.HasValue)
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
             {
-                if (dto.Fecha.HasValue)
-                    compra.FechaCompra = dto.Fecha.Value;
-                if (dto.ProveedorId.HasValue && dto.ProveedorId.Value > 0)
+                compra.TipoTransaccion = dto.TipoTransaccion;
+                compra.NumeroControl = dto.NumeroControl;
+                if (!string.IsNullOrWhiteSpace(dto.NumeroFactura))
+                    compra.NumeroFactura = dto.NumeroFactura;
+
+                // Proveedor solo si la factura aún no está contabilizada.
+                if (!compra.AsientoContableId.HasValue && dto.ProveedorId.HasValue && dto.ProveedorId.Value > 0)
                 {
                     if (!await _context.Proveedores.AnyAsync(p =>
                             p.CodigoProv == dto.ProveedorId.Value && p.EmpresaId == compra.EmpresaId))
                         return BadRequest("El proveedor no pertenece a la empresa de la compra.");
                     compra.CodigoProv = dto.ProveedorId.Value;
                 }
-            }
 
-            await _context.SaveChangesAsync();
-            return Ok(compra);
+                // Edición de fecha y/o periodo de imputación (permitida incluso con asiento
+                // automático: valida periodos abiertos y sincroniza el comprobante contable).
+                var fechaAnterior = compra.FechaCompra;
+                var nuevaFecha = dto.Fecha ?? compra.FechaCompra;
+                var cambioFecha = dto.Fecha.HasValue && dto.Fecha.Value.Date != fechaAnterior.Date;
+                var cambioPeriodoSolicitado = dto.PeriodoFiscalId.HasValue && dto.PeriodoFiscalId.Value != compra.PeriodoFiscalId;
+
+                if (cambioFecha || cambioPeriodoSolicitado)
+                {
+                    var targetPeriodo = await _context.ResolverPeriodoParaEdicionAsync(
+                        compra.EmpresaId,
+                        compra.PeriodoFiscalId,
+                        dto.PeriodoFiscalId,
+                        fechaAnterior,
+                        nuevaFecha,
+                        "la compra fiscal");
+
+                    if (compra.PeriodoFiscalId.HasValue && targetPeriodo.Id != compra.PeriodoFiscalId.Value)
+                    {
+                        var tieneRetIva = await _context.RetencionesIvaEmitidas
+                            .AnyAsync(r => r.CompraId == compra.Id && r.Estado == "Emitida");
+                        var tieneRetIslr = await _context.RetencionesIslrEmitidas
+                            .AnyAsync(r => r.CompraId == compra.Id && r.Estado == "Emitida");
+                        if (tieneRetIva || tieneRetIslr)
+                        {
+                            return BadRequest(new
+                            {
+                                message = "Este documento posee retenciones de IVA/ISLR vigentes; anule las retenciones antes de cambiarlo de periodo contable."
+                            });
+                        }
+                    }
+
+                    if (cambioFecha)
+                    {
+                        var movBancos = await _context.MovimientosBancarios
+                            .Where(m => m.EmpresaId == compra.EmpresaId
+                                && m.OrigenModulo == "COMPRA"
+                                && m.OrigenId == compra.Id
+                                && m.EstadoConciliacion != "ANULADO")
+                            .ToListAsync();
+                        if (movBancos.Any(m => m.EstadoConciliacion == "CONCILIADO"))
+                        {
+                            return BadRequest(new
+                            {
+                                message = "No se puede modificar la fecha porque el pago bancario asociado ya fue conciliado."
+                            });
+                        }
+                        foreach (var mov in movBancos)
+                            mov.Fecha = nuevaFecha;
+
+                        var cxp = await _context.CuentasPorPagar
+                            .FirstOrDefaultAsync(c => c.CompraId == compra.Id && c.EmpresaId == compra.EmpresaId);
+                        if (cxp != null && cxp.FechaRegistro.Date == fechaAnterior.Date)
+                            cxp.FechaRegistro = nuevaFecha;
+                    }
+
+                    compra.FechaCompra = nuevaFecha;
+                    compra.PeriodoFiscalId = targetPeriodo.Id;
+                    compra.FechaRegistroFiscal = ValidacionPeriodoFiscal.FechaDentroDelPeriodo(nuevaFecha.Date, targetPeriodo);
+
+                    if (compra.AsientoContableId.HasValue)
+                    {
+                        var usuarioId = await ObtenerUsuarioIdAsync();
+                        await _motor.SincronizarFechaAsientoCompraAsync(compra, usuarioId);
+                    }
+                }
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Ok(compra);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
         }
 
         /// <summary>

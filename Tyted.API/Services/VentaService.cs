@@ -11,15 +11,18 @@ namespace Tyted.API.Services
         private readonly TytedContext _context;
         private readonly CorrelativoService _correlativoService; // Agregado
         private readonly MotorAsientosAutomaticos _motor;
+        private readonly BancosService? _bancos;
 
         public VentaService(
             TytedContext context,
             CorrelativoService correlativoService,
-            MotorAsientosAutomaticos motor)
+            MotorAsientosAutomaticos motor,
+            BancosService? bancos = null)
         {
             _context = context;
             _correlativoService = correlativoService;
             _motor = motor;
+            _bancos = bancos;
         }
 
         public async Task<Venta> RegistrarVentaAsync(Venta venta, int usuarioId = 1)
@@ -82,6 +85,38 @@ namespace Tyted.API.Services
                             throw new InvalidOperationException($"Stock insuficiente para {producto.Descripcion}. Disponible: {producto.StockActual} (Requerido: {cantidadRealARestar})");
 
                         producto.StockActual -= cantidadRealARestar;
+
+                        // Descuento FEFO si el medicamento tiene lotes registrados
+                        int? lotePrincipalId = null;
+                        string? lotePrincipalNum = null;
+                        var lotes = await _context.ProductoLotes
+                            .Where(l => l.EmpresaId == venta.EmpresaId
+                                && l.CodigoProd == codigoABuscar
+                                && l.Activo
+                                && l.StockDisponible > 0)
+                            .OrderBy(l => l.FechaVencimiento ?? DateTime.MaxValue)
+                            .ThenBy(l => l.FechaIngreso)
+                            .ToListAsync();
+
+                        if (lotes.Count > 0)
+                        {
+                            decimal porDescontar = cantidadRealARestar;
+                            foreach (var lote in lotes)
+                            {
+                                if (porDescontar <= 0m) break;
+                                var tomar = Math.Min(lote.StockDisponible, porDescontar);
+                                lote.StockDisponible -= tomar;
+                                porDescontar -= tomar;
+                                if (!lotePrincipalId.HasValue)
+                                {
+                                    lotePrincipalId = lote.Id;
+                                    lotePrincipalNum = lote.NumeroLote;
+                                }
+                            }
+                            detalle.ProductoLoteId = lotePrincipalId;
+                            detalle.NumeroLote = lotePrincipalNum;
+                        }
+
                         _context.InventarioMovimientos.Add(new InventarioMovimiento
                         {
                             EmpresaId = venta.EmpresaId,
@@ -90,7 +125,9 @@ namespace Tyted.API.Services
                             Concepto = $"Venta POS - Factura {venta.NumeroFactura}",
                             Cantidad = cantidadRealARestar,
                             CostoUnitarioUSD = producto.CostoUnitarioBase,
-                            Fecha = DateHelper.GetVenezuelaTime()
+                            Fecha = DateHelper.GetVenezuelaTime(),
+                            ProductoLoteId = lotePrincipalId,
+                            NumeroLote = lotePrincipalNum
                         });
                     }
 
@@ -151,6 +188,37 @@ namespace Tyted.API.Services
                     venta.FormatoEmision = "FORMA_LIBRE";
                 _context.Ventas.Add(venta);
                 await ContabilizarVentaEnTransaccionAsync(venta, usuarioId);
+
+                // Registro en auxiliar de bancos para cobros electrónicos / cuentas bancarias configuradas
+                if (!venta.EsCredito && _bancos != null && venta.Pagos != null && venta.Pagos.Any())
+                {
+                    foreach (var pago in venta.Pagos)
+                    {
+                        if (pago.CuentaBancariaId.HasValue || venta.CuentaCajaId.HasValue)
+                        {
+                            var montoBsPago = pago.MontoMonedaExt > 0m
+                                ? pago.MontoMonedaExt
+                                : Math.Round(pago.MontoMonedaBase * (venta.TasaDeCambio > 0 ? venta.TasaDeCambio : 1m), 2);
+                            await _bancos.RegistrarMovimientoAutomaticoAsync(
+                                venta.EmpresaId,
+                                pago.CuentaBancariaId,
+                                venta.CuentaCajaId,
+                                venta.AsientoContableId,
+                                venta.FechaVenta,
+                                "INGRESO",
+                                "COBRO_VENTA",
+                                pago.Referencia ?? venta.NumeroFactura,
+                                $"Cobro Fact. #{venta.NumeroFactura} ({pago.MetodoPago})",
+                                "VENTA",
+                                venta.VentaId,
+                                montoBsPago,
+                                venta.TasaDeCambio,
+                                null,
+                                saveChanges: false);
+                        }
+                    }
+                    await _context.SaveChangesAsync();
+                }
                 // ============================================================
                 // NUEVA MEJORA: VINCULACIÓN Y CIERRE DE PEDIDO
                 // ============================================================
@@ -527,6 +595,37 @@ namespace Tyted.API.Services
 
                 _context.Ventas.Add(venta);
                 await ContabilizarVentaEnTransaccionAsync(venta, usuarioId);
+
+                // Registro en auxiliar de bancos para cobros electrónicos / cuentas bancarias configuradas
+                if (!venta.EsCredito && _bancos != null && venta.Pagos != null && venta.Pagos.Any())
+                {
+                    foreach (var pago in venta.Pagos)
+                    {
+                        if (pago.CuentaBancariaId.HasValue || venta.CuentaCajaId.HasValue)
+                        {
+                            var montoBsPago = pago.MontoMonedaExt > 0m
+                                ? pago.MontoMonedaExt
+                                : Math.Round(pago.MontoMonedaBase * (venta.TasaDeCambio > 0 ? venta.TasaDeCambio : 1m), 2);
+                            await _bancos.RegistrarMovimientoAutomaticoAsync(
+                                venta.EmpresaId,
+                                pago.CuentaBancariaId,
+                                venta.CuentaCajaId,
+                                venta.AsientoContableId,
+                                venta.FechaVenta,
+                                "INGRESO",
+                                "COBRO_VENTA",
+                                pago.Referencia ?? venta.NumeroFactura,
+                                $"Cobro Fact. #{venta.NumeroFactura} ({pago.MetodoPago})",
+                                "VENTA",
+                                venta.VentaId,
+                                montoBsPago,
+                                venta.TasaDeCambio,
+                                null,
+                                saveChanges: false);
+                        }
+                    }
+                    await _context.SaveChangesAsync();
+                }
                 await transaction.CommitAsync();
                 return venta;
             }
@@ -556,7 +655,7 @@ namespace Tyted.API.Services
             }
         }
 
-        public async Task<bool> AnularVentaAsync(int IdVenta)
+        public async Task<bool> AnularVentaAsync(int IdVenta, int usuarioId = 1)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -569,6 +668,19 @@ namespace Tyted.API.Services
                 if (venta == null) throw new Exception("La venta no existe.");
                 if (venta.IsAnulada) throw new Exception("Esta venta ya fue anulada previamente.");
 
+                // Impedir anulación si algún honorario médico ya fue liquidado activamente
+                var detalleIds = venta.Detalles.Select(d => d.IdDetalle).ToList();
+                if (detalleIds.Count > 0)
+                {
+                    var tieneLiquidacionActiva = await _context.LiquidacionesMedicosDetalles
+                        .Include(ld => ld.LiquidacionMedico)
+                        .AnyAsync(ld => detalleIds.Contains(ld.VentaDetalleId)
+                            && ld.LiquidacionMedico != null
+                            && ld.LiquidacionMedico.Estado != "Anulada");
+                    if (tieneLiquidacionActiva)
+                        throw new InvalidOperationException("No se puede anular la venta porque contiene honorarios médicos ya liquidados. Anule primero la liquidación.");
+                }
+
                 // Las ventas de origen FISCAL nunca tocaron stock ni kardex:
                 // su anulación tampoco revierte inventario (sólo cambia estado).
                 if (venta.Origen != "Fiscal")
@@ -579,7 +691,7 @@ namespace Tyted.API.Services
                     var producto = await _context.Productos
                         .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd && p.EmpresaId == venta.EmpresaId);
 
-                    if (producto != null)
+                    if (producto != null && producto.ControlaInventario)
                     {
                         // 2. RECUPERAR EQUIVALENCIA
                         // Buscamos la unidad específica que se usó en esa línea de venta
@@ -591,8 +703,17 @@ namespace Tyted.API.Services
                         decimal equivalencia = unidad?.CantidadEquivalente ?? 1;
                         decimal cantidadADevolver = detalle.Cantidad * equivalencia;
 
-                        // 3. REVERSIÓN DE STOCK
+                        // 3. REVERSIÓN DE STOCK (y lote FEFO si aplica)
                         producto.StockActual += cantidadADevolver;
+                        if (detalle.ProductoLoteId.HasValue)
+                        {
+                            var lote = await _context.ProductoLotes.FirstOrDefaultAsync(l => l.Id == detalle.ProductoLoteId.Value);
+                            if (lote != null)
+                            {
+                                lote.StockDisponible += cantidadADevolver;
+                                lote.Activo = true;
+                            }
+                        }
 
                         // 4. REGISTRO EN KARDEX (Entrada por devolución)
                         var movimientoAnulacion = new InventarioMovimiento
@@ -603,7 +724,9 @@ namespace Tyted.API.Services
                             Concepto = $"Anulación Venta Fact #{venta.NumeroFactura}",
                             Cantidad = cantidadADevolver,
                             CostoUnitarioUSD = producto.CostoUnitarioBase,
-                            Fecha = DateHelper.GetVenezuelaTime()
+                            Fecha = DateHelper.GetVenezuelaTime(),
+                            ProductoLoteId = detalle.ProductoLoteId,
+                            NumeroLote = detalle.NumeroLote
                         };
                         _context.InventarioMovimientos.Add(movimientoAnulacion);
                     }
@@ -611,23 +734,39 @@ namespace Tyted.API.Services
                 } // fin Origen != "Fiscal" (sin reversión de inventario)
 
                 // 5. BLINDAJE DE CUENTAS POR COBRAR (CxC)
-                // Si la venta fue a crédito, el cliente ya no debe ese dinero
                 var cxc = await _context.CuentasPorCobrar
                     .FirstOrDefaultAsync(c => c.VentaId == IdVenta && c.EmpresaId == venta.EmpresaId);
                 if (cxc != null)
                 {
                     cxc.Estado = "Anulada";
                     cxc.SaldoPendienteUSD = 0;
-                    // Opcional: podrías registrar un comentario en la CxC sobre la anulación
                 }
 
-                // 6. CAMBIO DE ESTADO Y PERSISTENCIA
+                // 6. ANULACIÓN DE MOVIMIENTOS BANCARIOS PENDIENTES
+                var movsBancos = await _context.MovimientosBancarios
+                    .Where(m => m.EmpresaId == venta.EmpresaId && m.OrigenModulo == "VENTA" && m.OrigenId == IdVenta && m.EstadoConciliacion == "PENDIENTE")
+                    .ToListAsync();
+                foreach (var mb in movsBancos)
+                    mb.EstadoConciliacion = "ANULADO";
+
+                // 7. REVERSIÓN CONTABLE AUTOMÁTICA (M3)
+                if (venta.AsientoContableId.HasValue)
+                {
+                    await _motor.GenerarAsientoReversionVentaAsync(venta, usuarioId);
+                }
+
+                // 8. CAMBIO DE ESTADO Y PERSISTENCIA
                 venta.IsAnulada = true;
         
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
         
                 return true;
+            }
+            catch (InvalidOperationException)
+            {
+                await transaction.RollbackAsync();
+                throw;
             }
             catch (Exception ex)
             {

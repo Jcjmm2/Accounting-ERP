@@ -8,92 +8,202 @@ namespace Tyted.API.Services
     public class CompraService
     {
         private readonly TytedContext _context;
+        private readonly MotorAsientosAutomaticos? _motor;
+        private readonly BancosService? _bancos;
 
-        public CompraService(TytedContext context)
+        public CompraService(TytedContext context, MotorAsientosAutomaticos? motor = null, BancosService? bancos = null)
         {
             _context = context;
+            _motor = motor;
+            _bancos = bancos;
         }
 
-        public async Task<Compra> RegistrarCompraAsync(Compra compra)
+        public async Task<Compra> RegistrarCompraAsync(Compra compra, int usuarioId = 1, bool contabilizarAutomaticamente = true)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
                 if (compra.Detalles == null || !compra.Detalles.Any())
-                    throw new Exception("La compra no tiene productos detallados.");
+                    throw new InvalidOperationException("La compra no tiene productos detallados.");
 
                 // 1. Vincular la compra al contexto
-                // Esto permite que EF genere el ID de la compra antes de insertar los movimientos
                 _context.Compras.Add(compra);
+
+                var tasa = compra.TasaDeCambio > 0 ? compra.TasaDeCambio : 1m;
+                var lotesNuevos = new List<(ProductoLote Lote, InventarioMovimiento Mov)>();
 
                 foreach (var detalle in compra.Detalles)
                 {
-                    var producto = await _context.Productos
-                        .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd);
+                    detalle.EmpresaId = compra.EmpresaId;
 
-                    if (producto == null) 
-                        throw new Exception($"Producto con código {detalle.CodigoProd} no existe.");
+                    var producto = await _context.Productos
+                        .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd && p.EmpresaId == compra.EmpresaId);
+
+                    if (producto == null)
+                        throw new InvalidOperationException($"Producto con código {detalle.CodigoProd} no existe en esta empresa.");
 
                     var unidadProducto = await _context.ProductosUnidad
-                        .FirstOrDefaultAsync(u => u.IdProductoUnidad == detalle.IdProductoUnidad);
+                        .FirstOrDefaultAsync(u => u.IdProductoUnidad == detalle.IdProductoUnidad && u.CodigoProd == producto.CodigoProd);
 
                     if (unidadProducto == null)
-                        throw new Exception($"Error de configuración de unidad para {detalle.CodigoProd}.");
+                        throw new InvalidOperationException($"Error de configuración de unidad para {detalle.CodigoProd}.");
 
                     decimal factor = unidadProducto.CantidadEquivalente;
 
-                    // 2. Normalización a Moneda Base (Dólar)
-                    // Aseguramos que siempre trabajemos con USD para el valor del inventario
+                    // 2. Normalización dual USD / Bs.
                     if (compra.TipoMoneda == "VES" || compra.TipoMoneda == "BS")
                     {
-                        if (detalle.CostoUnitarioMonedaBase == 0 && compra.TasaDeCambio > 0)
+                        if (detalle.CostoUnitarioMonedaBase == 0 && tasa > 0)
                         {
-                            detalle.CostoUnitarioMonedaBase = Math.Round(detalle.CostoUnitarioMonedaExt / compra.TasaDeCambio, 4);
+                            detalle.CostoUnitarioMonedaBase = Math.Round(detalle.CostoUnitarioMonedaExt / tasa, 4);
                         }
                     }
-                    else 
+                    else
                     {
-                        detalle.CostoUnitarioMonedaExt = detalle.CostoUnitarioMonedaBase;
+                        if (detalle.CostoUnitarioMonedaExt == 0)
+                            detalle.CostoUnitarioMonedaExt = Math.Round(detalle.CostoUnitarioMonedaBase * tasa, 4);
                     }
 
-                    // 3. Desglose de Costo Unitario Real (Clave para las estadísticas)
-                    // Si el factor es 20 (bulto) y el costo es $24, el costo unitario real es $1.20
+                    // 3. Desglose de Costo Unitario Real en USD
                     decimal costoUnitarioRealUSD = detalle.CostoUnitarioMonedaBase / (factor > 0 ? factor : 1);
 
                     // Actualizamos maestro de productos y la presentación específica
-                    producto.CostoUnitarioBase = costoUnitarioRealUSD; 
+                    producto.CostoUnitarioBase = costoUnitarioRealUSD;
                     unidadProducto.CostoUnitarioMonedaBase = detalle.CostoUnitarioMonedaBase;
 
-                    // SERVICIO/FASE 2: solo los INSUMOS (EsServicio == false) mueven stock y kardex.
-                    if (!producto.EsServicio)
+                    if (detalle.FechaVencimiento.HasValue &&
+                        (!producto.FechaVencimiento.HasValue || detalle.FechaVencimiento.Value < producto.FechaVencimiento.Value))
                     {
-                    // 4. Aumento de Stock Real
-                    // Convertimos bultos/empaques a unidades mínimas (StockActual siempre en unidades)
-                    decimal cantidadRealEntrada = detalle.Cantidad * factor;
-                    producto.StockActual += cantidadRealEntrada;
+                        producto.FechaVencimiento = detalle.FechaVencimiento.Value;
+                    }
 
-                    // 5. Registro en Kardex (Vinculado a la compra)
-                    var movimiento = new InventarioMovimiento
+                    // SERVICIO/FASE 2: solo los INSUMOS inventariables (ControlaInventario && !EsServicio) mueven stock y kardex.
+                    if (producto.ControlaInventario && !producto.EsServicio)
                     {
-                        CodigoProd = producto.CodigoProd,
-                        Tipo = "ENTRADA",
-                        Concepto = $"Compra #{compra.NumeroFactura} - {unidadProducto.NombreUnidad}",
-                        Cantidad = cantidadRealEntrada,
-                        CostoUnitarioUSD = costoUnitarioRealUSD, 
-                        Fecha = DateHelper.GetVenezuelaTime(),
-                
-                        // Usamos la propiedad de navegación para evitar errores de Foreign Key (FK)
-                        Compra = compra 
-                    };
-                    _context.InventarioMovimientos.Add(movimiento);
+                        decimal cantidadRealEntrada = detalle.Cantidad * factor;
+                        producto.StockActual += cantidadRealEntrada;
+
+                        var loteNumero = !string.IsNullOrWhiteSpace(detalle.NumeroLote)
+                            ? detalle.NumeroLote.Trim()
+                            : (detalle.FechaVencimiento.HasValue ? $"LOTE-{compra.NumeroFactura ?? DateTime.Now.ToString("yyyyMMdd")}" : null);
+
+                        ProductoLote? lote = null;
+                        if (!string.IsNullOrWhiteSpace(loteNumero) || detalle.FechaVencimiento.HasValue)
+                        {
+                            lote = new ProductoLote
+                            {
+                                EmpresaId = compra.EmpresaId,
+                                CodigoProd = producto.CodigoProd,
+                                NumeroLote = loteNumero ?? "GENERAL",
+                                FechaVencimiento = detalle.FechaVencimiento,
+                                StockInicial = cantidadRealEntrada,
+                                StockDisponible = cantidadRealEntrada,
+                                CostoUnitarioUSD = costoUnitarioRealUSD,
+                                FechaIngreso = DateHelper.GetVenezuelaTime(),
+                                Activo = true
+                            };
+                            _context.ProductoLotes.Add(lote);
+                        }
+
+                        var movimiento = new InventarioMovimiento
+                        {
+                            EmpresaId = compra.EmpresaId,
+                            CodigoProd = producto.CodigoProd,
+                            Tipo = "ENTRADA",
+                            Concepto = $"Compra #{compra.NumeroFactura} - {unidadProducto.NombreUnidad}",
+                            Cantidad = cantidadRealEntrada,
+                            CostoUnitarioUSD = costoUnitarioRealUSD,
+                            Fecha = DateHelper.GetVenezuelaTime(),
+                            NumeroLote = lote?.NumeroLote,
+                            Compra = compra
+                        };
+                        _context.InventarioMovimientos.Add(movimiento);
+                        if (lote != null)
+                            lotesNuevos.Add((lote, movimiento));
                     }
                 }
 
-                // 6. Persistencia de datos en una sola operación atómica
+                // 6. Persistencia inicial para obtener compra.Id
                 await _context.SaveChangesAsync();
+
+                if (lotesNuevos.Count > 0)
+                {
+                    foreach (var (lote, mov) in lotesNuevos)
+                    {
+                        lote.CompraId = compra.Id;
+                        mov.ProductoLoteId = lote.Id;
+                    }
+                    await _context.SaveChangesAsync();
+                }
+
+                // 7. Cuenta por Pagar automática si es compra a crédito
+                if (compra.EsCredito)
+                {
+                    var cxp = new CuentaPorPagar
+                    {
+                        CompraId = compra.Id,
+                        EmpresaId = compra.EmpresaId,
+                        MontoTotalUSD = compra.TotalMonedaBase,
+                        SaldoPendienteUSD = compra.TotalMonedaBase,
+                        FechaRegistro = DateHelper.GetVenezuelaTime(),
+                        FechaVencimiento = compra.FechaVencimiento ?? compra.FechaCompra.AddDays(15),
+                        Estado = "Pendiente"
+                    };
+                    _context.CuentasPorPagar.Add(cxp);
+                    await _context.SaveChangesAsync();
+                }
+
+                // 8. Contabilización automática y movimiento bancario (si contado)
+                if (contabilizarAutomaticamente && _motor != null && compra.TotalMonedaExt > 0m)
+                {
+                    // Si viene CuentaBancariaId sin CuentaCajaBancoId, resolver su CuentaContableId
+                    if (!compra.EsCredito && compra.CuentaBancariaId.HasValue && !compra.CuentaCajaBancoId.HasValue)
+                    {
+                        var ctaBanco = await _context.CuentasBancarias
+                            .AsNoTracking()
+                            .Where(b => b.Id == compra.CuentaBancariaId.Value && b.EmpresaId == compra.EmpresaId)
+                            .Select(b => (int?)b.CuentaContableId)
+                            .FirstOrDefaultAsync();
+                        if (ctaBanco.HasValue)
+                            compra.CuentaCajaBancoId = ctaBanco.Value;
+                    }
+
+                    var resAsiento = await _motor.GenerarAsientoCompraAsync(compra, usuarioId);
+                    if (!resAsiento.Generada)
+                    {
+                        throw new InvalidOperationException(
+                            $"La compra no se registró porque no se pudo contabilizar: {resAsiento.Advertencia ?? resAsiento.Mensaje}");
+                    }
+
+                    if (!compra.EsCredito && _bancos != null)
+                    {
+                        await _bancos.RegistrarMovimientoAutomaticoAsync(
+                            compra.EmpresaId,
+                            compra.CuentaBancariaId,
+                            compra.CuentaCajaBancoId,
+                            resAsiento.AsientoId,
+                            compra.FechaCompra,
+                            "EGRESO",
+                            "PAGO_PROVEEDOR",
+                            compra.ReferenciaPago ?? compra.NumeroFactura,
+                            $"Compra contado #{compra.NumeroFactura}",
+                            "COMPRA",
+                            compra.Id,
+                            compra.TotalMonedaExt,
+                            tasa,
+                            null,
+                            saveChanges: true);
+                    }
+                }
+
                 await transaction.CommitAsync();
 
                 return compra;
+            }
+            catch (InvalidOperationException)
+            {
+                await transaction.RollbackAsync();
+                throw;
             }
             catch (Exception ex)
             {
@@ -122,12 +232,12 @@ namespace Tyted.API.Services
                 foreach (var detalle in compra.Detalles)
                 {
                     var producto = await _context.Productos
-                        .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd);
+                        .FirstOrDefaultAsync(p => p.CodigoProd == detalle.CodigoProd && p.EmpresaId == compra.EmpresaId);
 
-                    if (producto != null)
+                    if (producto != null && producto.ControlaInventario && !producto.EsServicio)
                     {
                         var unidadProducto = await _context.ProductosUnidad
-                            .FirstOrDefaultAsync(u => u.IdProductoUnidad == detalle.IdProductoUnidad);
+                            .FirstOrDefaultAsync(u => u.IdProductoUnidad == detalle.IdProductoUnidad && u.CodigoProd == producto.CodigoProd);
 
                         decimal factor = unidadProducto?.CantidadEquivalente ?? 1;
                         decimal cantidadRealARestar = detalle.Cantidad * factor;
@@ -144,6 +254,7 @@ namespace Tyted.API.Services
                         // 2. KARDEX (SALIDA POR ANULACIÓN)
                         var movimiento = new InventarioMovimiento
                         {
+                            EmpresaId = compra.EmpresaId,
                             CodigoProd = detalle.CodigoProd ?? "0",
                             Tipo = "SALIDA",
                             Concepto = $"Anulación Compra #{compra.Id} - Fact {compra.NumeroFactura}",
@@ -156,8 +267,19 @@ namespace Tyted.API.Services
                 }
                 } // fin Origen != "Fiscal" (sin reversión de inventario)
 
+                // Desactivar lotes creados por esta compra
+                var lotesCompra = await _context.ProductoLotes
+                    .Where(l => l.CompraId == id && l.EmpresaId == compra.EmpresaId)
+                    .ToListAsync();
+                foreach (var lote in lotesCompra)
+                {
+                    lote.StockDisponible = 0m;
+                    lote.Activo = false;
+                }
+
                 // 3. ANULAR CUENTA POR PAGAR
-                var cxp = await _context.CuentasPorPagar.FirstOrDefaultAsync(c => c.CompraId == id);
+                var cxp = await _context.CuentasPorPagar
+                    .FirstOrDefaultAsync(c => c.CompraId == id && c.EmpresaId == compra.EmpresaId);
                 if (cxp != null)
                 {
                     cxp.Estado = "Anulada";

@@ -36,6 +36,51 @@ namespace Tyted.API.Controllers
             return Ok(movimientos);
         }
 
+        [HttpGet("lotes")]
+        public async Task<IActionResult> GetLotes(
+            [FromQuery] int empresaId,
+            [FromQuery] string? codigoProd,
+            [FromQuery] int? porVencerDias)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
+
+            var query = _context.ProductoLotes
+                .AsNoTracking()
+                .Include(l => l.Producto)
+                .Where(l => l.EmpresaId == empresaId && l.Activo && l.StockDisponible > 0);
+
+            if (!string.IsNullOrWhiteSpace(codigoProd))
+                query = query.Where(l => l.CodigoProd == codigoProd);
+
+            if (porVencerDias.HasValue && porVencerDias.Value > 0)
+            {
+                var limite = DateTime.Today.AddDays(porVencerDias.Value);
+                query = query.Where(l => l.FechaVencimiento.HasValue && l.FechaVencimiento.Value <= limite);
+            }
+
+            var lotes = await query
+                .OrderBy(l => l.FechaVencimiento ?? DateTime.MaxValue)
+                .ThenBy(l => l.FechaIngreso)
+                .Select(l => new
+                {
+                    l.Id,
+                    l.CodigoProd,
+                    Descripcion = l.Producto != null ? l.Producto.Descripcion : l.CodigoProd,
+                    l.NumeroLote,
+                    l.FechaVencimiento,
+                    l.StockInicial,
+                    l.StockDisponible,
+                    l.CostoUnitarioUSD,
+                    l.FechaIngreso
+                })
+                .ToListAsync();
+
+            return Ok(lotes);
+        }
+
         // 1. AJUSTE INDIVIDUAL (Refactorizado para usar la lógica compartida)
         [HttpPost("ajuste")]
         public async Task<IActionResult> RegistrarAjuste([FromBody] AjusteInventarioDto ajuste, [FromQuery] int empresaId)
@@ -125,7 +170,8 @@ namespace Tyted.API.Controllers
             decimal cantidadBase = ajuste.Cantidad * unidadInfo.CantidadEquivalente;
 
             // D. Actualizar Stock en Memoria
-            if (ajuste.TipoMovimiento == "Entrada")
+            bool esEntrada = string.Equals(ajuste.TipoMovimiento, "Entrada", StringComparison.OrdinalIgnoreCase);
+            if (esEntrada)
             {
                 producto.StockActual += cantidadBase;
             }
@@ -134,16 +180,14 @@ namespace Tyted.API.Controllers
                 producto.StockActual -= cantidadBase;
             }
 
-            // E. Crear el Movimiento (Kardex)
+            // E. Crear el Movimiento (Kardex) en unidades base y tipo normalizado
             var movimiento = new InventarioMovimiento
             {
                 EmpresaId = empresaId,
                 CodigoProd = ajuste.CodigoProd,
                 Fecha = DateTime.Now,
-                Tipo = ajuste.TipoMovimiento,
-                Cantidad = ajuste.Cantidad,     // Cantidad visual (ej: 5 Cajas)
-                // Asegúrate que tu modelo InventarioMovimiento tenga el campo Unidad si lo deseas guardar
-                // Unidad = unidadInfo.NombreUnidad, 
+                Tipo = esEntrada ? "ENTRADA" : "SALIDA",
+                Cantidad = cantidadBase,
                 Concepto = ajuste.Concepto,
                 CostoUnitarioUSD = producto.CostoUnitarioBase
             };

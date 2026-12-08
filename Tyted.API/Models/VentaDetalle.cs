@@ -88,6 +88,11 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18,4)")]
         public decimal PorcentajeMargenAplicado { get; set; } = 0m;
 
+        public int? ProductoLoteId { get; set; }
+
+        [StringLength(60)]
+        public string? NumeroLote { get; set; }
+
         // RELACIONES
         [ForeignKey("VentaId")]
         public virtual Venta? Venta { get; set; }

@@ -23,19 +23,35 @@ const Inventario = () => {
         tipo: 'Entrada', // o Salida
         concepto: ''
     });
+    const empresaId = Number(empresaActiva?.id ?? 1);
     const [modoMasivo, setModoMasivo] = useState(false);
     const [inventarioMasivo, setInventarioMasivo] = useState({});
+    const [lotes, setLotes] = useState([]);
+    const [verLotes, setVerLotes] = useState(false);
 
     useEffect(() => {
-        cargarInventario();
-    }, []);
+        if (empresaId > 0) {
+            cargarInventario();
+            cargarLotes();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [empresaId]);
+
+const cargarLotes = async () => {
+        try {
+            const res = await fetch(`${API_URL}/Inventario/lotes?empresaId=${empresaId}`, { headers: getAuthHeaders() });
+            if (res.ok) {
+                const data = await res.json();
+                setLotes(Array.isArray(data) ? data : (data?.$values || []));
+            }
+        } catch (e) { console.error("Error cargando lotes:", e); }
+    };
 
 const cargarInventario = async () => {
         try {
             setLoading(true);
-            const empresaId = Number(empresaActiva?.id ?? 1);
             const res = await fetch(`${API_URL}/Productos?empresaId=${empresaId}&soloInventariables=true`, { 
-                method: 'GET', // Opcional pero recomendado
+                method: 'GET',
                 headers: getAuthHeaders() 
             });
 
@@ -60,7 +76,7 @@ const cargarInventario = async () => {
         setMovimientos([]);
         try {
             // INTEGRACIÓN CON InventarioController.cs
-            const res = await fetch(`${API_URL}/Inventario/movimientos/${producto.codigoProd}`, { headers: getAuthHeaders() });
+            const res = await fetch(`${API_URL}/Inventario/movimientos/${producto.codigoProd}?empresaId=${empresaId}`, { headers: getAuthHeaders() });
             if (res.ok) {
                 const data = await res.json();
                 setMovimientos(data);
@@ -104,7 +120,7 @@ const cargarInventario = async () => {
         };
 
         try {
-            const res = await fetch(`${API_URL}/Inventario/ajuste`, {
+            const res = await fetch(`${API_URL}/Inventario/ajuste?empresaId=${empresaId}`, {
                 method: 'POST',
                 headers: getAuthHeaders(), // Simplificado: ya trae el Content-Type
                 body: JSON.stringify(payload)
@@ -188,7 +204,7 @@ const cargarInventario = async () => {
         }
 
         try {
-            const res = await fetch(`${API_URL}/Inventario/ajuste-masivo`, {
+            const res = await fetch(`${API_URL}/Inventario/ajuste-masivo?empresaId=${empresaId}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
                 body: JSON.stringify(payload)
@@ -223,8 +239,16 @@ const cargarInventario = async () => {
                 <button onClick={cargarInventario} className="btn-primary" style={{whiteSpace: 'nowrap'}}>
                     🔄 Refrescar
                 </button>
-                {/* Switch para Modo Masivo */}
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '10px' }}>
+                {/* Switch para Lotes y Modo Masivo */}
+                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <button
+                        type="button"
+                        onClick={() => { setVerLotes(!verLotes); if (!verLotes) cargarLotes(); }}
+                        className="btn-secondary"
+                        style={{ whiteSpace: 'nowrap', background: verLotes ? '#0f172a' : undefined, color: verLotes ? '#fff' : undefined }}
+                    >
+                        💊 {verLotes ? 'Ver Stock General' : `Lotes y Vencimientos (${lotes.length})`}
+                    </button>
                     <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', gap: '5px' }}>
                         <input 
                             type="checkbox" 
@@ -235,6 +259,42 @@ const cargarInventario = async () => {
                     </label>
                 </div>
             </div>
+
+            {verLotes && (
+                <div className="modulo-container" style={{ marginBottom: '20px', border: '1px solid #cbd5e1' }}>
+                    <h3 style={{ marginTop: 0 }}>💊 Control de Lotes y Fechas de Vencimiento (FEFO)</h3>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+                        <thead>
+                            <tr style={{ background: '#f1f5f9', textAlign: 'left' }}>
+                                <th style={{ padding: '8px' }}>Código</th>
+                                <th style={{ padding: '8px' }}>Medicamento / Insumo</th>
+                                <th style={{ padding: '8px' }}>N° Lote</th>
+                                <th style={{ padding: '8px' }}>Vencimiento</th>
+                                <th style={{ padding: '8px', textAlign: 'right' }}>Disponible (Und.)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {lotes.length === 0 ? (
+                                <tr><td colSpan="5" style={{ padding: '16px', textAlign: 'center', color: '#64748b' }}>No hay lotes con stock disponible.</td></tr>
+                            ) : lotes.map((l) => {
+                                const dias = l.fechaVencimiento ? Math.ceil((new Date(l.fechaVencimiento) - new Date()) / 86400000) : null;
+                                const colorVenc = dias === null ? '#64748b' : dias <= 0 ? '#dc2626' : dias <= 60 ? '#d97706' : '#16a34a';
+                                return (
+                                    <tr key={l.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                                        <td style={{ padding: '8px' }}>{l.codigoProd}</td>
+                                        <td style={{ padding: '8px' }}><strong>{l.descripcion}</strong></td>
+                                        <td style={{ padding: '8px' }}><code>{l.numeroLote}</code></td>
+                                        <td style={{ padding: '8px', color: colorVenc, fontWeight: 'bold' }}>
+                                            {l.fechaVencimiento ? `${new Date(l.fechaVencimiento).toLocaleDateString('es-VE')} (${dias <= 0 ? 'VENCIDO' : dias + ' días'})` : 'Sin fecha'}
+                                        </td>
+                                        <td style={{ padding: '8px', textAlign: 'right', fontWeight: 'bold' }}>{l.stockDisponible}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: (!modoMasivo && productoSeleccionado) ? '1fr 1fr' : '1fr', gap: '20px' }}>
                 
@@ -416,16 +476,19 @@ const cargarInventario = async () => {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {movimientos.length > 0 ? movimientos.map((m, idx) => (
+                                    {movimientos.length > 0 ? movimientos.map((m, idx) => {
+                                        const esEntrada = String(m.tipo || '').toUpperCase().startsWith('ENTRADA');
+                                        return (
                                         <tr key={idx} style={{ borderBottom: '1px solid #eee' }}>
                                             <td style={{ padding: '5px' }}>{new Date(m.fecha).toLocaleDateString()}</td>
-                                            <td style={{ padding: '5px', color: m.tipo === 'Entrada' ? '#16a34a' : '#dc2626', fontWeight: 'bold' }}>
-                                                {m.tipo === 'Entrada' ? '➕' : '➖'} {m.tipo}
+                                            <td style={{ padding: '5px', color: esEntrada ? '#16a34a' : '#dc2626', fontWeight: 'bold' }}>
+                                                {esEntrada ? '➕' : '➖'} {m.tipo}
                                             </td>
-                                            <td style={{ padding: '5px' }}>{m.cantidad} {m.unidad}</td>
-                                            <td style={{ padding: '5px' }}>{m.concepto}</td>
+                                            <td style={{ padding: '5px' }}>{m.cantidad} {m.unidad || ''}</td>
+                                            <td style={{ padding: '5px' }}>{m.concepto}{m.numeroLote ? ` · Lote ${m.numeroLote}` : ''}</td>
                                         </tr>
-                                    )) : (
+                                        );
+                                    }) : (
                                         <tr><td colSpan="4" style={{ textAlign: 'center', padding: '10px' }}>No hay movimientos registrados.</td></tr>
                                     )}
                                 </tbody>

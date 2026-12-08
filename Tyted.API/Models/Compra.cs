@@ -91,6 +91,11 @@ namespace Tyted.API.Models
         // Dentro de Compra.cs
         public bool EsCredito { get; set; } = false;
         public DateTime? FechaVencimiento { get; set; }
+        /// <summary>Cuenta contable 1.1.1.* usada al pagar de contado (null => CAJA_PRINCIPAL).</summary>
+        public int? CuentaCajaBancoId { get; set; }
+        public int? CuentaBancariaId { get; set; }
+        [StringLength(100)]
+        public string? ReferenciaPago { get; set; }
 
         // --- PAGO DE LA FACTURA (retenciones IVA "al momento del pago") ---
         /// <summary>

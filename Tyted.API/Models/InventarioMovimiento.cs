@@ -43,5 +43,10 @@ namespace Tyted.API.Models
         // --- MULTIEMPRESA (Fase 2) ---
         [Required]
         public int EmpresaId { get; set; } = 1;
+
+        public int? ProductoLoteId { get; set; }
+
+        [StringLength(60)]
+        public string? NumeroLote { get; set; }
     }
 }

@@ -36,6 +36,21 @@ namespace Tyted.API.Data
         public DbSet<CuentaPorCobrar> CuentasPorCobrar { get; set; } = default!;
         public DbSet<AbonoCXC> AbonosCXC { get; set; } = default!;
         public DbSet<CuentaPorPagar> CuentasPorPagar { get; set; } = default!;
+        public DbSet<AbonoCXP> AbonosCXP { get; set; } = default!;
+
+        // --- FARMACIA / LOTES ---
+        public DbSet<ProductoLote> ProductoLotes { get; set; } = default!;
+
+        // --- HONORARIOS MÉDICOS (TERCEROS) ---
+        public DbSet<LiquidacionMedico> LiquidacionesMedicos { get; set; } = default!;
+        public DbSet<LiquidacionMedicoDetalle> LiquidacionesMedicosDetalles { get; set; } = default!;
+
+        // --- BANCOS Y CONCILIACIÓN ---
+        public DbSet<CuentaBancaria> CuentasBancarias { get; set; } = default!;
+        public DbSet<MovimientoBancario> MovimientosBancarios { get; set; } = default!;
+        public DbSet<ExtractoBancarioLinea> ExtractosBancariosLineas { get; set; } = default!;
+        public DbSet<ConciliacionBancaria> ConciliacionesBancarias { get; set; } = default!;
+        public DbSet<ConciliacionDetalle> ConciliacionesDetalles { get; set; } = default!;
 
         // --- VENTAS: PEDIDOS ---
         public DbSet<Pedido> Pedidos { get; set; } = default!;
@@ -332,6 +347,103 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .WithMany()
                 .HasForeignKey(v => v.CajaSesionId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            // --- FARMACIA: LOTES ---
+            modelBuilder.Entity<ProductoLote>(entity =>
+            {
+                entity.HasIndex(l => new { l.EmpresaId, l.CodigoProd, l.NumeroLote });
+                entity.HasOne(l => l.Producto)
+                    .WithMany()
+                    .HasForeignKey(l => l.CodigoProd)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            // --- CXP ABONOS ---
+            modelBuilder.Entity<AbonoCXP>(entity =>
+            {
+                entity.HasIndex(a => new { a.EmpresaId, a.CuentaPorPagarId });
+                entity.HasOne(a => a.CuentaPorPagar)
+                    .WithMany()
+                    .HasForeignKey(a => a.CuentaPorPagarId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            // --- LIQUIDACIONES MÉDICOS ---
+            modelBuilder.Entity<LiquidacionMedico>(entity =>
+            {
+                entity.HasIndex(l => new { l.EmpresaId, l.NumeroLiquidacion }).IsUnique();
+                entity.HasOne(l => l.Medico)
+                    .WithMany()
+                    .HasForeignKey(l => l.MedicoId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<LiquidacionMedicoDetalle>(entity =>
+            {
+                entity.HasOne(d => d.LiquidacionMedico)
+                    .WithMany(l => l.Detalles)
+                    .HasForeignKey(d => d.LiquidacionMedicoId)
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                entity.HasOne(d => d.VentaDetalle)
+                    .WithMany()
+                    .HasForeignKey(d => d.VentaDetalleId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            // --- BANCOS Y CONCILIACIÓN ---
+            modelBuilder.Entity<CuentaBancaria>(entity =>
+            {
+                entity.HasIndex(c => new { c.EmpresaId, c.CuentaContableId }).IsUnique();
+                entity.HasOne(c => c.CuentaContable)
+                    .WithMany()
+                    .HasForeignKey(c => c.CuentaContableId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<MovimientoBancario>(entity =>
+            {
+                entity.HasIndex(m => new { m.EmpresaId, m.CuentaBancariaId, m.Fecha });
+                entity.Property(m => m.TasaDeCambio).HasColumnType("decimal(18, 6)");
+                entity.HasOne(m => m.CuentaBancaria)
+                    .WithMany()
+                    .HasForeignKey(m => m.CuentaBancariaId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<ExtractoBancarioLinea>(entity =>
+            {
+                entity.HasIndex(e => new { e.EmpresaId, e.CuentaBancariaId, e.Fecha });
+                entity.HasOne(e => e.CuentaBancaria)
+                    .WithMany()
+                    .HasForeignKey(e => e.CuentaBancariaId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<ConciliacionBancaria>(entity =>
+            {
+                entity.HasIndex(c => new { c.EmpresaId, c.CuentaBancariaId, c.FechaCorte });
+                entity.HasOne(c => c.CuentaBancaria)
+                    .WithMany()
+                    .HasForeignKey(c => c.CuentaBancariaId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<ConciliacionDetalle>(entity =>
+            {
+                entity.HasOne(d => d.ConciliacionBancaria)
+                    .WithMany(c => c.Detalles)
+                    .HasForeignKey(d => d.ConciliacionBancariaId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(d => d.MovimientoBancario)
+                    .WithMany()
+                    .HasForeignKey(d => d.MovimientoBancarioId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(d => d.ExtractoBancarioLinea)
+                    .WithMany()
+                    .HasForeignKey(d => d.ExtractoBancarioLineaId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
 
             // 3. CONFIGURACIÓN DE RELACIONES Y SEEDING (Omitido para brevedad, mantener igual)
             // ... (Tus relaciones y DataSeed de Usuario, Empresa, etc.)

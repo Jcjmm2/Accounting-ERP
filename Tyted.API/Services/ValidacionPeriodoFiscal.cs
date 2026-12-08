@@ -96,4 +96,62 @@ public static class ValidacionPeriodoFiscal
             ? dia
             : periodo.FechaInicio.Date;
     }
+
+    /// <summary>
+    /// Resuelve el periodo destino al editar la fecha o periodo de imputación de un
+    /// documento fiscal (compra o gasto), asegurando que ni el periodo actual ni el
+    /// periodo destino estén cerrados.
+    /// </summary>
+    public static async Task<PeriodoContable> ResolverPeriodoParaEdicionAsync(
+        this TytedContext contexto,
+        int empresaId,
+        int? periodoActualId,
+        int? periodoSolicitadoId,
+        DateTime fechaAnterior,
+        DateTime nuevaFecha,
+        string documento)
+    {
+        PeriodoContable? periodoActual = null;
+        if (periodoActualId.HasValue)
+        {
+            periodoActual = await contexto.PeriodosContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == periodoActualId.Value && p.EmpresaId == empresaId);
+
+            if (periodoActual != null &&
+                (periodoActual.Cerrado || string.Equals(periodoActual.Estado, "Cerrado", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException(
+                    $"No se puede modificar la fecha del {documento} porque su periodo actual «{periodoActual.Nombre}» está CERRADO.");
+            }
+        }
+
+        PeriodoContable destino;
+        if (periodoSolicitadoId.HasValue)
+        {
+            destino = await contexto.ResolverPeriodoImputacionAsync(
+                empresaId, periodoSolicitadoId.Value, nuevaFecha, documento);
+        }
+        else if (periodoActual != null)
+        {
+            var diaNuevo = nuevaFecha.Date;
+            var caeEnActual = diaNuevo >= periodoActual.FechaInicio.Date && diaNuevo <= periodoActual.FechaFin.Date;
+            var eraDiferidoArt33 = fechaAnterior.Date < periodoActual.FechaInicio.Date && diaNuevo <= periodoActual.FechaFin.Date;
+            destino = (caeEnActual || eraDiferidoArt33)
+                ? periodoActual
+                : await contexto.ValidarPeriodoAbiertoParaDocumentoAsync(empresaId, nuevaFecha, documento);
+        }
+        else
+        {
+            destino = await contexto.ValidarPeriodoAbiertoParaDocumentoAsync(empresaId, nuevaFecha, documento);
+        }
+
+        if (nuevaFecha.Date > destino.FechaFin.Date)
+        {
+            throw new InvalidOperationException(
+                $"La fecha de emisión {nuevaFecha:dd/MM/yyyy} es posterior al cierre del periodo de imputación «{destino.Nombre}».");
+        }
+
+        return destino;
+    }
 }
