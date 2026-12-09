@@ -75,10 +75,17 @@ namespace Tyted.API.Controllers
                 .ToDictionaryAsync(m => m.Id);
 
             var ventaIds = detalles.Select(d => d.VentaId).Distinct().ToList();
-            var cxcDict = await _context.CuentasPorCobrar
+            var cxcList = await _context.CuentasPorCobrar
                 .AsNoTracking()
-                .Where(c => c.EmpresaId == empresaId && ventaIds.Contains(c.VentaId))
-                .ToDictionaryAsync(c => c.VentaId);
+                .Where(c => c.EmpresaId == empresaId && c.VentaId.HasValue && ventaIds.Contains(c.VentaId.Value))
+                .ToListAsync();
+            var cxcDict = cxcList
+                .GroupBy(c => c.VentaId!.Value)
+                .ToDictionary(g => g.Key, g => g.OrderBy(c => c.TipoCartera == "CASHEA" ? 0 : 1).First());
+            var ordenesCasheaDict = await _context.OrdenesCashea
+                .AsNoTracking()
+                .Where(o => o.EmpresaId == empresaId && ventaIds.Contains(o.VentaId))
+                .ToDictionaryAsync(o => o.VentaId);
 
             var items = detalles.Select(d =>
             {
@@ -86,7 +93,16 @@ namespace Tyted.API.Controllers
                 medicosDict.TryGetValue(d.MedicoId!.Value, out var med);
 
                 string estatusCobro = "Contado";
-                if (v.EsCredito)
+                if (v.EsVentaCashea)
+                {
+                    if (ordenesCasheaDict.TryGetValue(v.VentaId, out var ord))
+                        estatusCobro = string.Equals(ord.Estado, "LIQUIDADA", StringComparison.OrdinalIgnoreCase)
+                            ? "Cashea Liquidada"
+                            : "40% Inicial / 60% Cashea Pendiente";
+                    else
+                        estatusCobro = "Cashea Pendiente";
+                }
+                else if (v.EsCredito)
                 {
                     if (cxcDict.TryGetValue(v.VentaId, out var cxc))
                         estatusCobro = string.Equals(cxc.Estado, "Pagada", StringComparison.OrdinalIgnoreCase)

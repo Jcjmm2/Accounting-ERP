@@ -147,8 +147,11 @@ export default function FacturacionClinica() {
   const [conceptos, setConceptos] = useState([]);
   const [cuentasCaja, setCuentasCaja] = useState([]);
   const [cuentasBancarias, setCuentasBancarias] = useState([]);
-  const [cuentaBancariaId, setCuentaBancariaId] = useState('');
-  const [referenciaPago, setReferenciaPago] = useState('');
+  const [pagosMeta, setPagosMeta] = useState({
+    pagoMovil: { cuentaBancariaId: '', referencia: '' },
+    puntoVenta: { cuentaBancariaId: '', referencia: '' },
+    zelle: { cuentaBancariaId: '', referencia: '' }
+  });
   const [cargando, setCargando] = useState(true);
 
   // --- cabecera clínica ---
@@ -178,7 +181,10 @@ export default function FacturacionClinica() {
 
   // --- carrito y liquidación ---
   const [carrito, setCarrito] = useState([]);
-  const [condicion, setCondicion] = useState('contado');
+  const [condicion, setCondicion] = useState('contado'); // 'contado' | 'credito' | 'cashea'
+  const [planesCashea, setPlanesCashea] = useState([]);
+  const [planCasheaId, setPlanCasheaId] = useState('');
+  const [numeroOrdenCashea, setNumeroOrdenCashea] = useState('');
   const [pagos, setPagos] = useState({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
   const [cuentaCajaId, setCuentaCajaId] = useState('');
 
@@ -222,14 +228,15 @@ export default function FacturacionClinica() {
         return r.json();
       };
       try {
-        const [cli, pacs, meds, prods, conc, ctas, bancosRes] = await Promise.all([
+        const [cli, pacs, meds, prods, conc, ctas, bancosRes, planesCasheaRes] = await Promise.all([
           get('/Clientes?empresaId=' + empresaId),
           get('/Clientes?empresaId=' + empresaId + '&soloPacientes=true'),
           get('/Medicos?empresaId=' + empresaId),
           get('/Productos?empresaId=' + empresaId),
           get('/conceptos-operacionales?empresaId=' + empresaId + '&tipo=VENTA'),
           get('/contabilidad/cuentas?empresaId=' + empresaId),
-          get('/Bancos/cuentas?empresaId=' + empresaId).catch(() => [])
+          get('/Bancos/cuentas?empresaId=' + empresaId).catch(() => []),
+          get('/Cashea/planes?empresaId=' + empresaId).catch(() => [])
         ]);
         if (!activo) return;
         let cliLista = Array.isArray(cli) ? cli : (cli?.$values || []);
@@ -252,9 +259,13 @@ export default function FacturacionClinica() {
         const concLista = Array.isArray(conc) ? conc : (conc?.$values || []);
         setConceptos(concLista);
         const ctasLista = Array.isArray(ctas) ? ctas : (ctas?.$values || []);
-        setCuentasCaja(ctasLista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1')));
+        const ctasCaja = ctasLista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1.1'));
+        setCuentasCaja(ctasCaja.length > 0 ? ctasCaja : ctasLista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1')));
         const bancosLista = Array.isArray(bancosRes) ? bancosRes : (bancosRes?.$values || []);
         setCuentasBancarias(bancosLista.filter((b) => b.activa !== false));
+        const planesLista = (Array.isArray(planesCasheaRes) ? planesCasheaRes : (planesCasheaRes?.$values || [])).filter((p) => p.activo !== false);
+        setPlanesCashea(planesLista);
+        if (planesLista.length > 0) setPlanCasheaId(String(planesLista[0].id));
         const prodLista = Array.isArray(prods) ? prods : (prods?.$values || []);
         setProductos(aplanar(prodLista));
       } catch (e) {
@@ -434,6 +445,10 @@ export default function FacturacionClinica() {
   // Partición reactiva en tiempo real mientras el cajero arma la cuenta.
   const facturasPlanificadas = particionarCarritoEnFacturas(carrito, categoriaDe, num(tasa), modoEmision === 'FORMA_LIBRE');
   const esControlValido = modoEmision === 'DIGITAL' || /^\d{2}-\d{6,8}$/.test(numeroControlInicial.trim());
+  const planCasheaSel = planesCashea.find((p) => String(p.id) === String(planCasheaId)) || planesCashea[0] || null;
+  const pctInicialCashea = planCasheaSel ? num(planCasheaSel.porcentajeInicial) : 40;
+  const montoInicialCasheaUSD = round2(totalBase * (pctInicialCashea / 100));
+  const montoFinanciadoCasheaUSD = round2(totalBase - montoInicialCasheaUSD);
 
   // =========================================================================
   // ALTA DE CLIENTE FISCAL (único modal)
@@ -639,14 +654,37 @@ export default function FacturacionClinica() {
     if (!cajaAbierta) { alert('La caja está cerrada. Abra el turno en Control de Caja antes de finalizar la venta.'); setMostrarControlCaja(true); return; }
     if (!(num(tasa) > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
     const esCredito = condicion === 'credito';
+    const esCashea = condicion === 'cashea';
     const clienteEventual = buscarClienteEventual();
     const clienteSeleccionado = clienteFiscal || clienteEventual;
     if (!clienteSeleccionado) {
       alert('No se encontró un Cliente Eventual (RIF V-00000000-0) en la empresa activa. Seleccione o cree el cliente fiscal antes de facturar.');
       return;
     }
-    if (esCredito && (!clienteFiscal || esClienteEventual(clienteFiscal))) { alert('No se puede otorgar crédito al Cliente Eventual. Seleccione un cliente fiscal registrado.'); return; }
-    if (!esCredito && totalPagadoBase < totalBase - 0.005) { alert('Pago insuficiente.'); return; }
+    if ((esCredito || esCashea) && (!clienteFiscal || esClienteEventual(clienteFiscal))) {
+      alert('Para Crédito o Cashea debe seleccionar un paciente/cliente fiscal registrado (no Cliente Eventual).');
+      return;
+    }
+    if (esCashea && !numeroOrdenCashea.trim()) {
+      alert('Ingrese el N° de Orden Cashea para vincular la cesión de cartera.');
+      return;
+    }
+    const minimoExigibleCaja = esCashea ? montoInicialCasheaUSD : totalBase;
+    if (!esCredito && totalPagadoBase < minimoExigibleCaja - 0.005) {
+      alert(esCashea
+        ? `Pago insuficiente en caja para la cuota inicial Cashea ($${fmt2(montoInicialCasheaUSD)} USD).`
+        : 'Pago insuficiente.');
+      return;
+    }
+    if (!esCredito && cuentasBancarias.length > 0) {
+      for (const clave of ['puntoVenta', 'pagoMovil', 'zelle']) {
+        if (num(pagos[clave]) > 0 && !pagosMeta[clave]?.cuentaBancariaId) {
+          const etiqueta = clave === 'puntoVenta' ? 'Punto de Venta' : (clave === 'pagoMovil' ? 'Pago Móvil' : 'Zelle');
+          alert(`Seleccione el Banco / Punto de Venta receptor para ${etiqueta}.`);
+          return;
+        }
+      }
+    }
 
     // Validación exigente de Forma Libre (Art. 33 PA SNAT/2011/0071)
     if (modoEmision === 'FORMA_LIBRE') {
@@ -694,13 +732,14 @@ export default function FacturacionClinica() {
         const tomarUsd = round2(Math.min(restante, b.disponibleUsd));
         b.disponibleUsd = round2(b.disponibleUsd - tomarUsd);
         restante = round2(restante - tomarUsd);
+        const meta = pagosMeta[b.clave];
         asignados.push({
           metodoPago: METODOS[b.clave] || b.clave,
           montoMonedaBase: tomarUsd,
           montoMonedaExt: round2(tomarUsd * num(tasa)),
           tasaDeCambio: b.esDolar ? 1 : num(tasa),
-          cuentaBancariaId: (b.clave !== 'efectivoUSD' && b.clave !== 'efectivoVES' && cuentaBancariaId) ? Number(cuentaBancariaId) : null,
-          referencia: (b.clave !== 'efectivoUSD' && b.clave !== 'efectivoVES' && referenciaPago.trim()) ? referenciaPago.trim() : null
+          cuentaBancariaId: (b.clave !== 'efectivoUSD' && b.clave !== 'efectivoVES' && meta?.cuentaBancariaId) ? Number(meta.cuentaBancariaId) : null,
+          referencia: (b.clave !== 'efectivoUSD' && b.clave !== 'efectivoVES' && meta?.referencia?.trim()) ? meta.referencia.trim() : null
         });
       }
       return asignados;
@@ -714,9 +753,11 @@ export default function FacturacionClinica() {
         const lote = facturasPlanificadas[idx];
         const controlAsignado = modoEmision === 'FORMA_LIBRE' ? incrementarControl(numeroControlInicial, idx) : null;
 
-        const pagosLote = esCredito ? [] : emitirPagosParaLote(lote.totalBase);
+        const inicialLoteUSD = esCashea ? round2(lote.totalBase * (pctInicialCashea / 100)) : lote.totalBase;
+        const financiadoLoteUSD = esCashea ? round2(lote.totalBase - inicialLoteUSD) : 0;
+        const pagosLote = esCredito ? [] : emitirPagosParaLote(inicialLoteUSD);
         const metodosLote = pagosLote.map((p) => p.metodoPago);
-        const metodoPagoLote = esCredito ? 'CREDITO' : (metodosLote.length === 0 ? 'EFECTIVO_USD' : (metodosLote.length === 1 ? metodosLote[0] : 'MIXTO'));
+        const metodoPagoLote = esCredito ? 'CREDITO' : (esCashea ? 'CASHEA_MIXTO' : (metodosLote.length === 0 ? 'EFECTIVO_USD' : (metodosLote.length === 1 ? metodosLote[0] : 'MIXTO')));
 
         const tasaVal = num(tasa);
         const detallesPayload = lote.items.map((l) => {
@@ -783,6 +824,11 @@ export default function FacturacionClinica() {
           cuentaCajaId: (!esCredito && cuentaCajaId) ? Number(cuentaCajaId) : null,
           contieneTerceros: lote.contieneTerceros,
           formatoEmision: modoEmision,
+          esVentaCashea: esCashea,
+          planCasheaId: esCashea && planCasheaSel ? Number(planCasheaSel.id) : null,
+          numeroOrdenCashea: esCashea ? (facturasPlanificadas.length > 1 ? `${numeroOrdenCashea.trim()}-${idx + 1}` : numeroOrdenCashea.trim()) : null,
+          montoInicialCasheaUSD: inicialLoteUSD,
+          montoFinanciadoCasheaUSD: financiadoLoteUSD,
           pagos: pagosLote,
           detalles: detallesPayload
         };
@@ -815,8 +861,12 @@ export default function FacturacionClinica() {
       setMedicoTratanteId(''); setCartaAval('');
       setPagos({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
       setCuentaCajaId('');
-      setCuentaBancariaId('');
-      setReferenciaPago('');
+      setNumeroOrdenCashea('');
+      setPagosMeta({
+        pagoMovil: { cuentaBancariaId: '', referencia: '' },
+        puntoVenta: { cuentaBancariaId: '', referencia: '' },
+        zelle: { cuentaBancariaId: '', referencia: '' }
+      });
       setCondicion('contado');
     } catch {
       alert('Error de conexión al registrar las facturas.');
@@ -1186,49 +1236,89 @@ export default function FacturacionClinica() {
           </div>
 
           <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
-              <button onClick={() => setCondicion('contado')} style={{ flex: 1, background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}>Contado</button>
-              <button onClick={() => setCondicion('credito')} style={{ flex: 1, background: condicion === 'credito' ? C.ambar : C.panel2, color: condicion === 'credito' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}>Crédito / Carta Aval</button>
+            <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+              <button onClick={() => setCondicion('contado')} style={{ flex: 1, background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.76rem' }}>Contado</button>
+              <button onClick={() => setCondicion('cashea')} style={{ flex: 1, background: condicion === 'cashea' ? C.morado : C.panel2, color: condicion === 'cashea' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.76rem' }}>🟣 Cashea</button>
+              <button onClick={() => setCondicion('credito')} style={{ flex: 1, background: condicion === 'credito' ? C.ambar : C.panel2, color: condicion === 'credito' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.76rem' }}>Crédito</button>
             </div>
 
-            {condicion === 'contado' ? (
+            {condicion === 'cashea' && (
+              <div style={{ background: C.panel2, border: '1px solid ' + C.morado, borderRadius: '8px', padding: '8px', marginBottom: '8px', fontSize: '0.74rem', display: 'grid', gap: '6px' }}>
+                <div style={{ fontWeight: 'bold', color: C.morado }}>🟣 Cesión / Factoring Indexado (Tramo A + Tramo B)</div>
+                <select value={planCasheaId} onChange={(e) => setPlanCasheaId(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}>
+                  {planesCashea.length === 0 && <option value="">Plan Base 40% Inicial / 60% Cashea</option>}
+                  {planesCashea.map((p) => (
+                    <option key={p.id} value={p.id}>{p.nombre} ({num(p.porcentajeInicial)}% / {num(p.porcentajeFinanciado)}%)</option>
+                  ))}
+                </select>
+                <input
+                  value={numeroOrdenCashea}
+                  onChange={(e) => setNumeroOrdenCashea(e.target.value.toUpperCase())}
+                  placeholder="N° Orden Cashea * (ej: CSH-90421)"
+                  style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}
+                />
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: C.verde }}>
+                  <span>Tramo A (Inicial Caja {pctInicialCashea}%):</span>
+                  <b>${fmt2(montoInicialCasheaUSD)} ({fmtBs(montoInicialCasheaUSD * num(tasa))} Bs)</b>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: C.morado }}>
+                  <span>Tramo B (Subrogado a Cashea):</span>
+                  <b>${fmt2(montoFinanciadoCasheaUSD)} USD</b>
+                </div>
+              </div>
+            )}
+
+            {condicion !== 'credito' ? (
               <>
-                {[['efectivoUSD', 'Efectivo USD ($)'], ['efectivoVES', 'Efectivo Bs.'], ['pagoMovil', 'Pago Móvil (Bs)'], ['puntoVenta', 'Punto de Venta (Bs)'], ['zelle', 'Zelle (USD $)']].map(([k, lbl]) => (
-                  <div key={k} style={{ marginBottom: '6px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <label style={{ flex: 1, fontSize: '0.72rem', color: C.mute }}>{lbl}</label>
-                      <input type="number" step="0.01" min="0" value={pagos[k]} onChange={(e) => setPagos((p) => ({ ...p, [k]: e.target.value }))} style={{ ...inputEstilo, width: '120px' }} placeholder="0.00" />
-                    </div>
-                    {k === 'zelle' && num(pagos.zelle) > 0 && num(tasa) > 0 && (
-                      <div style={{ textAlign: 'right', fontSize: '0.68rem', color: C.azul, marginTop: '2px' }}>
-                        ≈ {fmtBs(num(pagos.zelle) * num(tasa))} Bs. (tasa {fmtBs(num(tasa))})
+                {[['efectivoUSD', 'Efectivo USD ($)'], ['efectivoVES', 'Efectivo Bs.'], ['pagoMovil', 'Pago Móvil (Bs)'], ['puntoVenta', 'Punto de Venta (Bs)'], ['zelle', 'Zelle (USD $)']].map(([k, lbl]) => {
+                  const esElectronico = ['pagoMovil', 'puntoVenta', 'zelle'].includes(k);
+                  const montoVal = num(pagos[k]);
+                  return (
+                    <div key={k} style={{ marginBottom: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <label style={{ flex: 1, fontSize: '0.72rem', color: C.mute }}>{lbl}</label>
+                        <input type="number" step="0.01" min="0" value={pagos[k]} onChange={(e) => setPagos((p) => ({ ...p, [k]: e.target.value }))} style={{ ...inputEstilo, width: '120px' }} placeholder="0.00" />
                       </div>
-                    )}
-                  </div>
-                ))}
-                {cuentasBancarias.length > 0 && (
-                  <>
-                    <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Banco Receptor (Zelle / Pago Móvil / POS)</label>
-                    <select
-                      value={cuentaBancariaId}
-                      onChange={(e) => {
-                        const bId = e.target.value;
-                        setCuentaBancariaId(bId);
-                        const b = cuentasBancarias.find((x) => String(x.id) === String(bId));
-                        if (b?.cuentaContableId) setCuentaCajaId(String(b.cuentaContableId));
-                      }}
-                      style={{ ...inputEstilo, width: '100%' }}
-                    >
-                      <option value="">— Sin banco específico —</option>
-                      {cuentasBancarias.map((b) => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
-                    </select>
-                    <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '6px' }}>N° Referencia / Lote</label>
-                    <input value={referenciaPago} onChange={(e) => setReferenciaPago(e.target.value)} placeholder="Opcional (ej: Ref. Zelle / Lote POS)" style={{ ...inputEstilo, width: '100%' }} />
-                  </>
-                )}
-                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Cuenta Caja/Banco (1.1.1.*)</label>
+                      {k === 'zelle' && montoVal > 0 && num(tasa) > 0 && (
+                        <div style={{ textAlign: 'right', fontSize: '0.68rem', color: C.azul, marginTop: '2px' }}>
+                          ≈ {fmtBs(montoVal * num(tasa))} Bs. (tasa {fmtBs(num(tasa))})
+                        </div>
+                      )}
+                      {esElectronico && montoVal > 0 && (
+                        <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '6px', padding: '6px', marginTop: '4px', display: 'grid', gap: '4px' }}>
+                          {cuentasBancarias.length > 0 && (
+                            <select
+                              value={pagosMeta[k]?.cuentaBancariaId || ''}
+                              onChange={(e) => setPagosMeta((m) => ({ ...m, [k]: { ...m[k], cuentaBancariaId: e.target.value } }))}
+                              style={{ ...inputEstilo, width: '100%', padding: '4px 6px', fontSize: '0.72rem' }}
+                            >
+                              <option value="">
+                                {k === 'puntoVenta' ? '— Seleccione Punto de Venta / Banco * —' : '— Seleccione Banco Receptor * —'}
+                              </option>
+                              {cuentasBancarias
+                                .filter((b) => k === 'zelle' ? b.moneda === 'USD' : b.moneda === 'VES')
+                                .concat(cuentasBancarias.filter((b) => (k === 'zelle' ? b.moneda !== 'USD' : b.moneda !== 'VES')))
+                                .map((b) => (
+                                  <option key={b.id} value={b.id}>
+                                    {b.banco} ({b.tipoCuenta} · {b.moneda})
+                                  </option>
+                                ))}
+                            </select>
+                          )}
+                          <input
+                            value={pagosMeta[k]?.referencia || ''}
+                            onChange={(e) => setPagosMeta((m) => ({ ...m, [k]: { ...m[k], referencia: e.target.value } }))}
+                            placeholder={k === 'puntoVenta' ? 'Voucher / Ref. (opcional)' : 'N° Referencia (opcional)'}
+                            style={{ ...inputEstilo, width: '100%', padding: '4px 6px', fontSize: '0.72rem' }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Cuenta Caja Puente (1.1.1.1.*)</label>
                 <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
-                  <option value="">— Caja por defecto —</option>
+                  <option value="">— Caja predefinida (1.1.1.1.01) —</option>
                   {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
                 </select>
               </>

@@ -157,6 +157,20 @@ public class MotorAsientosAutomaticos
                 : await ResolverCodigoCuentaAsync(venta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
             cuentaDebe = await BuscarCuentaActivaAsync(venta.EmpresaId, codigoDebe, faltantes);
         }
+        CuentaContable? cuentaCxcCashea = null;
+        if (venta.EsVentaCashea && !esNotaCredito)
+        {
+            var cfgCashea = await _context.CasheaConfigsEmpresa
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.EmpresaId == venta.EmpresaId && c.Activa);
+            var codigoCashea = cfgCashea?.CuentaCxcCasheaCodigo ?? "1.1.3.02";
+            cuentaCxcCashea = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.EmpresaId == venta.EmpresaId && c.CodigoCuenta == codigoCashea && c.Activa && c.EsMovimiento);
+            cuentaCxcCashea ??= await BuscarCuentaActivaAsync(venta.EmpresaId,
+                await ResolverCodigoCuentaAsync(venta.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
+        }
+
         var cuentaIngresos = await BuscarCuentaActivaAsync(venta.EmpresaId, codigoIngresos, faltantes);
         var cuentaIva = montoIva > 0m
             ? await BuscarCuentaActivaAsync(venta.EmpresaId,
@@ -270,8 +284,20 @@ public class MotorAsientosAutomaticos
         var lineas = new List<AsientoDetalle>();
         if (!esNotaCredito)
         {
-            // Venta normal: Debe Caja/CxC (total) | Haber Ingresos + IVA Débito
-            lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = montoTotal, Haber = 0m });
+            // Venta normal: Debe Caja/CxC (total) | Venta Cashea: desdobla Tramo A (Caja) + Tramo B (CxC Cashea)
+            if (venta.EsVentaCashea && cuentaCxcCashea != null && venta.MontoFinanciadoCasheaUSD > 0m)
+            {
+                var debeTramoABs = Math.Round(venta.MontoInicialCasheaUSD * tasaVenta, 2, MidpointRounding.AwayFromZero);
+                var debeTramoBBs = Math.Round(montoTotal - debeTramoABs, 2, MidpointRounding.AwayFromZero);
+                if (debeTramoABs > 0m)
+                    lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = debeTramoABs, Haber = 0m });
+                if (debeTramoBBs > 0m)
+                    lineas.Add(new AsientoDetalle { CuentaContableId = cuentaCxcCashea.Id, Debe = debeTramoBBs, Haber = 0m });
+            }
+            else
+            {
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = montoTotal, Haber = 0m });
+            }
             if (montoBase > 0m)
             {
                 if (cuentasIngresoResueltas.Count == 0)
@@ -1336,6 +1362,392 @@ public class MotorAsientosAutomaticos
     /// Comprobante de ABONO/PAGO a Cuenta por Pagar (Proveedores):
     /// Debe PROVEEDORES | Haber Banco/Caja.
     /// </summary>
+    /// <summary>
+    /// Asiento puente Caja -> Banco al liquidar lotes de Punto de Venta, Pago Móvil,
+    /// Zelle o depósitos de efectivo: Debe Banco (1.1.1.2.*) [+ Debe Comisión] | Haber Caja (1.1.1.1.01).
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoLiquidacionCajaBancoAsync(
+        int empresaId,
+        CuentaBancaria bancoDestino,
+        int? cuentaCajaOrigenId,
+        decimal montoBrutoCajaBs,
+        decimal montoNetoBancoBs,
+        decimal comisionBancariaBs,
+        int? cuentaComisionId,
+        DateTime fecha,
+        string? referencia,
+        string concepto,
+        int usuarioId = 1)
+    {
+        montoBrutoCajaBs = Math.Round(Math.Abs(montoBrutoCajaBs), 2, MidpointRounding.AwayFromZero);
+        montoNetoBancoBs = Math.Round(Math.Abs(montoNetoBancoBs), 2, MidpointRounding.AwayFromZero);
+        comisionBancariaBs = Math.Round(Math.Abs(comisionBancariaBs), 2, MidpointRounding.AwayFromZero);
+
+        if (montoBrutoCajaBs <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Sin monto que contabilizar." };
+
+        var faltantes = new List<string>();
+        var cuentaBanco = await _context.CuentasContables
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == bancoDestino.CuentaContableId && c.EmpresaId == empresaId);
+        if (cuentaBanco == null || !cuentaBanco.Activa || !cuentaBanco.EsMovimiento)
+            faltantes.Add("Cuenta bancaria vinculada");
+
+        CuentaContable? cuentaCaja = null;
+        if (cuentaCajaOrigenId.HasValue && cuentaCajaOrigenId.Value > 0)
+        {
+            cuentaCaja = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == cuentaCajaOrigenId.Value && c.EmpresaId == empresaId);
+            if (cuentaCaja != null && (!cuentaCaja.Activa || !cuentaCaja.EsMovimiento))
+                cuentaCaja = null;
+        }
+        if (cuentaCaja == null)
+        {
+            cuentaCaja = await BuscarCuentaActivaAsync(empresaId,
+                await ResolverCodigoCuentaAsync(empresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
+        }
+
+        CuentaContable? cuentaComision = null;
+        if (comisionBancariaBs > 0.005m)
+        {
+            if (cuentaComisionId.HasValue && cuentaComisionId.Value > 0)
+            {
+                cuentaComision = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == cuentaComisionId.Value && c.EmpresaId == empresaId);
+            }
+            if (cuentaComision == null || !cuentaComision.Activa || !cuentaComision.EsMovimiento)
+                cuentaComision = await BuscarCuentaActivaAsync(empresaId, _mapping.Gastos, faltantes);
+        }
+
+        if (cuentaBanco == null || cuentaCaja == null || faltantes.Count > 0)
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto.",
+                Advertencia = "Faltan cuentas contables para liquidar caja a banco: " + string.Join(", ", faltantes)
+            };
+        }
+
+        var periodo = await BuscarPeriodoAbiertoAsync(empresaId, fecha);
+        var refTxt = referencia ?? string.Empty;
+
+        var totalDebe = montoNetoBancoBs + comisionBancariaBs;
+        if (Math.Abs(totalDebe - montoBrutoCajaBs) > 0.01m)
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "El monto neto en banco más la comisión debe cuadrar con el monto bruto de caja.",
+                Advertencia = $"Descuadre Caja→Banco: Neto ({montoNetoBancoBs:0.00}) + Comisión ({comisionBancariaBs:0.00}) != Caja ({montoBrutoCajaBs:0.00})."
+            };
+        }
+
+        var detalles = new List<AsientoDetalle>
+        {
+            new() { CuentaContableId = cuentaBanco.Id, Debe = montoNetoBancoBs, Haber = 0m, Referencia = refTxt }
+        };
+        if (comisionBancariaBs > 0.005m && cuentaComision != null)
+            detalles.Add(new() { CuentaContableId = cuentaComision.Id, Debe = comisionBancariaBs, Haber = 0m, Referencia = refTxt });
+
+        detalles.Add(new() { CuentaContableId = cuentaCaja.Id, Debe = 0m, Haber = totalDebe, Referencia = refTxt });
+
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = empresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fecha,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = detalles
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = totalDebe,
+            TotalHaber = totalDebe,
+            Mensaje = "Asiento Caja → Banco generado correctamente."
+        };
+    }
+
+    /// <summary>
+    /// Comprobante compuesto atómico de Liquidación Semanal Cashea (Fases 3 y 4):
+    /// registra en una sola operación el depósito neto bancario, factura de comisión
+    /// tecnológica + IVA crédito fiscal, descuento factoring Casa de Bolsa, retenciones
+    /// ISLR/IVA + CxC reintegro por retenciones no descontadas, baja de CxC Cashea a T0,
+    /// diferencial cambiario realizado y ajuste por redondeo al céntimo (0,01 Bs).
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoLiquidacionCasheaAsync(
+        int empresaId,
+        CasheaConfigEmpresa config,
+        int cuentaBancoContableId,
+        decimal montoNetoBancoBs,
+        decimal montoComisionBaseBs,
+        decimal montoIvaComisionBs,
+        decimal montoFactoringBs,
+        decimal montoAsumeMedicoBs,
+        decimal montoIslrRetenidoBs,
+        decimal montoIvaRetenidoBs,
+        decimal montoReintegroBs,
+        decimal montoCxcHistoricoT0Bs,
+        decimal diferencialCxcBs,
+        decimal diferencialTercerosBs,
+        bool registrarDiferencialTerceros,
+        DateTime fecha,
+        string referenciaLote,
+        string concepto,
+        int usuarioId = 1)
+    {
+        var faltantes = new List<string>();
+        var cuentaBanco = await _context.CuentasContables
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == cuentaBancoContableId && c.EmpresaId == empresaId && c.Activa && c.EsMovimiento);
+        if (cuentaBanco == null)
+            faltantes.Add("Cuenta bancaria destino");
+
+        var ctaCxcCashea = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaCxcCasheaCodigo,
+            await ResolverCodigoCuentaAsync(empresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
+        var ctaCxcReintegro = montoReintegroBs > 0.005m
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaCxcReintegroCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes)
+            : null;
+        var ctaComision = montoComisionBaseBs > 0.005m
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaGastoComisionCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "GASTOS", _mapping.Gastos), faltantes)
+            : null;
+        var ctaFactoring = montoFactoringBs > 0.005m
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaGastoFactoringCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "GASTOS", _mapping.Gastos), faltantes)
+            : null;
+        var ctaIvaCredito = montoIvaComisionBs > 0.005m
+            ? await BuscarCuentaActivaAsync(empresaId,
+                await ResolverCodigoCuentaAsync(empresaId, "IVA_CREDITO", _mapping.IvaCreditoFiscal), faltantes)
+            : null;
+        var ctaIslr = montoIslrRetenidoBs > 0.005m
+            ? await BuscarCuentaActivaAsync(empresaId,
+                await ResolverCodigoCuentaAsync(empresaId, "ISLR_RETENCION", _mapping.IslrRetenidoPorPagar), faltantes)
+            : null;
+        var ctaIvaRet = montoIvaRetenidoBs > 0.005m
+            ? await BuscarCuentaActivaAsync(empresaId,
+                await ResolverCodigoCuentaAsync(empresaId, "IVA_RETENCION", _mapping.IvaRetenidoPorEntregar), faltantes)
+            : null;
+        var ctaDifIngreso = (diferencialCxcBs > 0.005m || (registrarDiferencialTerceros && diferencialTercerosBs < -0.005m))
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaDiferencialIngresoCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas), faltantes)
+            : null;
+        var ctaDifGasto = (diferencialCxcBs < -0.005m || (registrarDiferencialTerceros && diferencialTercerosBs > 0.005m))
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaDiferencialGastoCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "GASTOS", _mapping.Gastos), faltantes)
+            : null;
+        var ctaHonorarios = (montoAsumeMedicoBs > 0.005m || (registrarDiferencialTerceros && Math.Abs(diferencialTercerosBs) > 0.005m))
+            ? await BuscarCuentaActivaAsync(empresaId,
+                await ResolverCodigoCuentaAsync(empresaId, "HONORARIOS_MEDICOS_POR_PAGAR", _mapping.HonorariosMedicosPorPagar), faltantes)
+            : null;
+
+        if (faltantes.Count > 0 || cuentaBanco == null || ctaCxcCashea == null)
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto para liquidación Cashea.",
+                Advertencia = "Cuentas faltantes: " + string.Join(", ", faltantes)
+            };
+        }
+
+        var detalles = new List<AsientoDetalle>();
+
+        if (montoNetoBancoBs > 0.005m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = cuentaBanco.Id, Debe = Math.Round(montoNetoBancoBs, 2), Haber = 0m, Referencia = referenciaLote });
+
+        // Gastos operativos Cashea/Factoring descontando la porción asumida por médicos (0% inicial, configurable)
+        var totalGastoOperativoBs = Math.Round(montoComisionBaseBs + montoFactoringBs, 2);
+        var asumeMedico = Math.Min(Math.Round(montoAsumeMedicoBs, 2), totalGastoOperativoBs);
+        var ratioMedico = totalGastoOperativoBs > 0m ? asumeMedico / totalGastoOperativoBs : 0m;
+        var comisionClinicaBs = Math.Round(montoComisionBaseBs * (1m - ratioMedico), 2);
+        var factoringClinicaBs = Math.Round(montoFactoringBs * (1m - ratioMedico), 2);
+        var asumeMedicoEfectivo = Math.Round((montoComisionBaseBs - comisionClinicaBs) + (montoFactoringBs - factoringClinicaBs), 2);
+
+        if (comisionClinicaBs > 0.005m && ctaComision != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaComision.Id, Debe = comisionClinicaBs, Haber = 0m, Referencia = referenciaLote });
+        if (factoringClinicaBs > 0.005m && ctaFactoring != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaFactoring.Id, Debe = factoringClinicaBs, Haber = 0m, Referencia = referenciaLote });
+        if (asumeMedicoEfectivo > 0.005m && ctaHonorarios != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaHonorarios.Id, Debe = asumeMedicoEfectivo, Haber = 0m, Referencia = referenciaLote });
+        if (montoIvaComisionBs > 0.005m && ctaIvaCredito != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaIvaCredito.Id, Debe = Math.Round(montoIvaComisionBs, 2), Haber = 0m, Referencia = referenciaLote });
+
+        // Reintegro de retenciones (cuando Cashea compensó 100% bruto sin rebajar retenciones)
+        if (montoReintegroBs > 0.005m && ctaCxcReintegro != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaCxcReintegro.Id, Debe = Math.Round(montoReintegroBs, 2), Haber = 0m, Referencia = referenciaLote });
+        if (montoIslrRetenidoBs > 0.005m && ctaIslr != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaIslr.Id, Debe = 0m, Haber = Math.Round(montoIslrRetenidoBs, 2), Referencia = referenciaLote });
+        if (montoIvaRetenidoBs > 0.005m && ctaIvaRet != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaIvaRet.Id, Debe = 0m, Haber = Math.Round(montoIvaRetenidoBs, 2), Referencia = referenciaLote });
+
+        // Cancelación de CxC Cashea a su valor histórico T0 + Diferencial Cambiario Realizado
+        detalles.Add(new AsientoDetalle { CuentaContableId = ctaCxcCashea.Id, Debe = 0m, Haber = Math.Round(montoCxcHistoricoT0Bs, 2), Referencia = referenciaLote });
+        if (diferencialCxcBs > 0.005m && ctaDifIngreso != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaDifIngreso.Id, Debe = 0m, Haber = Math.Round(diferencialCxcBs, 2), Referencia = referenciaLote });
+        else if (diferencialCxcBs < -0.005m && ctaDifGasto != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaDifGasto.Id, Debe = Math.Round(Math.Abs(diferencialCxcBs), 2), Haber = 0m, Referencia = referenciaLote });
+
+        // Diferencial cambiario en pasivos a terceros (cuando aplica revalorización a T1)
+        if (registrarDiferencialTerceros && Math.Abs(diferencialTercerosBs) > 0.005m && ctaHonorarios != null)
+        {
+            var difAbs = Math.Round(Math.Abs(diferencialTercerosBs), 2);
+            if (diferencialTercerosBs > 0m && ctaDifGasto != null)
+            {
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaDifGasto.Id, Debe = difAbs, Haber = 0m, Referencia = referenciaLote });
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaHonorarios.Id, Debe = 0m, Haber = difAbs, Referencia = referenciaLote });
+            }
+            else if (diferencialTercerosBs < 0m && ctaDifIngreso != null)
+            {
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaHonorarios.Id, Debe = difAbs, Haber = 0m, Referencia = referenciaLote });
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaDifIngreso.Id, Debe = 0m, Haber = difAbs, Referencia = referenciaLote });
+            }
+        }
+
+        // Conciliación automática de diferencias por redondeo multi-tasa (ej. Bs. 0,01)
+        var sumDebe = detalles.Sum(d => d.Debe);
+        var sumHaber = detalles.Sum(d => d.Haber);
+        var diffRedondeo = Math.Round(sumDebe - sumHaber, 2);
+        if (Math.Abs(diffRedondeo) >= 0.01m)
+        {
+            if (Math.Abs(diffRedondeo) > 1.00m)
+            {
+                return new MotorAsientosResponse
+                {
+                    Generada = false,
+                    Mensaje = $"Descuadre de liquidación Cashea excede tolerancia de redondeo ({diffRedondeo:0.00} Bs.)."
+                };
+            }
+            var ctaRedondeo = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaAjusteRedondeoCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "GASTOS", _mapping.Gastos), faltantes);
+            if (ctaRedondeo == null)
+                return new MotorAsientosResponse { Generada = false, Mensaje = "No existe cuenta de ajuste por redondeo." };
+
+            if (diffRedondeo > 0m)
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaRedondeo.Id, Debe = 0m, Haber = diffRedondeo, Referencia = "Redondeo" });
+            else
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaRedondeo.Id, Debe = Math.Abs(diffRedondeo), Haber = 0m, Referencia = "Redondeo" });
+        }
+
+        var periodo = await BuscarPeriodoAbiertoAsync(empresaId, fecha);
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = empresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fecha,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = detalles
+        });
+
+        var totalFinal = detalles.Sum(d => d.Debe);
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = totalFinal,
+            TotalHaber = totalFinal,
+            Mensaje = "Asiento compuesto de liquidación Cashea generado."
+        };
+    }
+
+    /// <summary>
+    /// Revaluación VEN-NIF de cierre mensual para órdenes Cashea abiertas en tránsito.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoRevaluacionCasheaAsync(
+        int empresaId,
+        CasheaConfigEmpresa config,
+        decimal diferencialNetoBs,
+        DateTime fechaCierre,
+        string concepto,
+        int usuarioId = 1)
+    {
+        diferencialNetoBs = Math.Round(diferencialNetoBs, 2, MidpointRounding.AwayFromZero);
+        if (Math.Abs(diferencialNetoBs) <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Sin variación cambiaria que contabilizar." };
+
+        var faltantes = new List<string>();
+        var ctaCxcCashea = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaCxcCasheaCodigo,
+            await ResolverCodigoCuentaAsync(empresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
+        var ctaDif = diferencialNetoBs > 0m
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaDiferencialIngresoCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas), faltantes)
+            : await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaDiferencialGastoCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "GASTOS", _mapping.Gastos), faltantes);
+
+        if (ctaCxcCashea == null || ctaDif == null)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Plan de cuentas incompleto para revaluación VEN-NIF." };
+
+        var absBs = Math.Abs(diferencialNetoBs);
+        var periodo = await BuscarPeriodoAbiertoAsync(empresaId, fechaCierre);
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = empresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fechaCierre,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = diferencialNetoBs > 0m
+                ? new List<AsientoDetalle>
+                {
+                    new() { CuentaContableId = ctaCxcCashea.Id, Debe = absBs, Haber = 0m },
+                    new() { CuentaContableId = ctaDif.Id, Debe = 0m, Haber = absBs }
+                }
+                : new List<AsientoDetalle>
+                {
+                    new() { CuentaContableId = ctaDif.Id, Debe = absBs, Haber = 0m },
+                    new() { CuentaContableId = ctaCxcCashea.Id, Debe = 0m, Haber = absBs }
+                }
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = absBs,
+            TotalHaber = absBs,
+            Mensaje = "Revaluación VEN-NIF de cierre mensual registrada."
+        };
+    }
+
+    private async Task<CuentaContable?> BuscarCuentaOpcionalFallbackAsync(
+        int empresaId,
+        string? codigoPreferido,
+        string codigoFallback,
+        List<string> faltantes)
+    {
+        if (!string.IsNullOrWhiteSpace(codigoPreferido))
+        {
+            var exacta = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.EmpresaId == empresaId && c.CodigoCuenta == codigoPreferido.Trim() && c.Activa && c.EsMovimiento);
+            if (exacta != null) return exacta;
+        }
+        return await BuscarCuentaActivaAsync(empresaId, codigoFallback, faltantes);
+    }
+
     public async Task<MotorAsientosResponse> GenerarAsientoPagoCxpAsync(
         CuentaPorPagar cxp, decimal montoBs, int? cuentaBancoCajaId, DateTime fecha, int usuarioId = 1, string? referencia = null)
     {

@@ -61,7 +61,8 @@ export default function CuentasPorPagar() {
             if (resCtas.ok) {
                 const data = await resCtas.json();
                 const lista = Array.isArray(data) ? data : (data?.$values || []);
-                setCuentasCajaBanco(lista.filter(c => String(c.codigoCuenta || '').startsWith('1.1.1')));
+                const soloCaja = lista.filter(c => String(c.codigoCuenta || '').startsWith('1.1.1.1'));
+                setCuentasCajaBanco(soloCaja.length > 0 ? soloCaja : lista.filter(c => String(c.codigoCuenta || '').startsWith('1.1.1')));
             }
             if (resBancos.ok) {
                 const dataB = await resBancos.json();
@@ -104,9 +105,15 @@ export default function CuentasPorPagar() {
         }
     };
 
+    const esMetodoEfectivo = metodoPago.toLowerCase().includes('efectivo');
+
     const registrarPago = async (e) => {
         e.preventDefault();
         if (num(montoPago) <= 0) { alert('Indique un monto válido.'); return; }
+        if (!esMetodoEfectivo) {
+            if (!cuentaBancariaId) { alert('⚠️ Debe seleccionar el Banco Emisor para métodos electrónicos.'); return; }
+            if (!referencia.trim()) { alert('⚠️ El N° de Referencia bancaria es obligatorio para conciliación.'); return; }
+        }
         setProcesando(true);
         try {
             const dto = {
@@ -115,8 +122,8 @@ export default function CuentasPorPagar() {
                 metodoPago,
                 referencia: referencia.trim() || null,
                 notas: notas.trim() || `Pago Fact. ${seleccionada.numeroFactura}`,
-                cuentaContableId: cuentaContableId ? Number(cuentaContableId) : null,
-                cuentaBancariaId: cuentaBancariaId ? Number(cuentaBancariaId) : null,
+                cuentaContableId: esMetodoEfectivo ? (cuentaContableId ? Number(cuentaContableId) : null) : null,
+                cuentaBancariaId: esMetodoEfectivo ? null : Number(cuentaBancariaId),
                 tasaDeCambio: num(tasa) > 0 ? num(tasa) : null
             };
             const res = await fetch(`${API_URL}/Pagos/cxp/abono?empresaId=${empresaId}`, {
@@ -238,37 +245,21 @@ export default function CuentasPorPagar() {
                                 <small style={{ color: '#2563eb' }}>Equivalente BCV: {fmtBs(num(montoPago) * num(tasa))} Bs.</small>
                             </div>
 
-                            {cuentasBancarias.length > 0 && (
-                                <div>
-                                    <label>Banco Emisor (Conciliación Bancaria)</label>
-                                    <select
-                                        value={cuentaBancariaId}
-                                        onChange={(e) => {
-                                            const bId = e.target.value;
-                                            setCuentaBancariaId(bId);
-                                            const b = cuentasBancarias.find(x => String(x.id) === String(bId));
-                                            if (b?.cuentaContableId) setCuentaContableId(String(b.cuentaContableId));
-                                        }}
-                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                                    >
-                                        <option value="">— Seleccione banco (opcional) —</option>
-                                        {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
-                                    </select>
-                                </div>
-                            )}
-
-                            <div>
-                                <label>Cuenta Contable Caja/Banco (1.1.1.*)</label>
-                                <select value={cuentaContableId} onChange={(e) => setCuentaContableId(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-                                    <option value="">Cuenta por defecto (Caja)</option>
-                                    {cuentasCajaBanco.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
-                                </select>
-                            </div>
-
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                                 <div>
                                     <label>Método de Pago</label>
-                                    <select value={metodoPago} onChange={(e) => setMetodoPago(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                                    <select
+                                        value={metodoPago}
+                                        onChange={(e) => {
+                                            const m = e.target.value;
+                                            setMetodoPago(m);
+                                            if (m.toLowerCase().includes('efectivo')) {
+                                                setCuentaBancariaId('');
+                                                setCuentaContableId('');
+                                            }
+                                        }}
+                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                    >
                                         <option value="Transferencia">Transferencia</option>
                                         <option value="Zelle">Zelle</option>
                                         <option value="Pago Móvil">Pago Móvil</option>
@@ -277,10 +268,49 @@ export default function CuentasPorPagar() {
                                     </select>
                                 </div>
                                 <div>
-                                    <label>N° Referencia</label>
-                                    <input type="text" value={referencia} onChange={(e) => setReferencia(e.target.value)} placeholder="Ej: 883920" style={{ width: '100%' }} />
+                                    <label>{esMetodoEfectivo ? 'N° Referencia (opcional)' : 'N° Referencia *'}</label>
+                                    <input type="text" required={!esMetodoEfectivo} value={referencia} onChange={(e) => setReferencia(e.target.value)} placeholder="Ej: 883920" style={{ width: '100%' }} />
                                 </div>
                             </div>
+
+                            {!esMetodoEfectivo ? (
+                                <div>
+                                    <label>Banco Emisor (Conciliación Bancaria) *</label>
+                                    <select
+                                        required
+                                        value={cuentaBancariaId}
+                                        onChange={(e) => {
+                                            const bId = e.target.value;
+                                            setCuentaBancariaId(bId);
+                                            const b = cuentasBancarias.find(x => String(x.id) === String(bId));
+                                            setCuentaContableId(b?.cuentaContableId ? String(b.cuentaContableId) : '');
+                                        }}
+                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                    >
+                                        <option value="">— Seleccione banco obligatorio —</option>
+                                        {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
+                                    </select>
+                                    {cuentaBancariaId && (() => {
+                                        const bSel = cuentasBancarias.find(x => String(x.id) === String(cuentaBancariaId));
+                                        return bSel ? (
+                                            <small style={{ color: '#0f766e', display: 'block', marginTop: '4px' }}>
+                                                Contabilidad vinculada: {bSel.codigoCuenta} · {bSel.nombreCuenta}
+                                            </small>
+                                        ) : null;
+                                    })()}
+                                </div>
+                            ) : (
+                                <div>
+                                    <label>Cuenta de Caja (1.1.1.1.*)</label>
+                                    <select value={cuentaContableId} onChange={(e) => setCuentaContableId(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                                        <option value="">Caja predefinida (1.1.1.1.01)</option>
+                                        {cuentasCajaBanco.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
+                                    </select>
+                                    <small style={{ color: '#2563eb', display: 'block', marginTop: '4px' }}>
+                                        Registrará un egreso trazable en Caja.
+                                    </small>
+                                </div>
+                            )}
 
                             <div>
                                 <label>Observaciones</label>

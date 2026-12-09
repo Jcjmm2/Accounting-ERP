@@ -52,6 +52,13 @@ namespace Tyted.API.Data
         public DbSet<ConciliacionBancaria> ConciliacionesBancarias { get; set; } = default!;
         public DbSet<ConciliacionDetalle> ConciliacionesDetalles { get; set; } = default!;
 
+        // --- CESIÓN DE CARTERA / CASHEA FACTORING ---
+        public DbSet<CasheaConfigEmpresa> CasheaConfigsEmpresa { get; set; } = default!;
+        public DbSet<PlanCashea> PlanesCashea { get; set; } = default!;
+        public DbSet<OrdenCashea> OrdenesCashea { get; set; } = default!;
+        public DbSet<LoteLiquidacionCashea> LotesLiquidacionCashea { get; set; } = default!;
+        public DbSet<LoteCasheaDetalle> LotesCasheaDetalles { get; set; } = default!;
+
         // --- VENTAS: PEDIDOS ---
         public DbSet<Pedido> Pedidos { get; set; } = default!;
         public DbSet<PedidoDetalle> PedidosDetalle { get; set; } = default!;
@@ -348,6 +355,24 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .HasForeignKey(v => v.CajaSesionId)
                 .OnDelete(DeleteBehavior.SetNull);
 
+            modelBuilder.Entity<MovimientoCaja>(entity =>
+            {
+                entity.HasIndex(m => new { m.EmpresaId, m.EstadoLiquidacion, m.MetodoPago });
+                entity.HasIndex(m => new { m.OrigenModulo, m.OrigenId });
+                entity.HasOne(m => m.CajaSesion)
+                    .WithMany()
+                    .HasForeignKey(m => m.CajaSesionId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasOne(m => m.CuentaBancariaSugerida)
+                    .WithMany()
+                    .HasForeignKey(m => m.CuentaBancariaSugeridaId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasOne(m => m.MovimientoBancario)
+                    .WithMany()
+                    .HasForeignKey(m => m.MovimientoBancarioId)
+                    .OnDelete(DeleteBehavior.SetNull);
+            });
+
             // --- FARMACIA: LOTES ---
             modelBuilder.Entity<ProductoLote>(entity =>
             {
@@ -443,6 +468,40 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                     .WithMany()
                     .HasForeignKey(d => d.ExtractoBancarioLineaId)
                     .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            // --- CESIÓN DE CARTERA / CASHEA FACTORING ---
+            modelBuilder.Entity<CasheaConfigEmpresa>(entity =>
+            {
+                entity.HasIndex(c => c.EmpresaId).IsUnique();
+            });
+
+            modelBuilder.Entity<PlanCashea>(entity =>
+            {
+                entity.HasIndex(p => new { p.EmpresaId, p.Activo });
+            });
+
+            modelBuilder.Entity<OrdenCashea>(entity =>
+            {
+                entity.HasIndex(o => new { o.EmpresaId, o.Estado, o.FechaEmision });
+                entity.HasIndex(o => new { o.EmpresaId, o.NumeroOrdenCashea });
+                entity.HasOne(o => o.Venta)
+                    .WithMany()
+                    .HasForeignKey(o => o.VentaId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<LoteLiquidacionCashea>(entity =>
+            {
+                entity.HasIndex(l => new { l.EmpresaId, l.NumeroLote }).IsUnique();
+            });
+
+            modelBuilder.Entity<LoteCasheaDetalle>(entity =>
+            {
+                entity.HasOne(d => d.Lote)
+                    .WithMany(l => l.Detalles)
+                    .HasForeignKey(d => d.LoteLiquidacionCasheaId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
             // 3. CONFIGURACIÓN DE RELACIONES Y SEEDING (Omitido para brevedad, mantener igual)

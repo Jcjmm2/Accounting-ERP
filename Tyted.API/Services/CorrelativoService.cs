@@ -12,10 +12,15 @@ namespace Tyted.API.Services
             _context = context;
         }
 
-        public async Task<string> GenerarSiguienteNumeroVenta(int empresaId)
+        public async Task<string> GenerarSiguienteNumeroVenta(int empresaId, string? origen = null)
         {
-            var numerosFactura = await _context.Ventas
-                .Where(v => v.EmpresaId == empresaId)
+            var query = _context.Ventas
+                .Where(v => v.EmpresaId == empresaId);
+
+            if (!string.IsNullOrWhiteSpace(origen))
+                query = query.Where(v => v.Origen == origen);
+
+            var numerosFactura = await query
                 .Select(v => v.NumeroFactura)
                 .ToListAsync();
 

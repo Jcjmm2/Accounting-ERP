@@ -27,7 +27,7 @@ namespace Tyted.API.Services
 
         public async Task<Venta> RegistrarVentaAsync(Venta venta, int usuarioId = 1)
         {
-            venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId);
+            venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId, "POS");
             if (venta.FechaVenta == default)
                 venta.FechaVenta = DateHelper.GetVenezuelaTime();
             venta.TipoMoneda = "USD";
@@ -186,38 +186,140 @@ namespace Tyted.API.Services
                 venta.ContieneTerceros = venta.ContieneTerceros || venta.Detalles.Any(d => d.EsCuentaDeTerceros);
                 if (venta.ContieneTerceros)
                     venta.FormatoEmision = "FORMA_LIBRE";
+                // Validación Cashea (Pago Mixto: Tramo A en Caja + Tramo B Subrogado a Cashea)
+                PlanCashea? planCashea = null;
+                CasheaConfigEmpresa? configCashea = null;
+                if (venta.EsVentaCashea)
+                {
+                    venta.EsCredito = false;
+                    configCashea = await _context.CasheaConfigsEmpresa
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.EmpresaId == venta.EmpresaId && c.Activa);
+
+                    if (venta.PlanCasheaId.HasValue && venta.PlanCasheaId.Value > 0)
+                    {
+                        planCashea = await _context.PlanesCashea
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(p => p.Id == venta.PlanCasheaId.Value && p.EmpresaId == venta.EmpresaId && p.Activo);
+                    }
+                    else
+                    {
+                        planCashea = await _context.PlanesCashea
+                            .AsNoTracking()
+                            .Where(p => p.EmpresaId == venta.EmpresaId && p.Activo)
+                            .OrderBy(p => p.Id)
+                            .FirstOrDefaultAsync();
+                    }
+
+                    if (venta.MontoInicialCasheaUSD <= 0m && planCashea != null)
+                        venta.MontoInicialCasheaUSD = Math.Round(venta.TotalMonedaBase * (planCashea.PorcentajeInicial / 100m), 2);
+                    if (venta.MontoFinanciadoCasheaUSD <= 0m)
+                        venta.MontoFinanciadoCasheaUSD = Math.Round(venta.TotalMonedaBase - venta.MontoInicialCasheaUSD, 2);
+
+                    if (venta.MontoInicialCasheaUSD <= 0m || venta.MontoFinanciadoCasheaUSD <= 0m)
+                        throw new InvalidOperationException("En ventas con Cashea debe especificarse el Tramo A (inicial) y el Tramo B (saldo financiado).");
+
+                    var sumaTramos = Math.Round(venta.MontoInicialCasheaUSD + venta.MontoFinanciadoCasheaUSD, 2);
+                    if (Math.Abs(sumaTramos - venta.TotalMonedaBase) > 0.02m)
+                        throw new InvalidOperationException($"Los tramos Cashea ({sumaTramos:0.00}) deben sumar el total de la factura ({venta.TotalMonedaBase:0.00} USD).");
+
+                    var pagadoTramoA = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
+                    if (pagadoTramoA + 0.01m < venta.MontoInicialCasheaUSD)
+                        throw new InvalidOperationException($"El pago en caja ({pagadoTramoA:0.00} USD) es menor a la cuota inicial Cashea ({venta.MontoInicialCasheaUSD:0.00} USD).");
+                }
+
+                // Si la venta pertenece a una sesión de caja y no trae CuentaCajaId explícita,
+                // hereda la cuenta de caja de la sesión (o la cuenta puente 1.1.1.1.01 por defecto).
+                if (venta.CajaSesionId.HasValue && !venta.CuentaCajaId.HasValue)
+                {
+                    var ctaSesion = await _context.CajaSesiones
+                        .AsNoTracking()
+                        .Where(s => s.Id == venta.CajaSesionId.Value)
+                        .Select(s => s.CuentaContableId)
+                        .FirstOrDefaultAsync();
+                    if (ctaSesion.HasValue)
+                        venta.CuentaCajaId = ctaSesion.Value;
+                }
+
                 _context.Ventas.Add(venta);
                 await ContabilizarVentaEnTransaccionAsync(venta, usuarioId);
 
-                // Registro en auxiliar de bancos para cobros electrónicos / cuentas bancarias configuradas
-                if (!venta.EsCredito && _bancos != null && venta.Pagos != null && venta.Pagos.Any())
+                // Cobros de contado:
+                // - Con sesión de caja activa: cada VentaPago genera un MovimientoCaja trazable
+                //   (PENDIENTE_CIERRE) para agruparse por método de pago al cierre de turno y pasar
+                //   a MovimientoBancario consolidado (lote POS, Pago Móvil, Zelle o depósito efectivo).
+                // - Sin sesión de caja: solo registra directo en banco si trae CuentaBancariaId explícita.
+                if (!venta.EsCredito && venta.Pagos != null && venta.Pagos.Any())
                 {
-                    foreach (var pago in venta.Pagos)
+                    var tasaEfec = venta.TasaDeCambio > 0 ? venta.TasaDeCambio : 1m;
+                    if (venta.CajaSesionId.HasValue)
                     {
-                        if (pago.CuentaBancariaId.HasValue || venta.CuentaCajaId.HasValue)
+                        foreach (var pago in venta.Pagos)
                         {
-                            var montoBsPago = pago.MontoMonedaExt > 0m
+                            var metodoNorm = string.IsNullOrWhiteSpace(pago.MetodoPago)
+                                ? "EFECTIVO_USD"
+                                : pago.MetodoPago.Trim().ToUpperInvariant();
+                            var esMonedaUsd = metodoNorm.Contains("USD")
+                                || metodoNorm.Contains("ZELLE")
+                                || metodoNorm.Contains("METAL");
+                            var montoUsd = pago.MontoMonedaBase > 0m
+                                ? pago.MontoMonedaBase
+                                : Math.Round(pago.MontoMonedaExt / tasaEfec, 2);
+                            var montoVes = pago.MontoMonedaExt > 0m
                                 ? pago.MontoMonedaExt
-                                : Math.Round(pago.MontoMonedaBase * (venta.TasaDeCambio > 0 ? venta.TasaDeCambio : 1m), 2);
-                            await _bancos.RegistrarMovimientoAutomaticoAsync(
-                                venta.EmpresaId,
-                                pago.CuentaBancariaId,
-                                venta.CuentaCajaId,
-                                venta.AsientoContableId,
-                                venta.FechaVenta,
-                                "INGRESO",
-                                "COBRO_VENTA",
-                                pago.Referencia ?? venta.NumeroFactura,
-                                $"Cobro Fact. #{venta.NumeroFactura} ({pago.MetodoPago})",
-                                "VENTA",
-                                venta.VentaId,
-                                montoBsPago,
-                                venta.TasaDeCambio,
-                                null,
-                                saveChanges: false);
+                                : Math.Round(montoUsd * tasaEfec, 2);
+
+                            _context.MovimientosCaja.Add(new MovimientoCaja
+                            {
+                                EmpresaId = venta.EmpresaId,
+                                CajaSesionId = venta.CajaSesionId,
+                                Tipo = "INGRESO",
+                                MetodoPago = metodoNorm,
+                                Moneda = esMonedaUsd ? "USD" : "VES",
+                                MontoUSD = Math.Round(montoUsd, 2),
+                                MontoVES = Math.Round(montoVes, 2),
+                                Referencia = string.IsNullOrWhiteSpace(pago.Referencia) ? null : pago.Referencia.Trim(),
+                                OrigenModulo = "VENTA",
+                                OrigenId = venta.VentaId,
+                                CuentaContableCajaId = venta.CuentaCajaId,
+                                CuentaBancariaSugeridaId = pago.CuentaBancariaId,
+                                EstadoLiquidacion = "PENDIENTE_CIERRE",
+                                Concepto = $"Cobro Fact. #{venta.NumeroFactura} ({pago.MetodoPago})",
+                                Fecha = venta.FechaVenta,
+                                Usuario = venta.Usuario
+                            });
                         }
+                        await _context.SaveChangesAsync();
                     }
-                    await _context.SaveChangesAsync();
+                    else if (_bancos != null)
+                    {
+                        foreach (var pago in venta.Pagos)
+                        {
+                            if (pago.CuentaBancariaId.HasValue)
+                            {
+                                var montoBsPago = pago.MontoMonedaExt > 0m
+                                    ? pago.MontoMonedaExt
+                                    : Math.Round(pago.MontoMonedaBase * tasaEfec, 2);
+                                await _bancos.RegistrarMovimientoAutomaticoAsync(
+                                    venta.EmpresaId,
+                                    pago.CuentaBancariaId,
+                                    null,
+                                    venta.AsientoContableId,
+                                    venta.FechaVenta,
+                                    "INGRESO",
+                                    "COBRO_VENTA",
+                                    pago.Referencia ?? venta.NumeroFactura,
+                                    $"Cobro Fact. #{venta.NumeroFactura} ({pago.MetodoPago})",
+                                    "VENTA",
+                                    venta.VentaId,
+                                    montoBsPago,
+                                    tasaEfec,
+                                    null,
+                                    saveChanges: false);
+                            }
+                        }
+                        await _context.SaveChangesAsync();
+                    }
                 }
                 // ============================================================
                 // NUEVA MEJORA: VINCULACIÓN Y CIERRE DE PEDIDO
@@ -250,12 +352,73 @@ namespace Tyted.API.Services
                     {
                         VentaId = venta.VentaId,
                         EmpresaId = venta.EmpresaId,
+                        TipoCartera = "PACIENTE",
+                        TasaOrigenBCV = venta.TasaDeCambio,
                         MontoTotalUSD = venta.TotalMonedaBase,
                         SaldoPendienteUSD = venta.TotalMonedaBase - (venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0),
+                        FechaEmision = venta.FechaVenta,
                         FechaVencimiento = venta.FechaVencimiento ?? DateHelper.GetVenezuelaTime().AddDays(15),
                         Estado = "Pendiente"
                     };
                     _context.CuentasPorCobrar.Add(cxc);
+                    await _context.SaveChangesAsync();
+                }
+
+                // 5B. SUBROGACIÓN DE CARTERA CASHEA (Tramo B financiado indexado a T0)
+                if (venta.EsVentaCashea)
+                {
+                    var tasaT0 = venta.TasaDeCambio > 0m ? venta.TasaDeCambio : 1m;
+                    var propiosUsd = Math.Round(venta.Detalles.Where(d => !d.EsCuentaDeTerceros).Sum(d => d.TotalLineaMonedaBase), 2);
+                    var tercerosUsd = Math.Round(venta.Detalles.Where(d => d.EsCuentaDeTerceros).Sum(d => d.TotalLineaMonedaBase), 2);
+
+                    var cxcCashea = new CuentaPorCobrar
+                    {
+                        EmpresaId = venta.EmpresaId,
+                        VentaId = venta.VentaId,
+                        TipoCartera = "CASHEA",
+                        ClienteDeudorId = configCashea?.ClienteCasheaId,
+                        TasaOrigenBCV = tasaT0,
+                        TasaUltimaRevaluacionBCV = tasaT0,
+                        SaldoRevaluadoBs = Math.Round(venta.MontoFinanciadoCasheaUSD * tasaT0, 2),
+                        MontoTotalUSD = venta.MontoFinanciadoCasheaUSD,
+                        SaldoPendienteUSD = venta.MontoFinanciadoCasheaUSD,
+                        FechaEmision = venta.FechaVenta,
+                        FechaVencimiento = venta.FechaVenta.AddDays(21),
+                        Estado = "Pendiente"
+                    };
+                    _context.CuentasPorCobrar.Add(cxcCashea);
+                    await _context.SaveChangesAsync();
+
+                    var numOrden = string.IsNullOrWhiteSpace(venta.NumeroOrdenCashea)
+                        ? $"CSH-{venta.NumeroFactura}"
+                        : venta.NumeroOrdenCashea.Trim();
+
+                    var orden = new OrdenCashea
+                    {
+                        EmpresaId = venta.EmpresaId,
+                        VentaId = venta.VentaId,
+                        CuentaPorCobrarId = cxcCashea.Id,
+                        PlanCasheaId = planCashea?.Id ?? venta.PlanCasheaId,
+                        NumeroOrdenCashea = numOrden,
+                        NumeroFactura = venta.NumeroFactura,
+                        FechaEmision = venta.FechaVenta,
+                        TasaEmisionBCV = tasaT0,
+                        MontoFacturaUSD = venta.TotalMonedaBase,
+                        MontoInicialUSD = venta.MontoInicialCasheaUSD,
+                        MontoFinanciadoUSD = venta.MontoFinanciadoCasheaUSD,
+                        MontoPendienteUSD = venta.MontoFinanciadoCasheaUSD,
+                        MontoPropiosUSD = propiosUsd,
+                        MontoTercerosUSD = tercerosUsd,
+                        PorcentajeAsumeClinica = planCashea?.PorcentajeAsumeClinica ?? 100m,
+                        PorcentajeAsumeMedico = planCashea?.PorcentajeAsumeMedico ?? 0m,
+                        Estado = "PENDIENTE_LIQUIDAR",
+                        TasaUltimaRevaluacionBCV = tasaT0,
+                        FechaUltimaRevaluacion = venta.FechaVenta
+                    };
+                    _context.OrdenesCashea.Add(orden);
+                    await _context.SaveChangesAsync();
+
+                    cxcCashea.OrdenCasheaId = orden.Id;
                     await _context.SaveChangesAsync();
                 }
 
@@ -431,6 +594,7 @@ namespace Tyted.API.Services
                     }
                     else if (await _context.Ventas.AsNoTracking().AnyAsync(v =>
                         v.EmpresaId == venta.EmpresaId
+                        && !v.IsAnulada
                         && v.NumeroFactura.Trim().ToUpper() == numeroFactura.ToUpper()))
                     {
                         throw new InvalidOperationException($"El N° de factura {numeroFactura} ya fue utilizado en esta empresa.");
@@ -472,7 +636,26 @@ namespace Tyted.API.Services
                 if (venta.Detalles == null || !venta.Detalles.Any())
                     throw new Exception("La venta fiscal no tiene líneas detalladas.");
 
-                venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId);
+                var numeroFacturaManual = solicitud.NumeroFactura?.Trim();
+                if (!string.IsNullOrWhiteSpace(numeroFacturaManual))
+                {
+                    if (string.Equals(numeroFacturaManual, "S/N", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Las facturas activas (01/02) no pueden registrarse con N° de factura 'S/N'.");
+
+                    var facturaDuplicada = await _context.Ventas.AsNoTracking().AnyAsync(v =>
+                        v.EmpresaId == venta.EmpresaId
+                        && !v.IsAnulada
+                        && v.NumeroFactura != null
+                        && v.NumeroFactura.Trim().ToUpper() == numeroFacturaManual.ToUpper());
+                    if (facturaDuplicada)
+                        throw new InvalidOperationException($"El N° de factura {numeroFacturaManual} ya fue utilizado en una venta activa de esta empresa.");
+
+                    venta.NumeroFactura = numeroFacturaManual;
+                }
+                else
+                {
+                    venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId, "Fiscal");
+                }
                 venta.IsAnulada = false;
                 venta.ObservacionAnulacion = null;
 
@@ -593,38 +776,140 @@ namespace Tyted.API.Services
                 venta.TotalUSD = venta.TotalMonedaBase;
                 venta.TotalVES = venta.TotalMonedaExt;
 
+                // Validación Cashea (Pago Mixto: Tramo A en Caja + Tramo B Subrogado a Cashea)
+                PlanCashea? planCashea = null;
+                CasheaConfigEmpresa? configCashea = null;
+                if (venta.EsVentaCashea)
+                {
+                    venta.EsCredito = false;
+                    configCashea = await _context.CasheaConfigsEmpresa
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.EmpresaId == venta.EmpresaId && c.Activa);
+
+                    if (venta.PlanCasheaId.HasValue && venta.PlanCasheaId.Value > 0)
+                    {
+                        planCashea = await _context.PlanesCashea
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(p => p.Id == venta.PlanCasheaId.Value && p.EmpresaId == venta.EmpresaId && p.Activo);
+                    }
+                    else
+                    {
+                        planCashea = await _context.PlanesCashea
+                            .AsNoTracking()
+                            .Where(p => p.EmpresaId == venta.EmpresaId && p.Activo)
+                            .OrderBy(p => p.Id)
+                            .FirstOrDefaultAsync();
+                    }
+
+                    if (venta.MontoInicialCasheaUSD <= 0m && planCashea != null)
+                        venta.MontoInicialCasheaUSD = Math.Round(venta.TotalMonedaBase * (planCashea.PorcentajeInicial / 100m), 2);
+                    if (venta.MontoFinanciadoCasheaUSD <= 0m)
+                        venta.MontoFinanciadoCasheaUSD = Math.Round(venta.TotalMonedaBase - venta.MontoInicialCasheaUSD, 2);
+
+                    if (venta.MontoInicialCasheaUSD <= 0m || venta.MontoFinanciadoCasheaUSD <= 0m)
+                        throw new InvalidOperationException("En ventas con Cashea debe especificarse el Tramo A (inicial) y el Tramo B (saldo financiado).");
+
+                    var sumaTramos = Math.Round(venta.MontoInicialCasheaUSD + venta.MontoFinanciadoCasheaUSD, 2);
+                    if (Math.Abs(sumaTramos - venta.TotalMonedaBase) > 0.02m)
+                        throw new InvalidOperationException($"Los tramos Cashea ({sumaTramos:0.00}) deben sumar el total de la factura ({venta.TotalMonedaBase:0.00} USD).");
+
+                    var pagadoTramoA = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
+                    if (pagadoTramoA + 0.01m < venta.MontoInicialCasheaUSD)
+                        throw new InvalidOperationException($"El pago en caja ({pagadoTramoA:0.00} USD) es menor a la cuota inicial Cashea ({venta.MontoInicialCasheaUSD:0.00} USD).");
+                }
+
+                // Si la venta pertenece a una sesión de caja y no trae CuentaCajaId explícita,
+                // hereda la cuenta de caja de la sesión (o la cuenta puente 1.1.1.1.01 por defecto).
+                if (venta.CajaSesionId.HasValue && !venta.CuentaCajaId.HasValue)
+                {
+                    var ctaSesion = await _context.CajaSesiones
+                        .AsNoTracking()
+                        .Where(s => s.Id == venta.CajaSesionId.Value)
+                        .Select(s => s.CuentaContableId)
+                        .FirstOrDefaultAsync();
+                    if (ctaSesion.HasValue)
+                        venta.CuentaCajaId = ctaSesion.Value;
+                }
+
                 _context.Ventas.Add(venta);
                 await ContabilizarVentaEnTransaccionAsync(venta, usuarioId);
 
-                // Registro en auxiliar de bancos para cobros electrónicos / cuentas bancarias configuradas
-                if (!venta.EsCredito && _bancos != null && venta.Pagos != null && venta.Pagos.Any())
+                // Cobros de contado:
+                // - Con sesión de caja activa: cada VentaPago genera un MovimientoCaja trazable
+                //   (PENDIENTE_CIERRE) para agruparse por método de pago al cierre de turno y pasar
+                //   a MovimientoBancario consolidado (lote POS, Pago Móvil, Zelle o depósito efectivo).
+                // - Sin sesión de caja: solo registra directo en banco si trae CuentaBancariaId explícita.
+                if (!venta.EsCredito && venta.Pagos != null && venta.Pagos.Any())
                 {
-                    foreach (var pago in venta.Pagos)
+                    var tasaEfec = venta.TasaDeCambio > 0 ? venta.TasaDeCambio : 1m;
+                    if (venta.CajaSesionId.HasValue)
                     {
-                        if (pago.CuentaBancariaId.HasValue || venta.CuentaCajaId.HasValue)
+                        foreach (var pago in venta.Pagos)
                         {
-                            var montoBsPago = pago.MontoMonedaExt > 0m
+                            var metodoNorm = string.IsNullOrWhiteSpace(pago.MetodoPago)
+                                ? "EFECTIVO_USD"
+                                : pago.MetodoPago.Trim().ToUpperInvariant();
+                            var esMonedaUsd = metodoNorm.Contains("USD")
+                                || metodoNorm.Contains("ZELLE")
+                                || metodoNorm.Contains("METAL");
+                            var montoUsd = pago.MontoMonedaBase > 0m
+                                ? pago.MontoMonedaBase
+                                : Math.Round(pago.MontoMonedaExt / tasaEfec, 2);
+                            var montoVes = pago.MontoMonedaExt > 0m
                                 ? pago.MontoMonedaExt
-                                : Math.Round(pago.MontoMonedaBase * (venta.TasaDeCambio > 0 ? venta.TasaDeCambio : 1m), 2);
-                            await _bancos.RegistrarMovimientoAutomaticoAsync(
-                                venta.EmpresaId,
-                                pago.CuentaBancariaId,
-                                venta.CuentaCajaId,
-                                venta.AsientoContableId,
-                                venta.FechaVenta,
-                                "INGRESO",
-                                "COBRO_VENTA",
-                                pago.Referencia ?? venta.NumeroFactura,
-                                $"Cobro Fact. #{venta.NumeroFactura} ({pago.MetodoPago})",
-                                "VENTA",
-                                venta.VentaId,
-                                montoBsPago,
-                                venta.TasaDeCambio,
-                                null,
-                                saveChanges: false);
+                                : Math.Round(montoUsd * tasaEfec, 2);
+
+                            _context.MovimientosCaja.Add(new MovimientoCaja
+                            {
+                                EmpresaId = venta.EmpresaId,
+                                CajaSesionId = venta.CajaSesionId,
+                                Tipo = "INGRESO",
+                                MetodoPago = metodoNorm,
+                                Moneda = esMonedaUsd ? "USD" : "VES",
+                                MontoUSD = Math.Round(montoUsd, 2),
+                                MontoVES = Math.Round(montoVes, 2),
+                                Referencia = string.IsNullOrWhiteSpace(pago.Referencia) ? null : pago.Referencia.Trim(),
+                                OrigenModulo = "VENTA",
+                                OrigenId = venta.VentaId,
+                                CuentaContableCajaId = venta.CuentaCajaId,
+                                CuentaBancariaSugeridaId = pago.CuentaBancariaId,
+                                EstadoLiquidacion = "PENDIENTE_CIERRE",
+                                Concepto = $"Cobro Fact. #{venta.NumeroFactura} ({pago.MetodoPago})",
+                                Fecha = venta.FechaVenta,
+                                Usuario = venta.Usuario
+                            });
                         }
+                        await _context.SaveChangesAsync();
                     }
-                    await _context.SaveChangesAsync();
+                    else if (_bancos != null)
+                    {
+                        foreach (var pago in venta.Pagos)
+                        {
+                            if (pago.CuentaBancariaId.HasValue)
+                            {
+                                var montoBsPago = pago.MontoMonedaExt > 0m
+                                    ? pago.MontoMonedaExt
+                                    : Math.Round(pago.MontoMonedaBase * tasaEfec, 2);
+                                await _bancos.RegistrarMovimientoAutomaticoAsync(
+                                    venta.EmpresaId,
+                                    pago.CuentaBancariaId,
+                                    null,
+                                    venta.AsientoContableId,
+                                    venta.FechaVenta,
+                                    "INGRESO",
+                                    "COBRO_VENTA",
+                                    pago.Referencia ?? venta.NumeroFactura,
+                                    $"Cobro Fact. #{venta.NumeroFactura} ({pago.MetodoPago})",
+                                    "VENTA",
+                                    venta.VentaId,
+                                    montoBsPago,
+                                    tasaEfec,
+                                    null,
+                                    saveChanges: false);
+                            }
+                        }
+                        await _context.SaveChangesAsync();
+                    }
                 }
                 await transaction.CommitAsync();
                 return venta;
@@ -733,16 +1018,38 @@ namespace Tyted.API.Services
                 }
                 } // fin Origen != "Fiscal" (sin reversión de inventario)
 
-                // 5. BLINDAJE DE CUENTAS POR COBRAR (CxC)
-                var cxc = await _context.CuentasPorCobrar
-                    .FirstOrDefaultAsync(c => c.VentaId == IdVenta && c.EmpresaId == venta.EmpresaId);
-                if (cxc != null)
+                // 5. BLINDAJE DE CUENTAS POR COBRAR (CxC) Y ÓRDENES CASHEA
+                var ordenCashea = await _context.OrdenesCashea
+                    .FirstOrDefaultAsync(o => o.VentaId == IdVenta && o.EmpresaId == venta.EmpresaId && o.Estado != "CANCELADA");
+                if (ordenCashea != null)
+                {
+                    if (ordenCashea.Estado == "LIQUIDADA")
+                        throw new InvalidOperationException("No se puede anular la factura porque su orden Cashea ya fue liquidada en lote.");
+                    ordenCashea.Estado = "CANCELADA";
+                    ordenCashea.MontoPendienteUSD = 0m;
+                }
+
+                var cxcs = await _context.CuentasPorCobrar
+                    .Where(c => c.VentaId == IdVenta && c.EmpresaId == venta.EmpresaId)
+                    .ToListAsync();
+                foreach (var cxc in cxcs)
                 {
                     cxc.Estado = "Anulada";
                     cxc.SaldoPendienteUSD = 0;
                 }
 
-                // 6. ANULACIÓN DE MOVIMIENTOS BANCARIOS PENDIENTES
+                // 6. ANULACIÓN DE MOVIMIENTOS DE CAJA Y BANCARIOS PENDIENTES
+                var movsCaja = await _context.MovimientosCaja
+                    .Where(m => m.EmpresaId == venta.EmpresaId
+                        && m.OrigenModulo == "VENTA"
+                        && m.OrigenId == IdVenta
+                        && m.EstadoLiquidacion != "ANULADO")
+                    .ToListAsync();
+                if (movsCaja.Any(m => m.EstadoLiquidacion == "LIQUIDADO_BANCO"))
+                    throw new InvalidOperationException("No se puede anular la factura porque sus cobros de caja ya fueron liquidados/depositados en banco.");
+                foreach (var mc in movsCaja)
+                    mc.EstadoLiquidacion = "ANULADO";
+
                 var movsBancos = await _context.MovimientosBancarios
                     .Where(m => m.EmpresaId == venta.EmpresaId && m.OrigenModulo == "VENTA" && m.OrigenId == IdVenta && m.EstadoConciliacion == "PENDIENTE")
                     .ToListAsync();

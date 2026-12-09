@@ -315,6 +315,87 @@ namespace Tyted.API.Migrations
                     b.ToTable("CajaSesiones");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.CasheaConfigEmpresa", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Activa")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("AplicaRetencionIva")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("CasaBolsaNombre")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("CasaBolsaRif")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int?>("ClienteCasheaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CuentaAjusteRedondeoCodigo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("CuentaCxcCasheaCodigo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("CuentaCxcReintegroCodigo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("CuentaDiferencialGastoCodigo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("CuentaDiferencialIngresoCodigo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("CuentaGastoComisionCodigo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("CuentaGastoFactoringCodigo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("PorcentajeIslrComision")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("PorcentajeRetencionIva")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int?>("ProveedorCasheaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RazonSocialCashea")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("RifCashea")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId")
+                        .IsUnique();
+
+                    b.ToTable("CasheaConfigsEmpresa");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.Categoria", b =>
                 {
                     b.Property<int>("IdCategoria")
@@ -871,6 +952,12 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("ClienteDeudorId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CompraId")
+                        .HasColumnType("integer");
+
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
@@ -886,10 +973,26 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("MontoTotalUSD")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<int?>("OrdenCasheaId")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("SaldoPendienteUSD")
                         .HasColumnType("decimal(18, 4)");
 
-                    b.Property<int>("VentaId")
+                    b.Property<decimal?>("SaldoRevaluadoBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("TasaOrigenBCV")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal?>("TasaUltimaRevaluacionBCV")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("TipoCartera")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<int?>("VentaId")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
@@ -1437,6 +1540,175 @@ namespace Tyted.API.Migrations
                     b.ToTable("LiquidacionesMedicosDetalles");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.LoteCasheaDetalle", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("DiferencialCxcBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int>("LoteLiquidacionCasheaId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("MontoComisionTecUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoDescuentoFactoringUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoFinanciadoUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoIvaComisionUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoNetoUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("Notas")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<string>("NumeroOrdenCashea")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<int?>("OrdenCasheaId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("TasaEmisionBCV")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("TipoLinea")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LoteLiquidacionCasheaId");
+
+                    b.ToTable("LotesCasheaDetalles");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.LoteLiquidacionCashea", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("AjusteRedondeoBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int?>("AsientoCompuestoId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CompraCasheaId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CuentaBancariaId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CuentaReintegroId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("DiferencialComisionesBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("DiferencialCxcBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("DiferencialTercerosBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime>("FechaFinSemana")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("FechaInicioSemana")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("FechaLiquidacion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<decimal>("MontoBrutoFinanciadoUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoComisionTecUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoDescuentoFactoringUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoIslrRetenidoBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoIvaComisionUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoIvaRetenidoBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoNetoBancarioBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoNetoBancarioUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoReintegroRetencionesBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int?>("MovimientoBancarioId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("NumeroControlCashea")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<string>("NumeroFacturaCashea")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<string>("NumeroLote")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("ReferenciaBancaria")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("SoporteCasaBolsa")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<decimal>("TasaLiquidacionBCV")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int>("UsuarioId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId", "NumeroLote")
+                        .IsUnique();
+
+                    b.ToTable("LotesLiquidacionCashea");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.MaquinaFiscal", b =>
                 {
                     b.Property<int>("Id")
@@ -1515,6 +1787,9 @@ namespace Tyted.API.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<decimal?>("PorcentajeAsumeComisionCashea")
+                        .HasColumnType("decimal(18, 4)");
 
                     b.Property<decimal>("PorcentajeComisionClinica")
                         .HasColumnType("decimal(18, 4)");
@@ -1641,21 +1916,62 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
-                    b.Property<int>("CajaSesionId")
+                    b.Property<int?>("AsientoLiquidacionId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CajaSesionId")
                         .HasColumnType("integer");
 
                     b.Property<string>("Concepto")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<int?>("CuentaBancariaSugeridaId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CuentaContableCajaId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("EstadoLiquidacion")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<DateTime>("Fecha")
                         .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("MetodoPago")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Moneda")
+                        .IsRequired()
+                        .HasMaxLength(5)
+                        .HasColumnType("character varying(5)");
 
                     b.Property<decimal>("MontoUSD")
                         .HasColumnType("decimal(18, 4)");
 
                     b.Property<decimal>("MontoVES")
                         .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int?>("MovimientoBancarioId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("OrigenId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("OrigenModulo")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Referencia")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<string>("Tipo")
                         .IsRequired()
@@ -1669,6 +1985,14 @@ namespace Tyted.API.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CajaSesionId");
+
+                    b.HasIndex("CuentaBancariaSugeridaId");
+
+                    b.HasIndex("MovimientoBancarioId");
+
+                    b.HasIndex("OrigenModulo", "OrigenId");
+
+                    b.HasIndex("EmpresaId", "EstadoLiquidacion", "MetodoPago");
 
                     b.ToTable("MovimientosCaja");
                 });
@@ -1732,6 +2056,107 @@ namespace Tyted.API.Migrations
                     b.HasIndex("NotaEntregaCompraId");
 
                     b.ToTable("NotasEntregaCompraDetalle");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.OrdenCashea", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("CuentaPorCobrarId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(25)
+                        .HasColumnType("character varying(25)");
+
+                    b.Property<DateTime>("FechaEmision")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("FechaLiquidacion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("FechaUltimaRevaluacion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<bool>("LiberadoParaMedicos")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("LoteLiquidacionCasheaId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("MontoFacturaUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoFinanciadoUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoInicialUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoPendienteUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoPropiosUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoTercerosUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("NumeroFactura")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("NumeroOrdenCashea")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("Observaciones")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<int?>("PlanCasheaId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("PorcentajeAsumeClinica")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("PorcentajeAsumeMedico")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("TasaEmisionBCV")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal?>("TasaLiquidacionBCV")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal?>("TasaUltimaRevaluacionBCV")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int>("VentaId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CuentaPorCobrarId");
+
+                    b.HasIndex("PlanCasheaId");
+
+                    b.HasIndex("VentaId");
+
+                    b.HasIndex("EmpresaId", "NumeroOrdenCashea");
+
+                    b.HasIndex("EmpresaId", "Estado", "FechaEmision");
+
+                    b.ToTable("OrdenesCashea");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.Pedido", b =>
@@ -1875,6 +2300,64 @@ namespace Tyted.API.Migrations
                         .IsUnique();
 
                     b.ToTable("PeriodosContables");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.PlanCashea", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Activo")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("AplicaIvaComision")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("FechaVigenciaDesde")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("FechaVigenciaHasta")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("ModoProrrateo")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<decimal>("PorcentajeAsumeClinica")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("PorcentajeAsumeMedico")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("PorcentajeComisionTec")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("PorcentajeDescuentoFactoring")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("PorcentajeFinanciado")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("PorcentajeInicial")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId", "Activo");
+
+                    b.ToTable("PlanesCashea");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.Producto", b =>
@@ -2597,6 +3080,9 @@ namespace Tyted.API.Migrations
                     b.Property<bool>("EsCredito")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("EsVentaCashea")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime?>("FechaVencimiento")
                         .HasColumnType("timestamp without time zone");
 
@@ -2622,6 +3108,12 @@ namespace Tyted.API.Migrations
                     b.Property<string>("MetodoPago")
                         .HasColumnType("text");
 
+                    b.Property<decimal>("MontoFinanciadoCasheaUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoInicialCasheaUSD")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<string>("NumeroCartaAval")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -2633,6 +3125,10 @@ namespace Tyted.API.Migrations
                     b.Property<string>("NumeroFactura")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
+
+                    b.Property<string>("NumeroOrdenCashea")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
 
                     b.Property<string>("ObservacionAnulacion")
                         .HasMaxLength(500)
@@ -2650,6 +3146,9 @@ namespace Tyted.API.Migrations
                         .HasColumnType("integer");
 
                     b.Property<int?>("PedidoId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("PlanCasheaId")
                         .HasColumnType("integer");
 
                     b.Property<decimal>("SubtotalMonedaBase")
@@ -3015,9 +3514,7 @@ namespace Tyted.API.Migrations
                 {
                     b.HasOne("Tyted.API.Models.Venta", "Venta")
                         .WithMany()
-                        .HasForeignKey("VentaId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .HasForeignKey("VentaId");
 
                     b.Navigation("Venta");
                 });
@@ -3118,6 +3615,17 @@ namespace Tyted.API.Migrations
                     b.Navigation("VentaDetalle");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.LoteCasheaDetalle", b =>
+                {
+                    b.HasOne("Tyted.API.Models.LoteLiquidacionCashea", "Lote")
+                        .WithMany("Detalles")
+                        .HasForeignKey("LoteLiquidacionCasheaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Lote");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.MovimientoBancario", b =>
                 {
                     b.HasOne("Tyted.API.Models.CuentaBancaria", "CuentaBancaria")
@@ -3134,10 +3642,23 @@ namespace Tyted.API.Migrations
                     b.HasOne("Tyted.API.Models.CajaSesion", "CajaSesion")
                         .WithMany()
                         .HasForeignKey("CajaSesionId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Tyted.API.Models.CuentaBancaria", "CuentaBancariaSugerida")
+                        .WithMany()
+                        .HasForeignKey("CuentaBancariaSugeridaId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Tyted.API.Models.MovimientoBancario", "MovimientoBancario")
+                        .WithMany()
+                        .HasForeignKey("MovimientoBancarioId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("CajaSesion");
+
+                    b.Navigation("CuentaBancariaSugerida");
+
+                    b.Navigation("MovimientoBancario");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.NotaEntregaCompraDetalle", b =>
@@ -3147,6 +3668,29 @@ namespace Tyted.API.Migrations
                         .HasForeignKey("NotaEntregaCompraId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.OrdenCashea", b =>
+                {
+                    b.HasOne("Tyted.API.Models.CuentaPorCobrar", "CuentaPorCobrar")
+                        .WithMany()
+                        .HasForeignKey("CuentaPorCobrarId");
+
+                    b.HasOne("Tyted.API.Models.PlanCashea", "PlanCashea")
+                        .WithMany()
+                        .HasForeignKey("PlanCasheaId");
+
+                    b.HasOne("Tyted.API.Models.Venta", "Venta")
+                        .WithMany()
+                        .HasForeignKey("VentaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("CuentaPorCobrar");
+
+                    b.Navigation("PlanCashea");
+
+                    b.Navigation("Venta");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.Pedido", b =>
@@ -3415,6 +3959,11 @@ namespace Tyted.API.Migrations
                 });
 
             modelBuilder.Entity("Tyted.API.Models.LiquidacionMedico", b =>
+                {
+                    b.Navigation("Detalles");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.LoteLiquidacionCashea", b =>
                 {
                     b.Navigation("Detalles");
                 });

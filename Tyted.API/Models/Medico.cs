@@ -39,6 +39,10 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18,4)")]
         public decimal PorcentajeComisionClinica { get; set; } = 0m;
 
+        /// <summary>Porcentaje de comisiones Cashea/Factoring asumido por este médico (null = usa configuración del plan Cashea; 0% inicial).</summary>
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal? PorcentajeAsumeComisionCashea { get; set; }
+
         /// <summary>Cuenta contable de PASIVO (2.1.x.xx — Honorarios Médicos por Pagar) contra la que se contabilizan los honorarios por cuenta de terceros.</summary>
         [StringLength(30)]
         public string? CuentaContablePasivo { get; set; }

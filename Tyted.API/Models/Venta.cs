@@ -96,6 +96,16 @@ namespace Tyted.API.Models
         public DateTime? FechaVencimiento { get; set; } // Solo si es crédito
         public int? PedidoId { get; set; } // Para vincular la venta con un pedido previo
 
+        // --- PAGO MIXTO + CESIÓN CASHEA ---
+        public bool EsVentaCashea { get; set; } = false;
+        public int? PlanCasheaId { get; set; }
+        [StringLength(80)]
+        public string? NumeroOrdenCashea { get; set; }
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal MontoInicialCasheaUSD { get; set; }
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal MontoFinanciadoCasheaUSD { get; set; }
+
         // --- MULTIEMPRESA E INTEGRACIÓN FISCAL/CONTABLE (Libro de Ventas SENIAT) ---
         /// <summary>Empresa a la que pertenece la venta (selector global empresaActiva).</summary>
         public int EmpresaId { get; set; } = 1;

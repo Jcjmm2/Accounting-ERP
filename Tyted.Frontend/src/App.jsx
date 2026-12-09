@@ -22,6 +22,7 @@ import Clientes from './components/Clientes';
 import Medicos from './components/Medicos';
 import LiquidacionesMedicos from './components/LiquidacionesMedicos';
 import Bancos from './components/Bancos';
+import Cashea from './components/Cashea';
 import Pedidos from './components/Pedidos';
 import ModuloContable from './Pages/Contabilidad/ModuloContable';
 import RegistroVentasFiscal from './Pages/Fiscal/RegistroVentasFiscal';
@@ -40,6 +41,7 @@ const GRUPOS_MENU = [
       { id: 'facturacion-clinica', icono: '🏥', label: 'Facturación Clínica' },
       { id: 'medicos', icono: '🩺', label: 'Médicos' },
       { id: 'honorarios-medicos', icono: '💼', label: 'Honorarios Médicos' },
+      { id: 'cashea', icono: '🟣', label: 'Cashea / Factoring' },
       { id: 'cxc', icono: '📋', label: 'Cuentas por Cobrar' },
       { id: 'clientes', icono: '👩‍💼', label: 'Clientes' },
       { id: 'pedidos', icono: '🥫', label: 'Pedidos' },
@@ -108,7 +110,7 @@ const MODULOS_POR_PERFIL = {
     'reportes', 'tasa', 'usuarios', 'config'
   ],
   ERP_CLINICA: [
-    'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
+    'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'cashea', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
     'productos', 'categorias', 'inventario',
     'compras', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
@@ -127,7 +129,7 @@ const VISTAS_POR_ROL = {
   // Contador externo o interno: auditoría contable-fiscal; en ERP_CLINICA sólo
   // lectura sobre operativos (dashboard, cxc, inventario, compras).
   Contador: [
-    'dashboard', 'cxc', 'honorarios-medicos', 'clientes', 'inventario', 'compras', 'cxp', 'proveedores',
+    'dashboard', 'cxc', 'honorarios-medicos', 'cashea', 'clientes', 'inventario', 'compras', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa'
@@ -135,7 +137,7 @@ const VISTAS_POR_ROL = {
 
   // Gerente/administrador de la clínica: control total administrativo-contable.
   AdminEmpresa: [
-    'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'pos', 'cxc', 'clientes',
+    'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'cashea', 'pos', 'cxc', 'clientes',
     'productos', 'categorias', 'inventario',
     'compras', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
@@ -151,7 +153,7 @@ const VISTAS_POR_ROL = {
 
   // Auditor/comisario: revisión y control sin alterar registros.
   Auditor: [
-    'dashboard', 'cxc', 'honorarios-medicos', 'inventario', 'compras', 'cxp',
+    'dashboard', 'cxc', 'honorarios-medicos', 'cashea', 'inventario', 'compras', 'cxp',
     'contabilidad', 'bancos', 'ventas-fiscal', 'compras-fiscal', 'forma30', 'declaraciones-seniat',
     'reportes'
   ]
@@ -314,6 +316,7 @@ function App() {
       case 'facturacion-clinica': return <FacturacionClinica />;
       case 'medicos': return <Medicos />;
       case 'honorarios-medicos': return <LiquidacionesMedicos />;
+      case 'cashea': return <Cashea />;
       case 'pedidos': return <Pedidos />;
       case 'productos': return <Productos />;
       case 'categorias': return <Categorias />;
