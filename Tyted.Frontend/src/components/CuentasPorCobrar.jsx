@@ -5,6 +5,7 @@ const CuentasPorCobrar = () => {
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 1);
     const [cuentas, setCuentas] = useState([]);
+    const [filtroCartera, setFiltroCartera] = useState(''); // '' | 'PACIENTE' | 'CASHEA' | 'REINTEGRO_RETENCION'
     const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
     const [cuentaContableId, setCuentaContableId] = useState('');
@@ -31,7 +32,7 @@ const CuentasPorCobrar = () => {
     useEffect(() => {
         if (empresaId > 0) cargarCuentas();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [empresaId]);
+    }, [empresaId, filtroCartera]);
 
     const cargarCuentasCajaBanco = async () => {
         try {
@@ -42,7 +43,8 @@ const CuentasPorCobrar = () => {
             if (resCtas.ok) {
                 const data = await resCtas.json();
                 const lista = Array.isArray(data) ? data : (data?.$values || []);
-                setCuentasCajaBanco(lista.filter(a => String(a.codigoCuenta || '').startsWith('1.1.1')));
+                const soloCaja = lista.filter(a => String(a.codigoCuenta || '').startsWith('1.1.1.1'));
+                setCuentasCajaBanco(soloCaja.length > 0 ? soloCaja : lista.filter(a => String(a.codigoCuenta || '').startsWith('1.1.1')));
             }
             if (resBancos.ok) {
                 const dataB = await resBancos.json();
@@ -68,8 +70,8 @@ const CuentasPorCobrar = () => {
 const cargarCuentas = async () => {
         try {
             setLoading(true);
-            
-            const res = await fetch(`${API_URL}/Pagos/cxc/pendientes?empresaId=${empresaId}`, {
+            const qsCartera = filtroCartera ? `&tipoCartera=${filtroCartera}` : '';
+            const res = await fetch(`${API_URL}/Pagos/cxc/pendientes?empresaId=${empresaId}${qsCartera}`, {
                 method: 'GET',
                 headers: getAuthHeaders(false) 
             });
@@ -87,15 +89,27 @@ const cargarCuentas = async () => {
         }
     };
 
+    const esMetodoEfectivo = metodoPago.toLowerCase().includes('efectivo');
+
     const registrarAbono = async (e) => {
         e.preventDefault();
         
         if (!montoAbono || parseFloat(montoAbono) <= 0) return;
+        if (!esMetodoEfectivo) {
+            if (!cuentaBancariaId) {
+                alert('⚠️ Debe seleccionar el Banco Receptor para métodos electrónicos.');
+                return;
+            }
+            if (!referencia.trim()) {
+                alert('⚠️ El N° de Referencia bancaria es obligatorio para conciliación.');
+                return;
+            }
+        }
 
         const abonoDto = {
             idCuenta: seleccionada.id,
-            cuentaContableId: cuentaContableId ? Number(cuentaContableId) : null,
-            cuentaBancariaId: cuentaBancariaId ? Number(cuentaBancariaId) : null,
+            cuentaContableId: esMetodoEfectivo ? (cuentaContableId ? Number(cuentaContableId) : null) : null,
+            cuentaBancariaId: esMetodoEfectivo ? null : Number(cuentaBancariaId),
             metodoPago,
             referencia: referencia.trim() || null,
             notas: referencia.trim() ? `Ref: ${referencia.trim()}` : '',
@@ -126,17 +140,29 @@ const cargarCuentas = async () => {
 
     return (
         <div className="modulo-container">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h2>Cuentas por Cobrar (Clientes)</h2>
-                <button onClick={cargarCuentas} className="btn-primary" style={{ background: '#64748b' }}>🔄 Actualizar</button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                <h2>Cuentas por Cobrar (Clientes y Cashea)</h2>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {[
+                        ['', 'Todas'],
+                        ['PACIENTE', 'Pacientes / Seguros'],
+                        ['CASHEA', '🟣 Cashea por Liquidar'],
+                        ['REINTEGRO_RETENCION', '💸 Reintegro Retenciones']
+                    ].map(([val, lbl]) => (
+                        <button key={val || 'all'} onClick={() => setFiltroCartera(val)} className={filtroCartera === val ? 'btn-primary' : 'btn-secondary'} style={{ padding: '6px 10px', fontSize: '0.8rem' }}>
+                            {lbl}
+                        </button>
+                    ))}
+                    <button onClick={cargarCuentas} className="btn-primary" style={{ background: '#64748b' }}>🔄 Actualizar</button>
+                </div>
             </div>
 
             {loading ? <p>Cargando deudas...</p> : (
                 <table style={{ marginTop: '20px' }}>
                     <thead>
                         <tr>
-                            <th>Cliente</th>
-                            <th>Factura</th>
+                            <th>Deudor / Cartera</th>
+                            <th>Factura / Orden</th>
                             <th>Vencimiento</th>
                             <th>Total ($)</th>
                             <th>Saldo Pendiente ($)</th>
@@ -150,10 +176,23 @@ const cargarCuentas = async () => {
                         ) : cuentas.map(c => (
                             <tr key={c.id}>
                                 <td>
-                                    <strong>{c.cliente?.nombre}</strong><br />
+                                    <strong>{c.cliente?.nombre || 'Deudor'}</strong>
+                                    {c.tipoCartera && c.tipoCartera !== 'PACIENTE' && (
+                                        <span style={{ marginLeft: '6px', padding: '2px 6px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: 'bold', background: c.tipoCartera === 'CASHEA' ? '#ede9fe' : '#fef3c7', color: c.tipoCartera === 'CASHEA' ? '#6d28d9' : '#92400e' }}>
+                                            {c.tipoCartera}
+                                        </span>
+                                    )}
+                                    <br />
                                     <small style={{ color: '#64748b' }}>{c.cliente?.rif}</small>
+                                    {c.tipoCartera === 'CASHEA' && c.pacienteNombre && (
+                                        <div style={{ fontSize: '0.74rem', color: '#475569' }}>Paciente: {c.pacienteNombre}</div>
+                                    )}
                                 </td>
-                                <td>#{c.ventaId}</td>
+                                <td>
+                                    {c.numeroFactura ? `Fact. ${c.numeroFactura}` : (c.ventaId ? `#${c.ventaId}` : `Comp. #${c.compraId || c.id}`)}
+                                    {c.numeroOrdenCashea && <div style={{ fontSize: '0.74rem', color: '#6d28d9' }}>Orden: {c.numeroOrdenCashea}</div>}
+                                    {Number(c.tasaOrigenBCV) > 0 && <div style={{ fontSize: '0.72rem', color: '#64748b' }}>T0 BCV: {Number(c.tasaOrigenBCV).toFixed(4)}</div>}
+                                </td>
                                 <td>{new Date(c.fechaVencimiento).toLocaleDateString()}</td>
                                 <td>${c.totalOriginalUSD.toFixed(2)}</td>
                                 <td style={{ color: '#ef4444', fontWeight: 'bold' }}>
@@ -200,55 +239,34 @@ const cargarCuentas = async () => {
                                 style={{ marginBottom: '15px' }}
                             />
                             
-                            {cuentasBancarias.length > 0 && (
-                                <div style={{ marginBottom: '12px' }}>
-                                    <label>Banco Receptor (Conciliación):</label>
-                                    <select
-                                        value={cuentaBancariaId}
-                                        onChange={(e) => {
-                                            const bId = e.target.value;
-                                            setCuentaBancariaId(bId);
-                                            const b = cuentasBancarias.find(x => String(x.id) === String(bId));
-                                            if (b?.cuentaContableId) setCuentaContableId(String(b.cuentaContableId));
-                                        }}
-                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                                    >
-                                        <option value=''>— Seleccione banco (opcional) —</option>
-                                        {cuentasBancarias.map(b => (
-                                            <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>
-                                        ))}
-                                    </select>
-                                </div>
-                            )}
-
-                            <div style={{ marginBottom: '12px' }}>
-                                <label>Cuenta Caja/Banco Contable:</label>
-                                <select
-                                    value={cuentaContableId || ''}
-                                    onChange={(e) => setCuentaContableId(e.target.value)}
-                                    style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                                >
-                                    <option value=''>Cuenta por defecto (Caja)</option>
-                                    {cuentasCajaBanco.map(a => (
-                                        <option key={a.id} value={a.id}>{a.codigoCuenta} {a.nombreCuenta}</option>
-                                    ))}
-                                </select>
-                            </div>
-
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '12px' }}>
                                 <div>
                                     <label>Método:</label>
-                                    <select value={metodoPago} onChange={(e) => setMetodoPago(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                                    <select
+                                        value={metodoPago}
+                                        onChange={(e) => {
+                                            const m = e.target.value;
+                                            setMetodoPago(m);
+                                            if (m.toLowerCase().includes('efectivo')) {
+                                                setCuentaBancariaId('');
+                                                setCuentaContableId('');
+                                            }
+                                        }}
+                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                    >
                                         <option value="Transferencia">Transferencia</option>
                                         <option value="Zelle">Zelle</option>
                                         <option value="Pago Móvil">Pago Móvil</option>
-                                        <option value="Efectivo">Efectivo</option>
+                                        <option value="Punto de Venta">Punto de Venta</option>
+                                        <option value="Efectivo USD">Efectivo USD</option>
+                                        <option value="Efectivo Bs">Efectivo Bs</option>
                                     </select>
                                 </div>
                                 <div>
-                                    <label>N° Referencia:</label>
+                                    <label>{esMetodoEfectivo ? 'Referencia (opcional):' : 'N° Referencia *:'}</label>
                                     <input
                                         type="text"
+                                        required={!esMetodoEfectivo}
                                         value={referencia}
                                         onChange={(e) => setReferencia(e.target.value)}
                                         placeholder="Ej: 491028"
@@ -256,6 +274,53 @@ const cargarCuentas = async () => {
                                     />
                                 </div>
                             </div>
+
+                            {!esMetodoEfectivo ? (
+                                <div style={{ marginBottom: '12px' }}>
+                                    <label>Banco Receptor (Conciliación Bancaria) *:</label>
+                                    <select
+                                        required
+                                        value={cuentaBancariaId}
+                                        onChange={(e) => {
+                                            const bId = e.target.value;
+                                            setCuentaBancariaId(bId);
+                                            const b = cuentasBancarias.find(x => String(x.id) === String(bId));
+                                            setCuentaContableId(b?.cuentaContableId ? String(b.cuentaContableId) : '');
+                                        }}
+                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                    >
+                                        <option value=''>— Seleccione banco obligatorio —</option>
+                                        {cuentasBancarias.map(b => (
+                                            <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>
+                                        ))}
+                                    </select>
+                                    {cuentaBancariaId && (() => {
+                                        const bSel = cuentasBancarias.find(x => String(x.id) === String(cuentaBancariaId));
+                                        return bSel ? (
+                                            <small style={{ color: '#0f766e', display: 'block', marginTop: '4px' }}>
+                                                Contabilidad vinculada: {bSel.codigoCuenta} · {bSel.nombreCuenta}
+                                            </small>
+                                        ) : null;
+                                    })()}
+                                </div>
+                            ) : (
+                                <div style={{ marginBottom: '12px' }}>
+                                    <label>Cuenta de Caja (1.1.1.1.*):</label>
+                                    <select
+                                        value={cuentaContableId || ''}
+                                        onChange={(e) => setCuentaContableId(e.target.value)}
+                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                    >
+                                        <option value=''>Caja predefinida (1.1.1.1.01)</option>
+                                        {cuentasCajaBanco.map(a => (
+                                            <option key={a.id} value={a.id}>{a.codigoCuenta} {a.nombreCuenta}</option>
+                                        ))}
+                                    </select>
+                                    <small style={{ color: '#2563eb', display: 'block', marginTop: '4px' }}>
+                                        Generará un movimiento en Caja pendiente de depósito bancario.
+                                    </small>
+                                </div>
+                            )}
 
                             <div style={{ display: 'flex', gap: '10px' }}>
                                 <button type="submit" className="btn-primary" style={{ flex: 1 }}>Confirmar Pago</button>

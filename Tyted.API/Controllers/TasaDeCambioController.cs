@@ -73,15 +73,34 @@ namespace Tyted.API.Controllers
                 && !modelo.EmpresaId.HasValue)
                 return BadRequest("Una tasa USDT debe pertenecer a una empresa.");
 
+            var nombreTasa = string.IsNullOrWhiteSpace(modelo.NombreTasa) ? "General" : modelo.NombreTasa.Trim();
+            var fechaVig = (modelo.FechaVigencia ?? GetVenezuelaTime()).Date;
+
+            // Inmutabilidad histórica BCV (Fase 4): si ya existe una tasa BCV registrada para
+            // esa fecha valor anterior a hoy, se bloquea cualquier sobrescritura histórica.
+            if (string.Equals(nombreTasa, "BCV", StringComparison.OrdinalIgnoreCase))
+            {
+                var hoyVzla = GetVenezuelaTime().Date;
+                var existeFecha = await _context.TasaDeCambio
+                    .AnyAsync(t => t.NombreTasa == "BCV" && t.FechaVigencia.Date == fechaVig);
+                if (existeFecha && fechaVig < hoyVzla)
+                {
+                    return BadRequest(new
+                    {
+                        message = $"La tasa histórica BCV del {fechaVig:dd/MM/yyyy} está bloqueada y no puede modificarse ni sobrescribirse."
+                    });
+                }
+            }
+
             var nuevaTasa = new TasaDeCambio
             {
-                Tasa = modelo.ValorTasa,
+                Tasa = Math.Round(modelo.ValorTasa, 4),
                 // Factor de conversión: valor explícito del frontend nuevo o, en su
                 // defecto, la propia tasa (compatibilidad). Ya NO se guarda el factor
                 // en MonedaOrigen.
                 FactorSugerido = modelo.FactorSugerido ?? modelo.ValorTasa,
-                FechaVigencia = GetVenezuelaTime(),
-                NombreTasa = modelo.NombreTasa ?? "General",
+                FechaVigencia = modelo.FechaVigencia ?? GetVenezuelaTime(),
+                NombreTasa = nombreTasa,
                 MonedaOrigen = "USD",
                 MonedaDestino = modelo.MonedaDestino ?? "VES",
                 UsuarioRegistro = User.Identity?.Name ?? "Usuario",
@@ -410,6 +429,9 @@ namespace Tyted.API.Controllers
     public string? Usuario { get; set; }
     [JsonPropertyName("empresaId")]
     public int? EmpresaId { get; set; }
+
+    [JsonPropertyName("fechaVigencia")]
+    public DateTime? FechaVigencia { get; set; }
     }
 
     /// <summary>Rango de fechas para la importación histórica del BCV.</summary>

@@ -144,6 +144,8 @@ builder.Services.AddScoped<EmpresaAccessService>();
 builder.Services.AddScoped<GastoService>();
 // Bancos y conciliación bancaria (auxiliar multimoneda)
 builder.Services.AddScoped<BancosService>();
+// Cesión de cartera y factoring indexado (Cashea)
+builder.Services.AddScoped<CasheaService>();
 // Captura automática de tasas oficiales del BCV (leer en backend, no en el navegador)
 builder.Services.AddScoped<BcvTasaService>();
 builder.Services.AddHostedService<BcvTasaBackgroundService>();

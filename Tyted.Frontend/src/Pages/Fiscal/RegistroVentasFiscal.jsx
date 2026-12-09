@@ -130,13 +130,17 @@ const guiaCuentasBase = (texto) => {
 // filtra el libro y preselecciona el periodo de las nuevas altas.
 // ---------------------------------------------------------------------------
 export default function RegistroVentasFiscal() {
-  const { empresaActiva, periodoActivo, tasa, periodos } = useContext(ConfigContext);
+  const { empresaActiva, periodoActivo, tasa, periodos, user, rolEnEmpresaActiva } = useContext(ConfigContext);
   const periodoInicialAlta = periodoSeleccionadoParaAlta(periodos, periodoActivo);
+  const esPerfilContable = String(empresaActiva?.tipoPerfil || 'CONTABLE').toUpperCase() === 'CONTABLE';
+  const rolUsuario = String(rolEnEmpresaActiva || user?.rol || '').trim().toLowerCase();
+  const esContadorOAdminSistema = ['contador', 'administradorsistema', 'superadmin'].includes(rolUsuario);
+  const puedeGestionarFacturaManual = esPerfilContable || esContadorOAdminSistema;
 
   const [ventas, setVentas] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [editandoId, setEditandoId] = useState(null);
-  const [formFiscal, setFormFiscal] = useState({ tipoTransaccion: '01', numeroControl: '' });
+  const [formFiscal, setFormFiscal] = useState({ tipoTransaccion: '01', numeroFactura: '', numeroControl: '' });
   const [procesandoId, setProcesandoId] = useState(null);
 
   // --- ALTA DE VENTA FISCAL (sin caja, sin stock, sin kardex) ---
@@ -155,7 +159,7 @@ export default function RegistroVentasFiscal() {
     clienteId: '',
     tipoTransaccion: '01',
     numeroControl: '',
-    numeroFactura: 'S/N',
+    numeroFactura: '',
     observacionAnulacion: ''
   });
   const esAnulacion = formVenta.tipoTransaccion === '03';
@@ -347,7 +351,11 @@ export default function RegistroVentasFiscal() {
 
   const abrirEdicion = (v) => {
     setEditandoId(v.ventaId);
-    setFormFiscal({ tipoTransaccion: v.tipoTransaccion || '01', numeroControl: v.numeroControl || '' });
+    setFormFiscal({
+      tipoTransaccion: v.tipoTransaccion || '01',
+      numeroFactura: v.numeroFactura || '',
+      numeroControl: v.numeroControl || ''
+    });
   };
 
   const guardarFiscal = async (v) => {
@@ -355,9 +363,14 @@ export default function RegistroVentasFiscal() {
       alert('⚠️ Tipo de transacción inválido: use 01, 02 o 03.');
       return;
     }
+    if (puedeGestionarFacturaManual && !formFiscal.numeroFactura.trim()) {
+      alert('⚠️ Indique el N° de Factura del documento.');
+      return;
+    }
     try {
       await fiscalApi.actualizarFiscalVenta(v.ventaId, {
         tipoTransaccion: formFiscal.tipoTransaccion,
+        numeroFactura: puedeGestionarFacturaManual ? (formFiscal.numeroFactura.trim() || null) : null,
         numeroControl: formFiscal.numeroControl || null
       });
       setEditandoId(null);
@@ -449,7 +462,7 @@ export default function RegistroVentasFiscal() {
       clienteId: '',
       tipoTransaccion: '01',
       numeroControl: '',
-      numeroFactura: 'S/N',
+      numeroFactura: '',
       observacionAnulacion: ''
     });
     // Cada alta parte de la moneda fiscal (Bs.) por defecto: el $ sólo por
@@ -634,6 +647,19 @@ export default function RegistroVentasFiscal() {
     setFormResumen((prev) => ({ ...prev, periodoId, fecha: fechaAjustadaAlPeriodo(periodo, prev.fecha) }));
   };
 
+  const cambiarTipoTransaccionFormVenta = (nuevoTipo) => {
+    setFormVenta((prev) => {
+      const actual = (prev.numeroFactura || '').trim();
+      let siguienteNumeroFactura = prev.numeroFactura;
+      if (nuevoTipo === '03' && !actual) {
+        siguienteNumeroFactura = 'S/N';
+      } else if ((nuevoTipo === '01' || nuevoTipo === '02') && actual.toUpperCase() === 'S/N') {
+        siguienteNumeroFactura = '';
+      }
+      return { ...prev, tipoTransaccion: nuevoTipo, numeroFactura: siguienteNumeroFactura };
+    });
+  };
+
   // Agrega una línea al formulario de factura única basada en un CONCEPTO de
   // ingreso (sin inventario, sin productos): descripción libre + precio + IVA.
   const agregarLineaNueva = () => {
@@ -711,6 +737,15 @@ export default function RegistroVentasFiscal() {
       return;
     }
 
+    const numeroFacturaTrim = (formVenta.numeroFactura || '').trim();
+    if (esPerfilContable && !numeroFacturaTrim) {
+      alert('⚠️ Indique el N° de Factura del documento fiscal.');
+      return;
+    }
+    if (numeroFacturaTrim.toUpperCase() === 'S/N') {
+      alert('⚠️ Las facturas activas (01/02) no pueden registrarse con N° de Factura "S/N".');
+      return;
+    }
     if (lineas.length === 0) { alert('⚠️ Agregue al menos una línea a la venta fiscal.'); return; }
     if (!formVenta.clienteId) { alert('⚠️ Seleccione el cliente.'); return; }
     if (lineas.some(l => Number(l.cantidad) <= 0 || Number(l.precio) <= 0)) {
@@ -747,6 +782,7 @@ export default function RegistroVentasFiscal() {
         clienteId: Number(formVenta.clienteId),
         fechaVenta: `${formVenta.fecha}T12:00:00`,
         tipoTransaccion: formVenta.tipoTransaccion,
+        numeroFactura: puedeGestionarFacturaManual ? (numeroFacturaTrim || null) : null,
         numeroControl: formVenta.numeroControl || null,
         esCredito: false,
         usuario: 'FISCAL',
@@ -1151,13 +1187,9 @@ export default function RegistroVentasFiscal() {
               <div className="fiscal-grid" style={{ ...grid12, marginBottom: '14px' }}>
                 <div className="fiscal-span-3">
                   <label style={labelFiscal}>Tipo (SENIAT)</label>
-                  <select value={formVenta.tipoTransaccion} onChange={(e) => setFormVenta({ ...formVenta, tipoTransaccion: e.target.value })} style={controlFiscal}>
+                  <select value={formVenta.tipoTransaccion} onChange={(e) => cambiarTipoTransaccionFormVenta(e.target.value)} style={controlFiscal}>
                     {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
                   </select>
-                </div>
-                <div className={`fiscal-span-${esAnulacion ? 3 : 4}`}>
-                  <label style={labelFiscal}>N° Control {esAnulacion ? '*' : ''}</label>
-                  <input type="text" value={formVenta.numeroControl} onChange={(e) => setFormVenta({ ...formVenta, numeroControl: e.target.value })} placeholder={esAnulacion ? 'Correlativo preimpreso' : '00-000000'} maxLength={20} required={esAnulacion} style={controlFiscal} />
                 </div>
                 {esAnulacion ? (
                   <>
@@ -1172,6 +1204,10 @@ export default function RegistroVentasFiscal() {
                         style={controlFiscal}
                       />
                     </div>
+                    <div className="fiscal-span-3">
+                      <label style={labelFiscal}>N° Control *</label>
+                      <input type="text" value={formVenta.numeroControl} onChange={(e) => setFormVenta({ ...formVenta, numeroControl: e.target.value })} placeholder="Correlativo preimpreso" maxLength={20} required style={controlFiscal} />
+                    </div>
                     <div className="fiscal-span-4">
                       <label style={labelFiscal}>Motivo de anulación</label>
                       <input
@@ -1184,15 +1220,48 @@ export default function RegistroVentasFiscal() {
                       />
                     </div>
                   </>
+                ) : puedeGestionarFacturaManual ? (
+                  <>
+                    <div className="fiscal-span-3">
+                      <label style={labelFiscal}>N° Factura {esPerfilContable ? '*' : ''}</label>
+                      <input
+                        type="text"
+                        value={formVenta.numeroFactura}
+                        onChange={(e) => setFormVenta({ ...formVenta, numeroFactura: e.target.value })}
+                        placeholder={esPerfilContable ? 'Ej. 00001234' : 'Ej. 00001234 (auto si vacío)'}
+                        maxLength={20}
+                        required={esPerfilContable}
+                        style={controlFiscal}
+                      />
+                    </div>
+                    <div className="fiscal-span-3">
+                      <label style={labelFiscal}>N° Control</label>
+                      <input type="text" value={formVenta.numeroControl} onChange={(e) => setFormVenta({ ...formVenta, numeroControl: e.target.value })} placeholder="00-000000" maxLength={20} style={controlFiscal} />
+                    </div>
+                    <div className="fiscal-span-3">
+                      <label style={labelFiscal}>Moneda de captura</label>
+                      <select value={monedaCaptura} onChange={(e) => cambiarMonedaCaptura(e.target.value)} style={controlFiscal}>
+                        {/* Prioridad a la moneda fiscalizable: Bs. es la primera opción */}
+                        <option value="VES">Bs. (moneda fiscal)</option>
+                        <option value="USD">$ (USD, opcional)</option>
+                      </select>
+                    </div>
+                  </>
                 ) : (
-                  <div className="fiscal-span-5">
-                    <label style={labelFiscal}>Moneda de captura</label>
-                    <select value={monedaCaptura} onChange={(e) => cambiarMonedaCaptura(e.target.value)} style={controlFiscal}>
-                      {/* Prioridad a la moneda fiscalizable: Bs. es la primera opción */}
-                      <option value="VES">Bs. (moneda fiscal)</option>
-                      <option value="USD">$ (USD, opcional)</option>
-                    </select>
-                  </div>
+                  <>
+                    <div className="fiscal-span-4">
+                      <label style={labelFiscal}>N° Control</label>
+                      <input type="text" value={formVenta.numeroControl} onChange={(e) => setFormVenta({ ...formVenta, numeroControl: e.target.value })} placeholder="00-000000" maxLength={20} style={controlFiscal} />
+                    </div>
+                    <div className="fiscal-span-5">
+                      <label style={labelFiscal}>Moneda de captura</label>
+                      <select value={monedaCaptura} onChange={(e) => cambiarMonedaCaptura(e.target.value)} style={controlFiscal}>
+                        {/* Prioridad a la moneda fiscalizable: Bs. es la primera opción */}
+                        <option value="VES">Bs. (moneda fiscal)</option>
+                        <option value="USD">$ (USD, opcional)</option>
+                      </select>
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -1893,7 +1962,19 @@ export default function RegistroVentasFiscal() {
                           )}
                         </td>
                         <td style={{ ...tdStyle, fontFamily: 'monospace' }}>
-                          {v.numeroFactura || '—'}{v.isAnulada && <span style={{ color: '#f87171', marginLeft: '6px', fontSize: '0.7rem' }}>ANULADA</span>}
+                          {editando && puedeGestionarFacturaManual ? (
+                            <input
+                              type="text"
+                              value={formFiscal.numeroFactura}
+                              onChange={(e) => setFormFiscal({ ...formFiscal, numeroFactura: e.target.value })}
+                              placeholder="00000001"
+                              maxLength={20}
+                              style={{ ...inputChico, width: '115px', fontFamily: 'monospace' }}
+                            />
+                          ) : (
+                            v.numeroFactura || '—'
+                          )}
+                          {v.isAnulada && <span style={{ color: '#f87171', marginLeft: '6px', fontSize: '0.7rem' }}>ANULADA</span>}
                         </td>
                         <td style={tdStyle}>
                           <b>{cliente.nombre || '—'}</b>

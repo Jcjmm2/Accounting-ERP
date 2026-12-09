@@ -76,8 +76,11 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
   const [reporte, setReporte] = useState(null);
   const [reporteZ, setReporteZ] = useState(null);
 
-  // Arqueo / cierre
+  // Arqueo / cierre y liquidación a bancos
   const [cuentasCaja, setCuentasCaja] = useState([]);
+  const [cuentasBancarias, setCuentasBancarias] = useState([]);
+  const [lotesLiquidacion, setLotesLiquidacion] = useState([]);
+  const [grupoExpandido, setGrupoExpandido] = useState(null);
   const [declarado, setDeclarado] = useState(ESTADO_DECLARADO_INICIAL);
   const [cuentaCierreId, setCuentaCierreId] = useState('');
   const [observaciones, setObservaciones] = useState('');
@@ -106,11 +109,12 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         fetch(`${API_URL}/Ventas/estado-caja${qsEmpresa}`, { headers: headers() }),
         fetch(`${API_URL}/Ventas/movimientos-caja${qsEmpresa}`, { headers: headers() }),
         fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaId}`, { headers: headers() }),
+        fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { headers: headers() }).catch(() => null),
         esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-diario${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null),
         esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-z${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null)
       ];
 
-      const [estadoRes, movsRes, ctasRes, reporteRes, reporteZRes] = await Promise.all(peticiones);
+      const [estadoRes, movsRes, ctasRes, bancosRes, reporteRes, reporteZRes] = await Promise.all(peticiones);
 
       const abierta = estadoRes?.ok ? Boolean(await estadoRes.json()) : false;
       setCajaAbierta(abierta);
@@ -125,7 +129,13 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
       if (ctasRes?.ok) {
         const d = await ctasRes.json();
         const lista = Array.isArray(d) ? d : (d?.$values || []);
-        setCuentasCaja(lista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1')));
+        const soloCaja = lista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1.1'));
+        setCuentasCaja(soloCaja.length > 0 ? soloCaja : lista.filter((c) => String(c.codigoCuenta || '').startsWith('1.1.1')));
+      }
+      if (bancosRes?.ok) {
+        const dB = await bancosRes.json();
+        const listaB = Array.isArray(dB) ? dB : (dB?.$values || []);
+        setCuentasBancarias(listaB.filter((b) => b.activa !== false));
       }
       if (reporteRes?.ok) {
         const d = await reporteRes.json();
@@ -206,7 +216,25 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         body: JSON.stringify(payload)
       });
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
-      setResultadoCuadre(await r.json());
+      const dataCuadre = await r.json();
+      setResultadoCuadre(dataCuadre);
+      const grupos = Array.isArray(dataCuadre?.gruposCaja) ? dataCuadre.gruposCaja : (dataCuadre?.gruposCaja?.$values || []);
+      setLotesLiquidacion(grupos.map((g, idx) => {
+        const metodo = String(g.metodoPago || '').toUpperCase();
+        const esElectronico = metodo === 'PUNTO_VENTA' || metodo === 'PAGO_MOVIL' || metodo === 'ZELLE';
+        const esUsd = g.moneda === 'USD' || metodo === 'EFECTIVO_USD' || metodo === 'ZELLE';
+        const montoDefault = esUsd ? num(g.totalUSD) : num(g.totalVES);
+        return {
+          key: `${metodo}-${g.cuentaBancariaSugeridaId || 'open'}-${idx}`,
+          ...g,
+          enviarABanco: esElectronico && Boolean(g.cuentaBancariaSugeridaId),
+          cuentaBancariaDestinoId: g.cuentaBancariaSugeridaId ? String(g.cuentaBancariaSugeridaId) : '',
+          referenciaLote: '',
+          montoLiquidarCuenta: String(montoDefault),
+          comisionBancariaBs: ''
+        };
+      }));
+      setGrupoExpandido(null);
     } catch {
       alert('Error de conexión al verificar el cuadre.');
     } finally {
@@ -214,10 +242,60 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
     }
   };
 
+  const actualizarLote = (key, patch) => {
+    setLotesLiquidacion((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  };
+
+  const liquidarLotesSeleccionados = async () => {
+    const seleccionados = lotesLiquidacion.filter((l) => l.enviarABanco);
+    if (seleccionados.length === 0) return { ok: true, liquidados: 0 };
+    for (const l of seleccionados) {
+      if (!l.cuentaBancariaDestinoId) {
+        alert(`Seleccione el banco destino para liquidar ${l.metodoPago}.`);
+        return { ok: false };
+      }
+      if (num(l.montoLiquidarCuenta) <= 0) {
+        alert(`Indique un monto válido a liquidar para ${l.metodoPago}.`);
+        return { ok: false };
+      }
+    }
+    const payload = {
+      empresaId,
+      fecha: new Date().toISOString(),
+      tasaDeCambio: num(tasa) > 0 ? num(tasa) : 1,
+      lotes: seleccionados.map((l) => ({
+        movimientoCajaIds: l.movimientoCajaIds?.$values || l.movimientoCajaIds || [],
+        cuentaBancariaDestinoId: Number(l.cuentaBancariaDestinoId),
+        referenciaLote: l.referenciaLote.trim() || null,
+        montoLiquidarCuenta: num(l.montoLiquidarCuenta),
+        comisionBancariaBs: num(l.comisionBancariaBs)
+      }))
+    };
+    const r = await fetch(`${API_URL}/Bancos/liquidar-caja`, {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) {
+      alert('❌ ' + (d?.message || 'Error al liquidar lotes de caja hacia banco.'));
+      return { ok: false };
+    }
+    return { ok: true, liquidados: seleccionados.length, data: d };
+  };
+
   const cerrarCaja = async () => {
-    if (!window.confirm('¿Cerrar el turno definitivamente? Se registrará el cuadre actual.')) return;
+    const aLiquidar = lotesLiquidacion.filter((l) => l.enviarABanco).length;
+    const msgConfirm = aLiquidar > 0
+      ? `¿Liquidar ${aLiquidar} lote(s) a banco y cerrar definitivamente el turno?`
+      : '¿Cerrar el turno definitivamente? Los movimientos no liquidados quedarán pendientes en Bancos → Caja a Banco.';
+    if (!window.confirm(msgConfirm)) return;
     setCargando(true);
     try {
+      if (aLiquidar > 0) {
+        const resLiq = await liquidarLotesSeleccionados();
+        if (!resLiq.ok) return;
+      }
       const payload = {
         empresaId,
         usuario: user?.username || '',
@@ -237,8 +315,11 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
       setCajaAbierta(false);
       setCerrado(true);
+      setLotesLiquidacion([]);
       if (onEstadoCajaChange) onEstadoCajaChange(false);
-      alert('Caja cerrada exitosamente.');
+      alert(aLiquidar > 0
+        ? `✅ Caja cerrada y ${aLiquidar} lote(s) enviados a Bancos correctamente.`
+        : '✅ Caja cerrada exitosamente.');
     } catch {
       alert('Error de conexión al cerrar la caja.');
     } finally {
@@ -507,9 +588,9 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
               </div>
 
               <div style={{ marginBottom: '10px' }}>
-                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Cuenta Caja/Banco (1.1.1.*) para el cierre</label>
+                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Cuenta Caja Puente (1.1.1.1.*) para el cierre</label>
                 <select value={cuentaCierreId} onChange={(e) => setCuentaCierreId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
-                  <option value="">— Caja por defecto —</option>
+                  <option value="">— Caja predefinida (1.1.1.1.01) —</option>
                   {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
                 </select>
               </div>
@@ -595,6 +676,105 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
                       </div>
                     </div>
                   </div>
+
+                  {/* 4. Liquidación Agrupada de Caja hacia Bancos (Lotes POS / Pago Móvil / Zelle / Depósito Efectivo) */}
+                  {lotesLiquidacion.length > 0 && (
+                    <div style={{ background: C.panel2, border: '1px solid ' + C.morado, borderRadius: '8px', padding: '12px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                        <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: C.morado }}>
+                          🏦 Pase Agrupado a Bancos (Cierre de Lotes y Depósitos)
+                        </span>
+                        <span style={{ fontSize: '0.68rem', color: C.mute }}>
+                          Desmarca efectivo si se deposita luego en Bancos → Caja a Banco
+                        </span>
+                      </div>
+                      <div style={{ display: 'grid', gap: '8px' }}>
+                        {lotesLiquidacion.map((l) => {
+                          const items = Array.isArray(l.items) ? l.items : (l.items?.$values || []);
+                          const esUsd = l.moneda === 'USD' || l.metodoPago === 'EFECTIVO_USD' || l.metodoPago === 'ZELLE';
+                          return (
+                            <div key={l.key} style={{ background: C.panel, border: '1px solid ' + (l.enviarABanco ? C.verde : C.border), borderRadius: '6px', padding: '8px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 'bold' }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={l.enviarABanco}
+                                    onChange={(e) => actualizarLote(l.key, { enviarABanco: e.target.checked })}
+                                  />
+                                  <span>{l.metodoPago}</span>
+                                  <span style={{ fontSize: '0.7rem', color: C.azul }}>
+                                    ({l.cantidad} ops){l.bancoSugerido ? ` · ${l.bancoSugerido}` : ''}
+                                  </span>
+                                </label>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                  <span style={{ fontWeight: 'bold', fontSize: '0.78rem', color: C.verde }}>
+                                    {esUsd ? `$${fmt2(l.totalUSD)} USD` : `${fmtBs(l.totalVES)} Bs.`}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setGrupoExpandido(grupoExpandido === l.key ? null : l.key)}
+                                    style={{ background: 'transparent', border: '1px solid ' + C.border, color: C.mute, borderRadius: '4px', padding: '2px 6px', fontSize: '0.68rem', cursor: 'pointer' }}
+                                  >
+                                    {grupoExpandido === l.key ? 'Ocultar' : 'Ver ops'}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {l.enviarABanco && (
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '6px', marginTop: '8px' }}>
+                                  <select
+                                    value={l.cuentaBancariaDestinoId}
+                                    onChange={(e) => actualizarLote(l.key, { cuentaBancariaDestinoId: e.target.value })}
+                                    style={{ ...inputEstilo, padding: '5px', fontSize: '0.72rem' }}
+                                  >
+                                    <option value="">— Banco destino * —</option>
+                                    {cuentasBancarias.map((b) => (
+                                      <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>
+                                    ))}
+                                  </select>
+                                  <input
+                                    value={l.referenciaLote}
+                                    onChange={(e) => actualizarLote(l.key, { referenciaLote: e.target.value })}
+                                    placeholder="N° Lote / Planilla"
+                                    style={{ ...inputEstilo, padding: '5px', fontSize: '0.72rem' }}
+                                  />
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0.01"
+                                    value={l.montoLiquidarCuenta}
+                                    onChange={(e) => actualizarLote(l.key, { montoLiquidarCuenta: e.target.value })}
+                                    placeholder="Monto a depositar"
+                                    style={{ ...inputEstilo, padding: '5px', fontSize: '0.72rem', textAlign: 'right' }}
+                                  />
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={l.comisionBancariaBs}
+                                    onChange={(e) => actualizarLote(l.key, { comisionBancariaBs: e.target.value })}
+                                    placeholder="Comisión Bs. (opc.)"
+                                    style={{ ...inputEstilo, padding: '5px', fontSize: '0.72rem', textAlign: 'right' }}
+                                  />
+                                </div>
+                              )}
+
+                              {grupoExpandido === l.key && items.length > 0 && (
+                                <div style={{ marginTop: '6px', borderTop: '1px solid ' + C.border, paddingTop: '4px', maxHeight: '110px', overflowY: 'auto', fontSize: '0.68rem', color: C.mute }}>
+                                  {items.map((it) => (
+                                    <div key={it.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 0' }}>
+                                      <span>{it.concepto}{it.referencia ? ` (Ref: ${it.referencia})` : ''}</span>
+                                      <span>{esUsd ? `$${fmt2(it.montoUSD)}` : `${fmtBs(it.montoVES)} Bs`}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <button onClick={verificarCuadre} disabled={cargando} style={{ ...bEstilo(C.azul), width: '100%', marginBottom: '10px' }}>

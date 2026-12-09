@@ -65,6 +65,12 @@ namespace Tyted.API.Controllers
             if (solicitud.EmpresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
             await _access.ValidarAccesoYRolAsync(User, solicitud.EmpresaId, "AdminEmpresa", "Contador");
+            if (!solicitud.EsFormaLibreAnulada
+                && !string.IsNullOrWhiteSpace(solicitud.NumeroFactura)
+                && !await PuedeGestionarNumeroFacturaManualAsync(solicitud.EmpresaId))
+            {
+                return BadRequest(new { message = "En empresas con perfil Clínica, solo usuarios con rol Contador o AdministradorSistema pueden asignar manualmente el N° de Factura." });
+            }
             solicitud.Usuario = ObtenerUsuarioAutenticado();
 
             try
@@ -287,6 +293,35 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = $"El N° de control {numeroControl} ya fue utilizado en esta empresa." });
             }
 
+            var numeroFacturaNuevo = dto.NumeroFactura?.Trim();
+            if (!string.IsNullOrWhiteSpace(numeroFacturaNuevo)
+                && !string.Equals(numeroFacturaNuevo, venta.NumeroFactura?.Trim(), StringComparison.Ordinal))
+            {
+                var esDocumentoFiscal = string.Equals(venta.Origen, "Fiscal", StringComparison.OrdinalIgnoreCase);
+                if (!esDocumentoFiscal && !await PuedeGestionarNumeroFacturaManualAsync(venta.EmpresaId))
+                {
+                    return BadRequest(new { message = "Solo documentos del registro fiscal, empresas con perfil CONTABLE o usuarios Contador / AdministradorSistema pueden modificar el N° de Factura." });
+                }
+
+                if (!venta.IsAnulada && string.Equals(numeroFacturaNuevo, "S/N", StringComparison.OrdinalIgnoreCase))
+                {
+                    return BadRequest(new { message = "Las facturas activas no pueden quedar con N° de factura 'S/N'." });
+                }
+
+                if (!string.Equals(numeroFacturaNuevo, "S/N", StringComparison.OrdinalIgnoreCase)
+                    && await _context.Ventas.AsNoTracking().AnyAsync(v =>
+                        v.EmpresaId == venta.EmpresaId
+                        && v.VentaId != venta.VentaId
+                        && !v.IsAnulada
+                        && v.NumeroFactura != null
+                        && v.NumeroFactura.Trim().ToUpper() == numeroFacturaNuevo.ToUpper()))
+                {
+                    return BadRequest(new { message = $"El N° de factura {numeroFacturaNuevo} ya fue utilizado en una venta activa de esta empresa." });
+                }
+
+                venta.NumeroFactura = numeroFacturaNuevo;
+            }
+
             venta.TipoTransaccion = venta.IsAnulada ? "03" : dto.TipoTransaccion;
             venta.NumeroControl = string.IsNullOrWhiteSpace(numeroControl) ? null : numeroControl;
             await _context.SaveChangesAsync();
@@ -449,9 +484,61 @@ namespace Tyted.API.Controllers
                 .Select(v => v.NumeroControl!)
                 .ToList();
 
+            var gruposCaja = new List<object>();
+            if (sesionActiva != null)
+            {
+                var movsPendientesCaja = await _context.MovimientosCaja
+                    .AsNoTracking()
+                    .Include(m => m.CuentaBancariaSugerida)
+                    .Where(m => m.EmpresaId == arqueo.EmpresaId
+                        && m.CajaSesionId == sesionActiva.Id
+                        && m.Tipo == "INGRESO"
+                        && (m.EstadoLiquidacion == "PENDIENTE_CIERRE" || m.EstadoLiquidacion == "PENDIENTE_DEPOSITO"))
+                    .OrderBy(m => m.Fecha)
+                    .ToListAsync();
+
+                gruposCaja = movsPendientesCaja
+                    .GroupBy(m => new
+                    {
+                        m.MetodoPago,
+                        m.CuentaBancariaSugeridaId,
+                        BancoNombre = m.CuentaBancariaSugerida != null
+                            ? $"{m.CuentaBancariaSugerida.Banco} · {m.CuentaBancariaSugerida.NumeroCuenta}"
+                            : null,
+                        BancoMoneda = m.CuentaBancariaSugerida != null ? m.CuentaBancariaSugerida.Moneda : m.Moneda,
+                        m.Moneda
+                    })
+                    .Select(g => (object)new
+                    {
+                        metodoPago = g.Key.MetodoPago,
+                        cuentaBancariaSugeridaId = g.Key.CuentaBancariaSugeridaId,
+                        bancoSugerido = g.Key.BancoNombre,
+                        moneda = g.Key.Moneda,
+                        cantidad = g.Count(),
+                        totalUSD = Math.Round(g.Sum(x => x.MontoUSD), 2),
+                        totalVES = Math.Round(g.Sum(x => x.MontoVES), 2),
+                        movimientoCajaIds = g.Select(x => x.Id).ToList(),
+                        items = g.Select(x => new
+                        {
+                            x.Id,
+                            x.Fecha,
+                            x.OrigenModulo,
+                            x.OrigenId,
+                            x.Referencia,
+                            x.Concepto,
+                            x.MontoUSD,
+                            x.MontoVES
+                        }).ToList()
+                    })
+                    .ToList();
+            }
+
             return Ok(new
             {
                 Estado = estaCuadrado ? "Cuadrado" : "Descuadrado",
+                CajaSesionId = sesionActiva?.Id,
+                CuentaCajaSesionId = sesionActiva?.CuentaContableId,
+                GruposCaja = gruposCaja,
                 DiferenciaUSD = difUSD,
                 DiferenciaVES = difVES,
                 DiferenciaPM = difPM,
@@ -569,7 +656,15 @@ namespace Tyted.API.Controllers
             caja.MontoCierrePagoMovilUSD = arqueo.PagoMovilDeclarado;
             caja.ObservacionesCierre = arqueo.Observaciones;
             caja.CuentaContableId = arqueo.CuentaContableId;
-            caja.IsAbierta = false; 
+            caja.IsAbierta = false;
+
+            // Los movimientos de caja del turno que no fueron liquidados inmediatamente al banco
+            // pasan a PENDIENTE_DEPOSITO para aparecer en Bancos -> Caja a Banco.
+            var movsPendientesCierre = await _context.MovimientosCaja
+                .Where(m => m.CajaSesionId == caja.Id && m.EstadoLiquidacion == "PENDIENTE_CIERRE")
+                .ToListAsync();
+            foreach (var mc in movsPendientesCierre)
+                mc.EstadoLiquidacion = "PENDIENTE_DEPOSITO";
 
             await _context.SaveChangesAsync();
             var formato = await _context.Empresa
@@ -618,7 +713,13 @@ namespace Tyted.API.Controllers
                 return BadRequest("No hay una caja abierta para registrar movimientos.");
 
             movimiento.Id = 0;
+            movimiento.EmpresaId = empresaId;
             movimiento.CajaSesionId = caja.Id;
+            movimiento.MetodoPago = string.IsNullOrWhiteSpace(movimiento.MetodoPago) ? "CAJA_CHICA" : movimiento.MetodoPago;
+            movimiento.Moneda = movimiento.MontoUSD > 0m && movimiento.MontoVES <= 0m ? "USD" : "VES";
+            movimiento.OrigenModulo = "CAJA_CHICA";
+            movimiento.CuentaContableCajaId = caja.CuentaContableId;
+            movimiento.EstadoLiquidacion = "EN_CAJA";
             movimiento.Usuario = usuarioActual;
             movimiento.Fecha = DateTime.Now;
 
@@ -641,7 +742,7 @@ namespace Tyted.API.Controllers
             if (caja == null) return Ok(new List<MovimientoCaja>());
 
             var movs = await _context.MovimientosCaja
-                .Where(m => m.CajaSesionId == caja.Id)
+                .Where(m => m.CajaSesionId == caja.Id && (m.OrigenModulo == null || m.OrigenModulo == "CAJA_CHICA"))
                 .OrderBy(m => m.Fecha)
                 .ToListAsync();
             return Ok(movs);
@@ -677,6 +778,20 @@ namespace Tyted.API.Controllers
                 .ToListAsync();
 
             return Ok(reporte);
+        }
+
+        private async Task<bool> PuedeGestionarNumeroFacturaManualAsync(int empresaId)
+        {
+            var rolEfectivo = await _access.ObtenerRolEfectivoAsync(User, empresaId);
+            if (string.Equals(rolEfectivo, "Contador", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEfectivo, "AdministradorSistema", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return await _context.Empresa
+                .AsNoTracking()
+                .AnyAsync(e => e.Id == empresaId && e.TipoPerfil == "CONTABLE");
         }
     }
 

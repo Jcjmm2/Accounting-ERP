@@ -23,6 +23,9 @@ export default function Bancos() {
 
     // Movimientos & Transferencias
     const [filtroBancoId, setFiltroBancoId] = useState('');
+    const [filtroOrigen, setFiltroOrigen] = useState('');
+    const [cajaPendientes, setCajaPendientes] = useState([]);
+    const [cajaForms, setCajaForms] = useState({});
     const [showModalMov, setShowModalMov] = useState(false);
     const [formMov, setFormMov] = useState({
         cuentaBancariaId: '', tipo: 'EGRESO', tipoMovimiento: 'COMISION_BANCARIA',
@@ -74,11 +77,12 @@ export default function Bancos() {
         }
     };
 
-    const cargarMovimientos = async (bancoId = filtroBancoId) => {
+    const cargarMovimientos = async (bancoId = filtroBancoId, origen = filtroOrigen) => {
         if (empresaId <= 0) return;
         try {
-            const qs = bancoId ? `&cuentaBancariaId=${bancoId}` : '';
-            const res = await fetch(`${API_URL}/Bancos/movimientos?empresaId=${empresaId}${qs}`, { headers: getAuthHeaders(false) });
+            const qsBanco = bancoId ? `&cuentaBancariaId=${bancoId}` : '';
+            const qsOrigen = origen ? `&origenModulo=${origen}` : '';
+            const res = await fetch(`${API_URL}/Bancos/movimientos?empresaId=${empresaId}${qsBanco}${qsOrigen}`, { headers: getAuthHeaders(false) });
             if (res.ok) {
                 const d = await res.json();
                 setMovimientos(Array.isArray(d) ? d : (d?.$values || []));
@@ -88,9 +92,69 @@ export default function Bancos() {
         }
     };
 
+    const cargarCajaPendiente = async () => {
+        if (empresaId <= 0) return;
+        try {
+            const res = await fetch(`${API_URL}/Bancos/caja/pendientes?empresaId=${empresaId}`, { headers: getAuthHeaders(false) });
+            if (res.ok) {
+                const d = await res.json();
+                const grupos = Array.isArray(d?.grupos) ? d.grupos : (d?.grupos?.$values || []);
+                setCajaPendientes(grupos);
+                const init = {};
+                grupos.forEach((g, idx) => {
+                    const key = `${g.cajaSesionId || 0}-${g.metodoPago}-${g.cuentaBancariaSugeridaId || 0}-${idx}`;
+                    const esUsd = g.moneda === 'USD' || g.metodoPago === 'EFECTIVO_USD' || g.metodoPago === 'ZELLE';
+                    init[key] = {
+                        cuentaBancariaDestinoId: g.cuentaBancariaSugeridaId ? String(g.cuentaBancariaSugeridaId) : '',
+                        referenciaLote: '',
+                        montoLiquidarCuenta: String(esUsd ? num(g.totalUSD) : num(g.totalVES)),
+                        comisionBancariaBs: ''
+                    };
+                });
+                setCajaForms(init);
+            }
+        } catch (e) {
+            console.error('Error cargando caja pendiente:', e);
+        }
+    };
+
+    const liquidarGrupoCaja = async (g, key) => {
+        const f = cajaForms[key] || {};
+        if (!f.cuentaBancariaDestinoId) { alert('Seleccione la cuenta bancaria destino.'); return; }
+        if (num(f.montoLiquidarCuenta) <= 0) { alert('Indique un monto válido a liquidar.'); return; }
+        try {
+            const res = await fetch(`${API_URL}/Bancos/liquidar-caja`, {
+                method: 'POST',
+                headers: getAuthHeaders(true),
+                body: JSON.stringify({
+                    empresaId,
+                    fecha: new Date().toISOString(),
+                    tasaDeCambio: num(tasa) || 1,
+                    lotes: [{
+                        movimientoCajaIds: g.movimientoCajaIds?.$values || g.movimientoCajaIds || [],
+                        cuentaBancariaDestinoId: Number(f.cuentaBancariaDestinoId),
+                        referenciaLote: f.referenciaLote?.trim() || null,
+                        montoLiquidarCuenta: num(f.montoLiquidarCuenta),
+                        comisionBancariaBs: num(f.comisionBancariaBs)
+                    }]
+                })
+            });
+            const d = await res.json().catch(() => null);
+            if (res.ok) {
+                alert('✅ ' + (d?.message || 'Liquidado a banco correctamente.'));
+                cargarBase();
+                cargarMovimientos();
+                cargarCajaPendiente();
+            } else {
+                alert('❌ ' + (d?.message || 'Error al liquidar grupo de caja'));
+            }
+        } catch { alert('Error de conexión.'); }
+    };
+
     useEffect(() => {
         cargarBase();
-        cargarMovimientos('');
+        cargarMovimientos('', '');
+        cargarCajaPendiente();
         setResumenConc(null);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [empresaId]);
@@ -330,6 +394,7 @@ export default function Bancos() {
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     <button onClick={() => setTab('cuentas')} className={tab === 'cuentas' ? 'btn-primary' : 'btn-secondary'}>🏦 Cuentas ({cuentasBancarias.length})</button>
+                    <button onClick={() => { setTab('caja'); cargarCajaPendiente(); }} className={tab === 'caja' ? 'btn-primary' : 'btn-secondary'}>💵 Caja → Banco ({cajaPendientes.length})</button>
                     <button onClick={() => { setTab('movimientos'); cargarMovimientos(); }} className={tab === 'movimientos' ? 'btn-primary' : 'btn-secondary'}>📒 Movimientos</button>
                     <button onClick={() => setTab('conciliacion')} className={tab === 'conciliacion' ? 'btn-primary' : 'btn-secondary'}>⚖️ Conciliación Bancaria</button>
                 </div>
@@ -376,17 +441,116 @@ export default function Bancos() {
                 </>
             )}
 
+            {tab === 'caja' && (
+                <div style={{ display: 'grid', gap: '12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                        <small style={{ color: '#475569' }}>
+                            Cobros de facturación y CxC en Caja pendientes por pasar/depositar a cuentas bancarias (agrupados por turno y método).
+                        </small>
+                        <button onClick={cargarCajaPendiente} className="btn-secondary">🔄 Actualizar</button>
+                    </div>
+                    {cajaPendientes.length === 0 ? (
+                        <div style={{ padding: '24px', textAlign: 'center', background: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1', color: '#64748b' }}>
+                            No hay lotes ni efectivo en caja pendientes de liquidar a banco.
+                        </div>
+                    ) : cajaPendientes.map((g, idx) => {
+                        const key = `${g.cajaSesionId || 0}-${g.metodoPago}-${g.cuentaBancariaSugeridaId || 0}-${idx}`;
+                        const f = cajaForms[key] || {};
+                        const esUsd = g.moneda === 'USD' || g.metodoPago === 'EFECTIVO_USD' || g.metodoPago === 'ZELLE';
+                        return (
+                            <div key={key} style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px', display: 'grid', gap: '8px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                    <div>
+                                        <strong>{g.metodoPago}</strong> · {g.cajaSesionId ? `Turno #${g.cajaSesionId}` : 'Caja Admin'} ({g.cajero} · {new Date(g.fechaTurno).toLocaleDateString('es-VE')})
+                                        {g.sesionAbierta && <span style={{ marginLeft: '6px', fontSize: '0.72rem', color: '#d97706', fontWeight: 'bold' }}>[Turno abierto]</span>}
+                                        <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                                            {g.cantidad} operación(es){g.bancoSugerido ? ` · Sugerido: ${g.bancoSugerido}` : ' · Destino abierto a criterio del usuario'}
+                                        </div>
+                                    </div>
+                                    <div style={{ textAlign: 'right' }}>
+                                        <div style={{ fontWeight: 'bold', fontSize: '1rem', color: '#0f766e' }}>
+                                            {esUsd ? `$${fmt2(g.totalUSD)} USD` : `${fmt2(g.totalVES)} Bs.`}
+                                        </div>
+                                        <small style={{ color: '#64748b' }}>{esUsd ? `≈ ${fmt2(g.totalVES)} Bs.` : `≈ $${fmt2(g.totalUSD)} USD`}</small>
+                                    </div>
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px', alignItems: 'end' }}>
+                                    <div>
+                                        <label style={{ fontSize: '0.74rem', fontWeight: 'bold' }}>Banco Destino *</label>
+                                        <select
+                                            value={f.cuentaBancariaDestinoId || ''}
+                                            onChange={(e) => setCajaForms(prev => ({ ...prev, [key]: { ...prev[key], cuentaBancariaDestinoId: e.target.value } }))}
+                                            style={{ width: '100%', padding: '7px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                        >
+                                            <option value="">— Seleccione cuenta bancaria —</option>
+                                            {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label style={{ fontSize: '0.74rem', fontWeight: 'bold' }}>N° Lote / Planilla</label>
+                                        <input
+                                            value={f.referenciaLote || ''}
+                                            onChange={(e) => setCajaForms(prev => ({ ...prev, [key]: { ...prev[key], referenciaLote: e.target.value } }))}
+                                            placeholder="Ej: Lote 045 / Dep. 9921"
+                                            style={{ width: '100%' }}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label style={{ fontSize: '0.74rem', fontWeight: 'bold' }}>Monto a Depositar</label>
+                                        <input
+                                            type="number" step="0.01" min="0.01"
+                                            value={f.montoLiquidarCuenta || ''}
+                                            onChange={(e) => setCajaForms(prev => ({ ...prev, [key]: { ...prev[key], montoLiquidarCuenta: e.target.value } }))}
+                                            style={{ width: '100%' }}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label style={{ fontSize: '0.74rem', fontWeight: 'bold' }}>Comisión Banco Bs.</label>
+                                        <input
+                                            type="number" step="0.01" min="0"
+                                            value={f.comisionBancariaBs || ''}
+                                            onChange={(e) => setCajaForms(prev => ({ ...prev, [key]: { ...prev[key], comisionBancariaBs: e.target.value } }))}
+                                            placeholder="0.00"
+                                            style={{ width: '100%' }}
+                                        />
+                                    </div>
+                                    <button onClick={() => liquidarGrupoCaja(g, key)} className="btn-primary">
+                                        🏦 Pasar a Banco
+                                    </button>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+
             {tab === 'movimientos' && (
                 <>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px', gap: '10px', flexWrap: 'wrap' }}>
-                        <select
-                            value={filtroBancoId}
-                            onChange={(e) => { setFiltroBancoId(e.target.value); cargarMovimientos(e.target.value); }}
-                            style={{ padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1', minWidth: '250px' }}
-                        >
-                            <option value="">— Todas las cuentas bancarias —</option>
-                            {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
-                        </select>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            <select
+                                value={filtroBancoId}
+                                onChange={(e) => { setFiltroBancoId(e.target.value); cargarMovimientos(e.target.value, filtroOrigen); }}
+                                style={{ padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1', minWidth: '220px' }}
+                            >
+                                <option value="">— Todas las cuentas bancarias —</option>
+                                {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
+                            </select>
+                            <select
+                                value={filtroOrigen}
+                                onChange={(e) => { setFiltroOrigen(e.target.value); cargarMovimientos(filtroBancoId, e.target.value); }}
+                                style={{ padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                            >
+                                <option value="">— Todos los orígenes —</option>
+                                <option value="CAJA">CAJA (Cierres / Depósitos)</option>
+                                <option value="CXC">CXC (Cobranzas)</option>
+                                <option value="CXP">CXP (Proveedores)</option>
+                                <option value="COMPRA">COMPRA (Contado)</option>
+                                <option value="MEDICO">MEDICO (Honorarios)</option>
+                                <option value="BANCO">BANCO (Manual / Transf.)</option>
+                                <option value="CONCILIACION">CONCILIACION (Ajustes)</option>
+                            </select>
+                        </div>
                         <div style={{ display: 'flex', gap: '8px' }}>
                             <button onClick={() => setShowModalTransf(true)} className="btn-secondary">🔁 Transferir</button>
                             <button onClick={() => setShowModalMov(true)} className="btn-primary">+ Movimiento / Comisión / IGTF</button>
@@ -397,6 +561,7 @@ export default function Bancos() {
                             <tr>
                                 <th>Fecha</th>
                                 <th>Banco</th>
+                                <th>Origen</th>
                                 <th>Tipo</th>
                                 <th>Ref.</th>
                                 <th>Concepto</th>
@@ -407,11 +572,12 @@ export default function Bancos() {
                         </thead>
                         <tbody>
                             {movimientos.length === 0 ? (
-                                <tr><td colSpan="8" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>Sin movimientos bancarios.</td></tr>
+                                <tr><td colSpan="9" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>Sin movimientos bancarios.</td></tr>
                             ) : movimientos.map(m => (
                                 <tr key={m.id}>
                                     <td>{new Date(m.fecha).toLocaleDateString('es-VE')}</td>
                                     <td>{m.cuentaBancaria?.banco} ({m.cuentaBancaria?.moneda})</td>
+                                    <td><code>{m.origenModulo ? `${m.origenModulo}${m.origenId ? ` #${m.origenId}` : ''}` : 'MANUAL'}</code></td>
                                     <td style={{ color: m.tipo === 'INGRESO' ? '#16a34a' : '#dc2626', fontWeight: 'bold' }}>{m.tipo} · {m.tipoMovimiento}</td>
                                     <td><code>{m.referencia || '—'}</code></td>
                                     <td>{m.concepto}</td>
@@ -564,6 +730,7 @@ export default function Bancos() {
                                     <label>Tipo</label>
                                     <select value={formBanco.tipoCuenta} onChange={e => setFormBanco({ ...formBanco, tipoCuenta: e.target.value })} style={{ width: '100%', padding: '8px' }}>
                                         <option value="CORRIENTE">Corriente</option>
+                                        <option value="PUNTO_VENTA">Punto de Venta (POS)</option>
                                         <option value="AHORRO">Ahorro</option>
                                         <option value="DIVISAS_CUSTODIA">Custodia Divisas</option>
                                         <option value="ZELLE">Zelle</option>

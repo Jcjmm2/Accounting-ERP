@@ -1,5 +1,9 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Tyted.API.Controllers;
 using Tyted.API.Data;
 using Tyted.API.Models;
 using Tyted.API.Models.DTOs;
@@ -543,5 +547,185 @@ public class DocumentosFiscalesTests
         Assert.Equal("POS", unicaPos.Origen);
         var unicaFiscal = Assert.Single(soloFiscal);
         Assert.Equal(fiscal.VentaId, unicaFiscal.VentaId);
+    }
+
+    [Fact]
+    public async Task VentaFiscal_ConNumeroFacturaManual_RespetaValorYNoAlteraCorrelativoPos()
+    {
+        await using var context = CrearContexto();
+        var uid = await SembrarBaseAsync(context);
+        context.Empresa.Add(new Empresa { Id = 1, RazonSocial = "Clínica Test", RIF = "J-10000001-1", TipoPerfil = "ERP_CLINICA" });
+        await context.SaveChangesAsync();
+
+        var service = CrearVentaService(context);
+        var fiscalManual = await service.CrearVentaFiscalAsync(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 12),
+            NumeroFactura = "009500",
+            TipoMoneda = "USD",
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        });
+
+        Assert.Equal("009500", fiscalManual.NumeroFactura);
+        Assert.Equal("Fiscal", fiscalManual.Origen);
+
+        var pos = await service.RegistrarVentaAsync(new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 13),
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        });
+
+        Assert.Equal("000001", pos.NumeroFactura);
+    }
+
+    [Fact]
+    public async Task VentaFiscal_NumeroFacturaDuplicado_RechazaSiActiva_PermiteSiAnteriorAnulada()
+    {
+        await using var context = CrearContexto();
+        var uid = await SembrarBaseAsync(context);
+        var service = CrearVentaService(context);
+
+        var activa = await service.CrearVentaFiscalAsync(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 12),
+            NumeroFactura = "FAC-777",
+            TipoMoneda = "USD",
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        });
+
+        var exDup = await Assert.ThrowsAsync<InvalidOperationException>(() => service.CrearVentaFiscalAsync(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 13),
+            NumeroFactura = "fac-777",
+            TipoMoneda = "USD",
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        }));
+        Assert.Contains("FAC-777", exDup.Message, StringComparison.OrdinalIgnoreCase);
+
+        activa.IsAnulada = true;
+        await context.SaveChangesAsync();
+
+        var reemplazo = await service.CrearVentaFiscalAsync(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 14),
+            NumeroFactura = "FAC-777",
+            TipoMoneda = "USD",
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        });
+        Assert.Equal("FAC-777", reemplazo.NumeroFactura);
+        Assert.False(reemplazo.IsAnulada);
+    }
+
+    [Fact]
+    public async Task VentasController_NumeroFacturaManual_RespetaRolesYPerfilEmpresa()
+    {
+        await using var context = CrearContexto();
+        var uid = await SembrarBaseAsync(context);
+        context.Empresa.Add(new Empresa { Id = 1, RazonSocial = "Clínica Demo", RIF = "J-20000001-1", TipoPerfil = "ERP_CLINICA" });
+        context.Usuarios.AddRange(
+            new Usuario { Id = 10, Username = "admin_clinica", PasswordHash = "x", Rol = "AdminEmpresa", Activo = true },
+            new Usuario { Id = 11, Username = "contador1", PasswordHash = "x", Rol = "Contador", Activo = true });
+        context.UsuariosEmpresas.AddRange(
+            new UsuarioEmpresa { UsuarioId = 10, EmpresaId = 1, RolEnEmpresa = "AdminEmpresa", Activo = true },
+            new UsuarioEmpresa { UsuarioId = 11, EmpresaId = 1, RolEnEmpresa = "Contador", Activo = true });
+        var ventaPos = new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 10),
+            NumeroFactura = "POS-001",
+            Origen = "POS",
+            IsAnulada = false
+        };
+        context.Ventas.Add(ventaPos);
+        await context.SaveChangesAsync();
+
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        var ventaService = new VentaService(context, new CorrelativoService(context), motor);
+        var access = new EmpresaAccessService(context);
+
+        static VentasController BuildController(VentaService vs, TytedContext ctx, MotorAsientosAutomaticos m, EmpresaAccessService acc, int userId, string username, string rol)
+        {
+            var identity = new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
+                new Claim(ClaimTypes.Name, username),
+                new Claim(ClaimTypes.Role, rol)
+            }, "Test");
+            return new VentasController(vs, ctx, m, acc)
+            {
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) }
+                }
+            };
+        }
+
+        var ctrlAdminClinica = BuildController(ventaService, context, motor, access, 10, "admin_clinica", "AdminEmpresa");
+        var resCrearBloq = await ctrlAdminClinica.CrearVentaFiscal(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 11),
+            NumeroFactura = "FAC-MANUAL-1",
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        });
+        Assert.IsType<BadRequestObjectResult>(resCrearBloq);
+
+        var resEditPosBloq = await ctrlAdminClinica.ActualizarFiscalVenta(ventaPos.VentaId, new ActualizarDocumentoFiscalDto
+        {
+            TipoTransaccion = "01",
+            NumeroFactura = "POS-EDITADO"
+        });
+        Assert.IsType<BadRequestObjectResult>(resEditPosBloq.Result);
+
+        var ctrlContador = BuildController(ventaService, context, motor, access, 11, "contador1", "Contador");
+        var resCrearOk = await ctrlContador.CrearVentaFiscal(new CrearVentaFiscalDto
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 12),
+            NumeroFactura = "FAC-100",
+            TasaDeCambio = 1m,
+            Detalles = new List<VentaDetalle> { LineaVenta(uid) }
+        });
+        var okCrear = Assert.IsType<OkObjectResult>(resCrearOk);
+        var creada = Assert.IsType<Venta>(okCrear.Value);
+        Assert.Equal("FAC-100", creada.NumeroFactura);
+
+        var resEditDup = await ctrlContador.ActualizarFiscalVenta(creada.VentaId, new ActualizarDocumentoFiscalDto
+        {
+            TipoTransaccion = "01",
+            NumeroFactura = "POS-001"
+        });
+        Assert.IsType<BadRequestObjectResult>(resEditDup.Result);
+
+        var resEditOk = await ctrlContador.ActualizarFiscalVenta(creada.VentaId, new ActualizarDocumentoFiscalDto
+        {
+            TipoTransaccion = "02",
+            NumeroFactura = "FAC-101",
+            NumeroControl = "00-00101"
+        });
+        var okEdit = Assert.IsType<OkObjectResult>(resEditOk.Result);
+        var actualizada = Assert.IsType<Venta>(okEdit.Value);
+        Assert.Equal("FAC-101", actualizada.NumeroFactura);
+        Assert.Equal("02", actualizada.TipoTransaccion);
+        Assert.Equal("00-00101", actualizada.NumeroControl);
     }
 }

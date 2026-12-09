@@ -141,7 +141,8 @@ namespace Tyted.API.Controllers
             [FromQuery] int? cuentaBancariaId,
             [FromQuery] DateTime? desde,
             [FromQuery] DateTime? hasta,
-            [FromQuery] string? estado)
+            [FromQuery] string? estado,
+            [FromQuery] string? origenModulo)
         {
             if (empresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio." });
@@ -161,6 +162,8 @@ namespace Tyted.API.Controllers
                 query = query.Where(m => m.Fecha < hasta.Value.Date.AddDays(1));
             if (!string.IsNullOrWhiteSpace(estado))
                 query = query.Where(m => m.EstadoConciliacion == estado);
+            if (!string.IsNullOrWhiteSpace(origenModulo))
+                query = query.Where(m => m.OrigenModulo == origenModulo);
 
             var movs = await query
                 .OrderByDescending(m => m.Fecha)
@@ -721,6 +724,304 @@ namespace Tyted.API.Controllers
                 extractoPendientes
             };
         }
+
+        // =====================================================================
+        // 5. PUENTE CAJA -> BANCO (LIQUIDACIÓN AGRUPADA POR MÉTODO / TURNO)
+        // =====================================================================
+
+        [HttpGet("caja/pendientes")]
+        public async Task<IActionResult> GetCajaPendienteBanco(
+            [FromQuery] int empresaId,
+            [FromQuery] int? cajaSesionId = null)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            var query = _context.MovimientosCaja
+                .AsNoTracking()
+                .Include(m => m.CajaSesion)
+                .Include(m => m.CuentaBancariaSugerida)
+                .Where(m => m.EmpresaId == empresaId
+                    && m.Tipo == "INGRESO"
+                    && (m.EstadoLiquidacion == "PENDIENTE_CIERRE" || m.EstadoLiquidacion == "PENDIENTE_DEPOSITO"));
+
+            if (cajaSesionId.HasValue && cajaSesionId.Value > 0)
+                query = query.Where(m => m.CajaSesionId == cajaSesionId.Value);
+
+            var movs = await query
+                .OrderBy(m => m.CajaSesionId)
+                .ThenBy(m => m.MetodoPago)
+                .ThenBy(m => m.Fecha)
+                .ToListAsync();
+
+            var grupos = movs
+                .GroupBy(m => new
+                {
+                    m.CajaSesionId,
+                    Cajero = m.CajaSesion != null ? m.CajaSesion.Usuario : (m.Usuario ?? "Administración"),
+                    FechaTurno = m.CajaSesion != null ? m.CajaSesion.FechaApertura.Date : m.Fecha.Date,
+                    SesionAbierta = m.CajaSesion != null && m.CajaSesion.IsAbierta,
+                    m.MetodoPago,
+                    m.Moneda,
+                    m.CuentaBancariaSugeridaId,
+                    BancoSugerido = m.CuentaBancariaSugerida != null
+                        ? $"{m.CuentaBancariaSugerida.Banco} · {m.CuentaBancariaSugerida.NumeroCuenta} ({m.CuentaBancariaSugerida.Moneda})"
+                        : null
+                })
+                .Select(g => new
+                {
+                    g.Key.CajaSesionId,
+                    g.Key.Cajero,
+                    g.Key.FechaTurno,
+                    g.Key.SesionAbierta,
+                    g.Key.MetodoPago,
+                    g.Key.Moneda,
+                    g.Key.CuentaBancariaSugeridaId,
+                    g.Key.BancoSugerido,
+                    Cantidad = g.Count(),
+                    TotalUSD = Math.Round(g.Sum(x => x.MontoUSD), 2),
+                    TotalVES = Math.Round(g.Sum(x => x.MontoVES), 2),
+                    MovimientoCajaIds = g.Select(x => x.Id).ToList(),
+                    Items = g.Select(x => new
+                    {
+                        x.Id,
+                        x.Fecha,
+                        x.OrigenModulo,
+                        x.OrigenId,
+                        x.Referencia,
+                        x.Concepto,
+                        x.MontoUSD,
+                        x.MontoVES,
+                        x.EstadoLiquidacion
+                    }).ToList()
+                })
+                .OrderByDescending(g => g.FechaTurno)
+                .ThenBy(g => g.MetodoPago)
+                .ToList();
+
+            return Ok(new { grupos, totalMovimientos = movs.Count });
+        }
+
+        [HttpPost("liquidar-caja")]
+        public async Task<IActionResult> LiquidarCajaABanco([FromBody] LiquidarCajaBancosDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.Lotes == null || dto.Lotes.Count == 0)
+                return BadRequest(new { message = "Debe especificar al menos un lote o depósito de caja para liquidar." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador", "FacturacionCaja");
+
+            var usuarioId = _access.GetUsuarioId(User) ?? 1;
+            var fechaLiq = dto.Fecha == default ? DateTime.Now : dto.Fecha;
+            var tasaRef = dto.TasaDeCambio > 0m ? dto.TasaDeCambio : 1m;
+            if (tasaRef <= 1m)
+            {
+                var tasaBcv = await _context.TasaDeCambio
+                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                        && (t.EmpresaId == dto.EmpresaId || t.EmpresaId == null))
+                    .OrderByDescending(t => t.EmpresaId == dto.EmpresaId)
+                    .ThenByDescending(t => t.FechaVigencia)
+                    .Select(t => t.Tasa)
+                    .FirstOrDefaultAsync();
+                if (tasaBcv > 0m) tasaRef = tasaBcv;
+            }
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var resultados = new List<object>();
+
+                foreach (var lote in dto.Lotes)
+                {
+                    if (lote.MovimientoCajaIds == null || lote.MovimientoCajaIds.Count == 0)
+                        return BadRequest(new { message = "Cada lote debe incluir al menos un movimiento de caja." });
+                    if (lote.CuentaBancariaDestinoId <= 0)
+                        return BadRequest(new { message = "Debe seleccionar la cuenta bancaria destino para cada lote a liquidar." });
+
+                    var banco = await _context.CuentasBancarias
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(b => b.Id == lote.CuentaBancariaDestinoId
+                            && b.EmpresaId == dto.EmpresaId
+                            && b.Activa);
+                    if (banco == null)
+                        return BadRequest(new { message = $"Cuenta bancaria #{lote.CuentaBancariaDestinoId} no encontrada o inactiva." });
+
+                    var idsLote = lote.MovimientoCajaIds.Distinct().ToList();
+                    var movs = await _context.MovimientosCaja
+                        .Where(m => m.EmpresaId == dto.EmpresaId && idsLote.Contains(m.Id))
+                        .OrderBy(m => m.Id)
+                        .ToListAsync();
+
+                    if (movs.Count != idsLote.Count)
+                        return BadRequest(new { message = "Uno o más movimientos de caja no pertenecen a la empresa." });
+                    if (movs.Any(m => m.EstadoLiquidacion == "LIQUIDADO_BANCO" || m.EstadoLiquidacion == "ANULADO"))
+                        return BadRequest(new { message = "Uno o más movimientos de caja ya fueron liquidados o están anulados." });
+                    if (movs.Any(m => m.Tipo != "INGRESO"))
+                        return BadRequest(new { message = "Solo se pueden enviar ingresos de caja hacia banco." });
+
+                    var metodoPrincipal = movs.First().MetodoPago;
+                    var sesionId = movs.Select(m => m.CajaSesionId).FirstOrDefault(id => id.HasValue);
+                    var cuentaCajaOrigenId = movs.Select(m => m.CuentaContableCajaId).FirstOrDefault(id => id.HasValue);
+
+                    var sumUsd = Math.Round(movs.Sum(m => m.MontoUSD), 2);
+                    var sumVes = Math.Round(movs.Sum(m => m.MontoVES), 2);
+                    var brutoEnMonedaBanco = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                        ? (sumUsd > 0m ? sumUsd : Math.Round(sumVes / tasaRef, 2))
+                        : (sumVes > 0m ? sumVes : Math.Round(sumUsd * tasaRef, 2));
+
+                    var montoLiquidarMonedaBanco = lote.MontoLiquidarCuenta.HasValue && lote.MontoLiquidarCuenta.Value > 0m
+                        ? Math.Round(lote.MontoLiquidarCuenta.Value, 2)
+                        : brutoEnMonedaBanco;
+
+                    if (montoLiquidarMonedaBanco > brutoEnMonedaBanco + 0.01m)
+                    {
+                        return BadRequest(new
+                        {
+                            message = $"El monto a liquidar ({montoLiquidarMonedaBanco:0.00} {banco.Moneda}) no puede exceder el total de caja seleccionado ({brutoEnMonedaBanco:0.00} {banco.Moneda})."
+                        });
+                    }
+
+                    // Si el usuario deposita solo una parte del efectivo (deja fondo/saldo en gaveta),
+                    // creamos un MovimientoCaja remanente para el saldo no depositado.
+                    var sobranteMonedaBanco = Math.Round(brutoEnMonedaBanco - montoLiquidarMonedaBanco, 2);
+                    if (sobranteMonedaBanco > 0.01m)
+                    {
+                        var esUsdBanco = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase);
+                        var sobranteUsd = esUsdBanco ? sobranteMonedaBanco : Math.Round(sobranteMonedaBanco / tasaRef, 2);
+                        var sobranteVes = esUsdBanco ? Math.Round(sobranteMonedaBanco * tasaRef, 2) : sobranteMonedaBanco;
+
+                        _context.MovimientosCaja.Add(new MovimientoCaja
+                        {
+                            EmpresaId = dto.EmpresaId,
+                            CajaSesionId = sesionId,
+                            Tipo = "INGRESO",
+                            MetodoPago = metodoPrincipal,
+                            Moneda = movs.First().Moneda,
+                            MontoUSD = sobranteUsd,
+                            MontoVES = sobranteVes,
+                            OrigenModulo = movs.First().OrigenModulo,
+                            OrigenId = movs.First().OrigenId,
+                            CuentaContableCajaId = cuentaCajaOrigenId,
+                            EstadoLiquidacion = "PENDIENTE_DEPOSITO",
+                            Concepto = $"Saldo en caja tras depósito parcial ({lote.ReferenciaLote ?? "S/R"})",
+                            Fecha = fechaLiq,
+                            Usuario = User.Identity?.Name ?? movs.First().Usuario
+                        });
+                    }
+
+                    var brutoCajaBs = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                        ? Math.Round(montoLiquidarMonedaBanco * tasaRef, 2)
+                        : montoLiquidarMonedaBanco;
+
+                    var comisionBs = Math.Round(Math.Max(0m, lote.ComisionBancariaBs), 2);
+                    if (comisionBs >= brutoCajaBs)
+                        return BadRequest(new { message = "La comisión bancaria no puede ser mayor o igual al monto liquidado." });
+
+                    var netoBancoBs = Math.Round(brutoCajaBs - comisionBs, 2);
+                    var netoEnMonedaBanco = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                        ? Math.Round(netoBancoBs / tasaRef, 2)
+                        : netoBancoBs;
+
+                    var tipoMovBanco = metodoPrincipal switch
+                    {
+                        "PUNTO_VENTA" => "CIERRE_LOTE_POS",
+                        "PAGO_MOVIL" => "CONSOLIDADO_PAGO_MOVIL",
+                        "ZELLE" => "CONSOLIDADO_ZELLE",
+                        _ => "DEPOSITO_CAJA"
+                    };
+
+                    var turnoTag = sesionId.HasValue ? $"Turno #{sesionId.Value}" : "Caja";
+                    var refTxt = string.IsNullOrWhiteSpace(lote.ReferenciaLote) ? null : lote.ReferenciaLote.Trim();
+                    var conceptoDefault = $"{tipoMovBanco.Replace('_', ' ')} ({turnoTag} · {movs.Count} ops){(refTxt != null ? $" Lote/Ref {refTxt}" : string.Empty)}";
+                    var conceptoFinal = string.IsNullOrWhiteSpace(lote.Concepto) ? conceptoDefault : lote.Concepto.Trim();
+
+                    var asientoRes = await _motor.GenerarAsientoLiquidacionCajaBancoAsync(
+                        dto.EmpresaId,
+                        banco,
+                        cuentaCajaOrigenId,
+                        brutoCajaBs,
+                        netoBancoBs,
+                        comisionBs,
+                        lote.CuentaComisionId,
+                        fechaLiq,
+                        refTxt,
+                        conceptoFinal,
+                        usuarioId);
+
+                    if (!asientoRes.Generada)
+                        throw new InvalidOperationException(asientoRes.Advertencia ?? asientoRes.Mensaje);
+
+                    var movBanco = await _bancos.RegistrarMovimientoAutomaticoAsync(
+                        dto.EmpresaId,
+                        banco.Id,
+                        banco.CuentaContableId,
+                        asientoRes.AsientoId,
+                        fechaLiq,
+                        "INGRESO",
+                        tipoMovBanco,
+                        refTxt,
+                        conceptoFinal,
+                        "CAJA",
+                        sesionId ?? movs.First().Id,
+                        netoBancoBs,
+                        tasaRef,
+                        netoEnMonedaBanco,
+                        saveChanges: true);
+
+                    foreach (var mc in movs)
+                    {
+                        mc.EstadoLiquidacion = "LIQUIDADO_BANCO";
+                        mc.MovimientoBancarioId = movBanco?.Id;
+                        mc.AsientoLiquidacionId = asientoRes.AsientoId;
+                    }
+
+                    await _context.SaveChangesAsync();
+
+                    resultados.Add(new
+                    {
+                        metodoPago = metodoPrincipal,
+                        cantidadMovimientos = movs.Count,
+                        banco = banco.Banco,
+                        movimientoBancarioId = movBanco?.Id,
+                        asientoId = asientoRes.AsientoId,
+                        montoBanco = netoEnMonedaBanco,
+                        moneda = banco.Moneda
+                    });
+                }
+
+                await transaction.CommitAsync();
+                return Ok(new
+                {
+                    message = $"Se liquidaron {resultados.Count} lote(s) de caja hacia banco correctamente.",
+                    resultados
+                });
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+    }
+
+    public class LiquidarCajaBancosDto
+    {
+        public int EmpresaId { get; set; }
+        public DateTime Fecha { get; set; }
+        public decimal TasaDeCambio { get; set; } = 1m;
+        public List<LoteLiquidacionCajaDto> Lotes { get; set; } = new();
+    }
+
+    public class LoteLiquidacionCajaDto
+    {
+        public List<int> MovimientoCajaIds { get; set; } = new();
+        public int CuentaBancariaDestinoId { get; set; }
+        public string? ReferenciaLote { get; set; }
+        public decimal? MontoLiquidarCuenta { get; set; }
+        public decimal ComisionBancariaBs { get; set; } = 0m;
+        public int? CuentaComisionId { get; set; }
+        public string? Concepto { get; set; }
     }
 
     public class RegistrarMovimientoBancarioDto

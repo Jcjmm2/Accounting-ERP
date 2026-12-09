@@ -118,6 +118,33 @@ public class EmpresaAccessService
     }
 
         /// <summary>
+        /// Resuelve el rol efectivo canónico del usuario para la empresa indicada
+        /// ("AdministradorSistema" devuelve "AdministradorSistema" directamente).
+        /// </summary>
+        public async Task<string> ObtenerRolEfectivoAsync(ClaimsPrincipal? user, int empresaId)
+        {
+            if (await EsAdminSistemaAsync(user))
+                return "AdministradorSistema";
+
+            var usuarioId = GetUsuarioId(user!)
+                ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+
+            var rolEnEmpresa = await _context.UsuariosEmpresas
+                .AsNoTracking()
+                .Where(ue => ue.UsuarioId == usuarioId && ue.EmpresaId == empresaId && ue.Activo)
+                .Select(ue => ue.RolEnEmpresa)
+                .FirstOrDefaultAsync();
+
+            var rolEfectivo = string.IsNullOrWhiteSpace(rolEnEmpresa)
+                ? (user!.FindFirstValue(ClaimTypes.Role) ?? string.Empty)
+                : rolEnEmpresa;
+
+            return AliasRoles.TryGetValue(rolEfectivo, out var canonico)
+                ? canonico
+                : rolEfectivo;
+        }
+
+        /// <summary>
         /// Valida acceso ACTIVO a la empresa Y que el rol efectivo del usuario en esa
         /// empresa esté dentro de los permitidos. AdministradorSistema salta el chequeo
         /// de rol (superusuario). El rol efectivo se resuelve en UNA sola consulta a
@@ -130,31 +157,9 @@ public class EmpresaAccessService
             await ValidarAccesoAsync(user, empresaId);
 
             // Superusuario: AdministradorSistema pasa sin chequear rol.
-            if (await EsAdminSistemaAsync(user)) return;
-
-            var usuarioId = GetUsuarioId(user!)
-                ?? throw new ForbiddenAccessException("Token sin usuario válido.");
-
-            var rolEnEmpresa = await _context.UsuariosEmpresas
-                .AsNoTracking()
-                .Where(ue => ue.UsuarioId == usuarioId && ue.EmpresaId == empresaId && ue.Activo)
-                .Select(ue => ue.RolEnEmpresa)
-                .FirstOrDefaultAsync();
-
-            string rolEfectivo;
-            if (string.IsNullOrWhiteSpace(rolEnEmpresa))
-            {
-                // Rol global del JWT como fallback (solo cuando la empresa no define RolEnEmpresa)
-                rolEfectivo = user!.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
-            }
-            else
-            {
-                rolEfectivo = rolEnEmpresa;
-            }
-
-            // Normalizar alias legacy antes de comparar
-            if (AliasRoles.TryGetValue(rolEfectivo, out var canonico))
-                rolEfectivo = canonico;
+            var rolEfectivo = await ObtenerRolEfectivoAsync(user, empresaId);
+            if (string.Equals(rolEfectivo, "AdministradorSistema", StringComparison.OrdinalIgnoreCase))
+                return;
 
             if (rolesPermitidos.Any(r => string.Equals(r, rolEfectivo, StringComparison.OrdinalIgnoreCase)))
                 return;
