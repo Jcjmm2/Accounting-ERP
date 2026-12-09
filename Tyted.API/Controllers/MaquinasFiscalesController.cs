@@ -102,7 +102,11 @@ namespace Tyted.API.Controllers
                     Serial = r.NumeroControlMaquina.Trim().ToUpper(),
                     r.Fecha,
                     r.NumeroZ,
-                    r.FacturaHasta
+                    r.FacturaHasta,
+                    r.Total,
+                    r.Exento,
+                    r.BaseGravada,
+                    r.Iva
                 })
                 .ToListAsync();
 
@@ -116,9 +120,12 @@ namespace Tyted.API.Controllers
                     .ToList();
 
                 var ultimo = historial.FirstOrDefault();
+                // Un cierre Z en cero (sin ventas) avanza el N° Z pero NO consume correlativo de facturas.
+                var ultimoConVentas = historial.FirstOrDefault(r =>
+                    r.Total > 0m || r.Exento > 0m || r.BaseGravada > 0m || r.Iva > 0m);
 
                 string? ultimoZ = ultimo?.NumeroZ ?? m.NumeroZInicial;
-                string? ultimaFactura = ultimo?.FacturaHasta ?? m.FacturaInicial;
+                string? ultimaFactura = ultimoConVentas?.FacturaHasta ?? m.FacturaInicial;
 
                 return new
                 {

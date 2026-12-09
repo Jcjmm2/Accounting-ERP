@@ -80,6 +80,8 @@ namespace Tyted.API.Controllers
 
             // El rango debe ser coherente (comparación numérica; los números
             // vienen con relleno de ceros, p. ej. 00000940 <= 00000952).
+            resumen.FacturaDesde = resumen.FacturaDesde.Trim();
+            resumen.FacturaHasta = resumen.FacturaHasta.Trim();
             if (long.TryParse(resumen.FacturaDesde, out var desde) &&
                 long.TryParse(resumen.FacturaHasta, out var hasta) &&
                 desde > hasta)
@@ -122,6 +124,13 @@ namespace Tyted.API.Controllers
                     resumen.Total = totalCalculado;
                 else if (Math.Abs(resumen.Total - totalCalculado) > 0.005m)
                     return BadRequest(new { message = "El total del resumen debe ser igual a Exento + Base gravada + IVA." });
+            }
+
+            // Cierre Z en cero (día sin ventas): sólo válido cuando FacturaDesde == FacturaHasta
+            if (resumen.Total <= 0m
+                && !string.Equals(resumen.FacturaDesde, resumen.FacturaHasta, StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { message = "Para registrar un cierre Z en cero (sin ventas), Factura Desde y Factura Hasta deben ser iguales." });
             }
 
             // Un solo resumen por N° Z por máquina fiscal (el cierre Z es único por
@@ -174,6 +183,87 @@ namespace Tyted.API.Controllers
             return Ok(resumen);
         }
 
+        // PUT: api/resumenes-ventas-fiscal/5/fiscal
+        [HttpPut("{id:int}/fiscal")]
+        public async Task<ActionResult<ResumenVentaFiscal>> ActualizarFiscal(int id, [FromBody] ActualizarResumenVentaFiscalDto dto)
+        {
+            var resumen = await _context.ResumenesVentasFiscales
+                .Include(r => r.Detalles)
+                .FirstOrDefaultAsync(r => r.Id == id);
+            if (resumen == null)
+                return NotFound(new { message = "El resumen de ventas no existe." });
+
+            await _access.ValidarAccesoYRolAsync(User, resumen.EmpresaId, "AdminEmpresa", "Contador");
+
+            var tiposValidos = new[] { "01", "02", "03" };
+            if (dto is null || string.IsNullOrWhiteSpace(dto.TipoTransaccion) || !tiposValidos.Contains(dto.TipoTransaccion))
+                return BadRequest(new { message = "Tipo de transacción inválido. Use 01 (Registro), 02 (Complemento) o 03 (Anulación)." });
+
+            var nuevoZ = string.IsNullOrWhiteSpace(dto.NumeroZ) ? resumen.NumeroZ : dto.NumeroZ.Trim();
+            var nuevaDesde = string.IsNullOrWhiteSpace(dto.FacturaDesde) ? resumen.FacturaDesde : dto.FacturaDesde.Trim();
+            var nuevaHasta = string.IsNullOrWhiteSpace(dto.FacturaHasta) ? resumen.FacturaHasta : dto.FacturaHasta.Trim();
+
+            if (long.TryParse(nuevaDesde, out var desdeNum)
+                && long.TryParse(nuevaHasta, out var hastaNum)
+                && desdeNum > hastaNum)
+            {
+                return BadRequest(new { message = "La factura 'Desde' no puede ser mayor que la 'Hasta'." });
+            }
+
+            if (resumen.Total <= 0m && !string.Equals(nuevaDesde, nuevaHasta, StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { message = "Un cierre Z en cero requiere que Factura Desde y Factura Hasta sean iguales." });
+            }
+
+            var serialNorm = resumen.NumeroControlMaquina.Trim().ToUpper();
+            if (!string.Equals(nuevoZ, resumen.NumeroZ.Trim(), StringComparison.Ordinal)
+                && await _context.ResumenesVentasFiscales.AsNoTracking().AnyAsync(r =>
+                    r.EmpresaId == resumen.EmpresaId
+                    && r.Id != resumen.Id
+                    && !r.IsAnulada
+                    && r.NumeroControlMaquina.ToUpper() == serialNorm
+                    && r.NumeroZ == nuevoZ))
+            {
+                return Conflict(new { message = $"El cierre Z N° {nuevoZ} ya está registrado para la máquina {serialNorm}." });
+            }
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                if (dto.Fecha.HasValue && dto.Fecha.Value.Date != resumen.Fecha.Date)
+                {
+                    var nuevaFecha = dto.Fecha.Value.Date.AddHours(12);
+                    await _context.ResolverPeriodoParaEdicionAsync(
+                        resumen.EmpresaId,
+                        null,
+                        dto.PeriodoFiscalId,
+                        resumen.Fecha,
+                        nuevaFecha,
+                        "el resumen Z");
+
+                    resumen.Fecha = nuevaFecha;
+                    if (resumen.AsientoContableId.HasValue)
+                    {
+                        var usuarioId = _access.GetUsuarioId(User) ?? 1;
+                        await _motor.SincronizarFechaAsientoResumenVentaAsync(resumen, usuarioId);
+                    }
+                }
+
+                resumen.TipoTransaccion = dto.TipoTransaccion;
+                resumen.NumeroZ = nuevoZ;
+                resumen.FacturaDesde = nuevaDesde;
+                resumen.FacturaHasta = nuevaHasta;
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Ok(resumen);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
         // POST: api/resumenes-ventas-fiscal/5/contabilizar
         [HttpPost("{id}/contabilizar")]
         public async Task<IActionResult> Contabilizar(int id)
@@ -198,5 +288,15 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = $"No se pudo contabilizar el resumen: {ex.Message}" });
             }
         }
+    }
+
+    public class ActualizarResumenVentaFiscalDto
+    {
+        public string TipoTransaccion { get; set; } = "01";
+        public DateTime? Fecha { get; set; }
+        public int? PeriodoFiscalId { get; set; }
+        public string? NumeroZ { get; set; }
+        public string? FacturaDesde { get; set; }
+        public string? FacturaHasta { get; set; }
     }
 }

@@ -2206,6 +2206,33 @@ public class MotorAsientosAutomaticos
             $"GASTO {gasto.NumeroFactura ?? gasto.Concepto}",
             usuarioId);
 
+    /// <summary>
+    /// Sincroniza la fecha y el periodo contable del asiento automático de una VENTA
+    /// declarativa cuando el usuario corrige la fecha de emisión, sin anular el
+    /// comprobante ni marcarlo como modificado manualmente.
+    /// </summary>
+    public Task<MotorAsientosResponse> SincronizarFechaAsientoVentaAsync(Venta venta, int usuarioId = 1)
+        => SincronizarFechaAsientoDocumentoAsync(
+            venta.EmpresaId,
+            venta.AsientoContableId,
+            null,
+            venta.FechaVenta,
+            $"VENTA {venta.NumeroFactura}",
+            usuarioId);
+
+    /// <summary>
+    /// Sincroniza la fecha y el periodo contable del asiento automático de un RESUMEN Z
+    /// de máquina fiscal cuando el usuario corrige la fecha del cierre.
+    /// </summary>
+    public Task<MotorAsientosResponse> SincronizarFechaAsientoResumenVentaAsync(ResumenVentaFiscal resumen, int usuarioId = 1)
+        => SincronizarFechaAsientoDocumentoAsync(
+            resumen.EmpresaId,
+            resumen.AsientoContableId,
+            null,
+            resumen.Fecha,
+            $"RESUMEN Z {resumen.NumeroZ}",
+            usuarioId);
+
     private async Task<MotorAsientosResponse> SincronizarFechaAsientoDocumentoAsync(
         int empresaId,
         int? asientoContableId,
