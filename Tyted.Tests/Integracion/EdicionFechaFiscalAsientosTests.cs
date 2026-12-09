@@ -228,4 +228,228 @@ public class EdicionFechaFiscalAsientosTests
         });
         Assert.IsType<BadRequestObjectResult>(resBloqueoPeriodo);
     }
+
+    [Fact]
+    public async Task VentaFiscalContabilizada_EditarFechaMismoMesYCambioDeMes_SincronizaAsiento_YPosSeRechaza()
+    {
+        await using var context = CrearContexto();
+        var (sept, oct, novCerrado) = await SembrarBaseAsync(context);
+        context.CuentasContables.AddRange(
+            new CuentaContable { EmpresaId = 1, CodigoCuenta = "1.1.5.01", NombreCuenta = "IVA Débito", TipoCuenta = "Activo", Naturaleza = "D", EsMovimiento = true, Nivel = 5, Activa = true },
+            new CuentaContable { EmpresaId = 1, CodigoCuenta = "4.1.1", NombreCuenta = "Ingresos", TipoCuenta = "Ingreso", Naturaleza = "C", EsMovimiento = true, Nivel = 3, Activa = true });
+        context.Clientes.Add(new Cliente { Id = 1, EmpresaId = 1, Rif = "J-30000001-1", Nombre = "Cliente Fiscal" });
+        var conceptoVenta = new ConceptoOperacional
+        {
+            EmpresaId = 1,
+            TipoOperacion = "VENTA",
+            NombreConcepto = "Servicios Profesionales",
+            CuentaContable = "4.1.1"
+        };
+        context.ConceptosOperacionales.Add(conceptoVenta);
+        await context.SaveChangesAsync();
+
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        var ventaService = new VentaService(context, new CorrelativoService(context), motor);
+
+        var ventaFiscal = await ventaService.CrearVentaFiscalAsync(new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 10),
+            NumeroFactura = "FL-100",
+            TipoMoneda = "USD",
+            TasaDeCambio = 10m,
+            Detalles = new List<VentaDetalle>
+            {
+                new() { ConceptoOperacionalId = conceptoVenta.Id, DescripcionFiscal = "Servicio", Cantidad = 1, PrecioUnitarioMonedaBase = 10m, TasaIVA = 0m }
+            }
+        });
+        Assert.NotNull(ventaFiscal.AsientoContableId);
+
+        var ventaPos = new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = 1,
+            FechaVenta = new DateTime(2026, 10, 10),
+            NumeroFactura = "POS-001",
+            Origen = "POS",
+            TotalMonedaBase = 10m
+        };
+        context.Ventas.Add(ventaPos);
+        await context.SaveChangesAsync();
+
+        var controller = new VentasController(ventaService, context, motor, new EmpresaAccessService(context))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = CrearUsuarioAdmin() } }
+        };
+
+        // 1) Cambio de mes Octubre -> Septiembre sincroniza fecha y renumera comprobante (2610... -> 2609...)
+        var resCambioMes = await controller.ActualizarFiscalVenta(ventaFiscal.VentaId, new ActualizarDocumentoFiscalDto
+        {
+            TipoTransaccion = "01",
+            NumeroFactura = "FL-100",
+            Fecha = new DateTime(2026, 9, 18)
+        });
+        Assert.IsType<OkObjectResult>(resCambioMes.Result);
+
+        var asiento = await context.AsientosContables.FindAsync(ventaFiscal.AsientoContableId);
+        Assert.NotNull(asiento);
+        Assert.Equal(new DateTime(2026, 9, 18), asiento!.FechaComprobante.Date);
+        Assert.StartsWith("2609", asiento.NumeroComprobante);
+        Assert.True(await context.AuditoriasContables.AnyAsync(a => a.AsientoContableId == asiento.Id && a.Accion == "Sincronización de fecha"));
+
+        // 2) Mover al periodo cerrado (Noviembre) se rechaza
+        var resCerrado = await controller.ActualizarFiscalVenta(ventaFiscal.VentaId, new ActualizarDocumentoFiscalDto
+        {
+            TipoTransaccion = "01",
+            NumeroFactura = "FL-100",
+            Fecha = novCerrado.FechaInicio.AddDays(3)
+        });
+        Assert.IsType<BadRequestObjectResult>(resCerrado.Result);
+
+        // 3) Venta POS no permite edición de fecha
+        var resPos = await controller.ActualizarFiscalVenta(ventaPos.VentaId, new ActualizarDocumentoFiscalDto
+        {
+            TipoTransaccion = "01",
+            Fecha = new DateTime(2026, 10, 12)
+        });
+        Assert.IsType<BadRequestObjectResult>(resPos.Result);
+    }
+
+    [Fact]
+    public async Task ResumenVentaFiscal_EditarFechaYCamposFiscales_SincronizaAsientoAutomatico_YRechazaPeriodoCerrado()
+    {
+        await using var context = CrearContexto();
+        var (_, oct, novCerrado) = await SembrarBaseAsync(context);
+        context.CuentasContables.AddRange(
+            new CuentaContable { EmpresaId = 1, CodigoCuenta = "1.1.5.01", NombreCuenta = "IVA Débito", TipoCuenta = "Activo", Naturaleza = "D", EsMovimiento = true, Nivel = 5, Activa = true },
+            new CuentaContable { EmpresaId = 1, CodigoCuenta = "4.1.1", NombreCuenta = "Ingresos", TipoCuenta = "Ingreso", Naturaleza = "C", EsMovimiento = true, Nivel = 3, Activa = true });
+        await context.SaveChangesAsync();
+
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        var access = new EmpresaAccessService(context);
+        var controller = new ResumenesVentasFiscalController(context, motor, access)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = CrearUsuarioAdmin() } }
+        };
+
+        var resumen = new ResumenVentaFiscal
+        {
+            EmpresaId = 1,
+            Fecha = new DateTime(2026, 10, 10),
+            NumeroControlMaquina = "Z1F0001",
+            NumeroZ = "0010",
+            FacturaDesde = "00000100",
+            FacturaHasta = "00000105",
+            BaseGravada = 1000m,
+            Iva = 160m,
+            Total = 1160m
+        };
+        var resCrear = await controller.PostResumen(resumen);
+        Assert.IsType<OkObjectResult>(resCrear.Result);
+
+        var resContab = await controller.Contabilizar(resumen.Id);
+        Assert.IsType<OkObjectResult>(resContab);
+        Assert.NotNull(resumen.AsientoContableId);
+
+        var resEditMes = await controller.ActualizarFiscal(resumen.Id, new ActualizarResumenVentaFiscalDto
+        {
+            Fecha = new DateTime(2026, 9, 22),
+            TipoTransaccion = "02",
+            NumeroZ = "0010",
+            FacturaDesde = "00000100",
+            FacturaHasta = "00000106"
+        });
+        Assert.IsType<OkObjectResult>(resEditMes.Result);
+        Assert.Equal("02", resumen.TipoTransaccion);
+        Assert.Equal("00000106", resumen.FacturaHasta);
+
+        var asiento = await context.AsientosContables.FindAsync(resumen.AsientoContableId);
+        Assert.NotNull(asiento);
+        Assert.Equal(new DateTime(2026, 9, 22), asiento!.FechaComprobante.Date);
+        Assert.StartsWith("2609", asiento.NumeroComprobante);
+
+        var resCerrado = await controller.ActualizarFiscal(resumen.Id, new ActualizarResumenVentaFiscalDto
+        {
+            Fecha = novCerrado.FechaInicio.AddDays(1),
+            TipoTransaccion = "01"
+        });
+        Assert.IsType<BadRequestObjectResult>(resCerrado.Result);
+    }
+
+    [Fact]
+    public async Task ResumenZEnCero_DesdeIgualHasta_SeRegistraEnCero_YNoSaltaCorrelativoMaquinaFiscal()
+    {
+        await using var context = CrearContexto();
+        await SembrarBaseAsync(context);
+
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        var access = new EmpresaAccessService(context);
+        var resController = new ResumenesVentasFiscalController(context, motor, access)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = CrearUsuarioAdmin() } }
+        };
+        var maqController = new MaquinasFiscalesController(context, access)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = CrearUsuarioAdmin() } }
+        };
+
+        // Día 1: Z 0162 con ventas (00000930 - 00000939)
+        var zConVentas = new ResumenVentaFiscal
+        {
+            EmpresaId = 1,
+            Fecha = new DateTime(2026, 10, 10),
+            NumeroControlMaquina = "Z1F0006326",
+            NumeroZ = "0162",
+            FacturaDesde = "00000930",
+            FacturaHasta = "00000939",
+            BaseGravada = 500m,
+            Iva = 80m,
+            Total = 580m
+        };
+        Assert.IsType<OkObjectResult>((await resController.PostResumen(zConVentas)).Result);
+
+        // Día 2: Z en cero con rango desigual (00000940 - 00000941) debe rechazarse
+        var zCeroInvalido = new ResumenVentaFiscal
+        {
+            EmpresaId = 1,
+            Fecha = new DateTime(2026, 10, 11),
+            NumeroControlMaquina = "Z1F0006326",
+            NumeroZ = "0163",
+            FacturaDesde = "00000940",
+            FacturaHasta = "00000941",
+            Total = 0m
+        };
+        Assert.IsType<BadRequestObjectResult>((await resController.PostResumen(zCeroInvalido)).Result);
+
+        // Día 2: Z en cero válido (Desde == Hasta == 00000939 o 00000940, montos 0)
+        var zCeroValido = new ResumenVentaFiscal
+        {
+            EmpresaId = 1,
+            Fecha = new DateTime(2026, 10, 11),
+            NumeroControlMaquina = "Z1F0006326",
+            NumeroZ = "0163",
+            FacturaDesde = "00000939",
+            FacturaHasta = "00000939",
+            Total = 0m
+        };
+        Assert.IsType<OkObjectResult>((await resController.PostResumen(zCeroValido)).Result);
+
+        // Contabilizar Z en cero no crea asiento
+        var resContabCero = await resController.Contabilizar(zCeroValido.Id);
+        var okContab = Assert.IsType<OkObjectResult>(resContabCero);
+        var motorResp = Assert.IsType<MotorAsientosResponse>(okContab.Value);
+        Assert.False(motorResp.Generada);
+
+        // Maestro de máquinas: el N° Z avanza a 0164, pero SiguienteFacturaDesde sigue en 00000940
+        var maqRes = await maqController.GetPorEmpresa(empresaId: 1);
+        var okMaq = Assert.IsType<OkObjectResult>(maqRes);
+        var lista = Assert.IsAssignableFrom<IEnumerable<object>>(okMaq.Value).ToList();
+        var info = Assert.Single(lista);
+        var tipo = info.GetType();
+        Assert.Equal("0163", tipo.GetProperty("UltimoNumeroZ")!.GetValue(info));
+        Assert.Equal("0164", tipo.GetProperty("SiguienteNumeroZ")!.GetValue(info));
+        Assert.Equal("00000939", tipo.GetProperty("UltimaFacturaHasta")!.GetValue(info));
+        Assert.Equal("00000940", tipo.GetProperty("SiguienteFacturaDesde")!.GetValue(info));
+    }
 }

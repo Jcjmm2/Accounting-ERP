@@ -140,7 +140,15 @@ export default function RegistroVentasFiscal() {
   const [ventas, setVentas] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [editandoId, setEditandoId] = useState(null);
-  const [formFiscal, setFormFiscal] = useState({ tipoTransaccion: '01', numeroFactura: '', numeroControl: '' });
+  const [formFiscal, setFormFiscal] = useState({ tipoTransaccion: '01', fecha: '', numeroFactura: '', numeroControl: '' });
+  const [editandoResumenId, setEditandoResumenId] = useState(null);
+  const [formResumenEdit, setFormResumenEdit] = useState({
+    fecha: '',
+    tipoTransaccion: '01',
+    numeroZ: '',
+    facturaDesde: '',
+    facturaHasta: ''
+  });
   const [procesandoId, setProcesandoId] = useState(null);
 
   // --- ALTA DE VENTA FISCAL (sin caja, sin stock, sin kardex) ---
@@ -350,9 +358,11 @@ export default function RegistroVentasFiscal() {
   });
 
   const abrirEdicion = (v) => {
+    setEditandoResumenId(null);
     setEditandoId(v.ventaId);
     setFormFiscal({
       tipoTransaccion: v.tipoTransaccion || '01',
+      fecha: diaIso(v.fechaVenta) || '',
       numeroFactura: v.numeroFactura || '',
       numeroControl: v.numeroControl || ''
     });
@@ -363,6 +373,11 @@ export default function RegistroVentasFiscal() {
       alert('⚠️ Tipo de transacción inválido: use 01, 02 o 03.');
       return;
     }
+    const esDeclarativaFiscal = String(v.origen || '').toUpperCase() === 'FISCAL';
+    if (esDeclarativaFiscal && !formFiscal.fecha) {
+      alert('⚠️ Indique una fecha válida para el documento fiscal.');
+      return;
+    }
     if (puedeGestionarFacturaManual && !formFiscal.numeroFactura.trim()) {
       alert('⚠️ Indique el N° de Factura del documento.');
       return;
@@ -370,6 +385,7 @@ export default function RegistroVentasFiscal() {
     try {
       await fiscalApi.actualizarFiscalVenta(v.ventaId, {
         tipoTransaccion: formFiscal.tipoTransaccion,
+        fecha: esDeclarativaFiscal && formFiscal.fecha ? `${formFiscal.fecha}T12:00:00` : null,
         numeroFactura: puedeGestionarFacturaManual ? (formFiscal.numeroFactura.trim() || null) : null,
         numeroControl: formFiscal.numeroControl || null
       });
@@ -378,6 +394,59 @@ export default function RegistroVentasFiscal() {
     } catch (error) {
       console.error('Error guardando datos fiscales:', error);
       alert(`❌ No se pudo actualizar el documento:\n${mensajeErrorApi(error)}`);
+    }
+  };
+
+  const abrirEdicionResumen = (doc) => {
+    setEditandoId(null);
+    setEditandoResumenId(doc.id);
+    setFormResumenEdit({
+      fecha: diaIso(doc.fecha) || '',
+      tipoTransaccion: doc.tipoTransaccion || '01',
+      numeroZ: doc.numeroZ || '',
+      facturaDesde: doc.facturaDesde || '',
+      facturaHasta: doc.facturaHasta || ''
+    });
+  };
+
+  const guardarResumenFiscal = async (doc) => {
+    if (!formResumenEdit.fecha) {
+      alert('⚠️ Indique la fecha del resumen Z.');
+      return;
+    }
+    if (!['01', '02', '03'].includes(formResumenEdit.tipoTransaccion)) {
+      alert('⚠️ Tipo de transacción inválido: use 01, 02 o 03.');
+      return;
+    }
+    const numeroZ = formResumenEdit.numeroZ.trim();
+    const desde = formResumenEdit.facturaDesde.trim();
+    const hasta = formResumenEdit.facturaHasta.trim();
+    if (!numeroZ || !desde || !hasta) {
+      alert('⚠️ Indique N° Z, Factura Desde y Factura Hasta.');
+      return;
+    }
+    if (/^\d+$/.test(desde) && /^\d+$/.test(hasta) && Number(desde) > Number(hasta)) {
+      alert('⚠️ La factura «Desde» no puede ser mayor que la «Hasta».');
+      return;
+    }
+    if (Number(doc.total ?? 0) <= 0 && desde !== hasta) {
+      alert('⚠️ Un cierre Z en cero requiere que Factura Desde y Factura Hasta sean iguales.');
+      return;
+    }
+    try {
+      await fiscalApi.actualizarResumenVenta(doc.id, {
+        fecha: `${formResumenEdit.fecha}T12:00:00`,
+        tipoTransaccion: formResumenEdit.tipoTransaccion,
+        numeroZ,
+        facturaDesde: desde,
+        facturaHasta: hasta
+      });
+      setEditandoResumenId(null);
+      await cargarVentas();
+      await cargarMaquinasEmpresa();
+    } catch (error) {
+      console.error('Error actualizando resumen Z:', error);
+      alert(`❌ No se pudo actualizar el resumen Z:\n${mensajeErrorApi(error)}`);
     }
   };
 
@@ -538,6 +607,13 @@ export default function RegistroVentasFiscal() {
     (m) => m.numeroControl.toUpperCase() === formResumen.numeroControlMaquina.trim().toUpperCase()
   ) || null;
 
+  const desdeResumenTrim = formResumen.facturaDesde.trim();
+  const hastaResumenTrim = formResumen.facturaHasta.trim();
+  const rangoIgualResumen = Boolean(desdeResumenTrim && hastaResumenTrim && desdeResumenTrim === hastaResumenTrim);
+  const totalResumenPreview = (Number(formResumen.exento) || 0)
+    + lineasResumenCalc.reduce((s, l) => s + l.base + l.iva, 0);
+  const esZEnCero = rangoIgualResumen && totalResumenPreview === 0;
+
   // Alertas en tiempo real sobre secuencia y duplicados
   const zDuplicadoEnMaquina = Boolean(
     maquinaSeleccionada &&
@@ -547,8 +623,9 @@ export default function RegistroVentasFiscal() {
 
   const saltoFacturaDetectado = Boolean(
     maquinaSeleccionada?.siguienteFacturaDesde &&
-    formResumen.facturaDesde.trim() &&
-    formResumen.facturaDesde.trim() !== maquinaSeleccionada.siguienteFacturaDesde
+    desdeResumenTrim &&
+    desdeResumenTrim !== maquinaSeleccionada.siguienteFacturaDesde &&
+    !(esZEnCero && desdeResumenTrim === String(maquinaSeleccionada?.ultimaFacturaHasta || '').trim())
   );
 
   const aplicarMaquinaAlFormulario = (serial, listaMaquinas) => {
@@ -873,10 +950,13 @@ export default function RegistroVentasFiscal() {
     const montoBase = detalleZ.reduce((s, l) => s + l.baseBs, 0);
     const montoIva = detalleZ.reduce(
       (s, l) => s + Math.round(l.baseBs * (l.tasaIVA / 100) * 100) / 100, 0);
-    if (montoExento + montoBase + montoIva <= 0) {
-      alert('⚠️ Registre las ventas exentas y/o al menos una línea de base gravada por alícuota (8%, 16% o 31%).');
+    const rangoIgual = facturaDesde.trim() === facturaHasta.trim();
+    const totalResumen = montoExento + montoBase + montoIva;
+    if (totalResumen <= 0 && !rangoIgual) {
+      alert('⚠️ Registre las ventas exentas y/o al menos una línea de base gravada por alícuota (8%, 16% o 31%), o iguale Factura Desde y Hasta para un cierre Z en cero.');
       return;
     }
+    const cierreEnCero = totalResumen === 0 && rangoIgual;
 
     const detalleTexto = detalleZ
       .map((l) => `Base ${l.tasaIVA}%: ${fmt(l.baseBs)}`)
@@ -885,14 +965,18 @@ export default function RegistroVentasFiscal() {
     // En modo lote rápido se omite el diálogo de confirmación para transcribir en segundos
     if (!continuarSiguiente) {
       const confirmado = window.confirm(
-        `Registrar el resumen de ventas Z ${numeroZ} (${facturaDesde} – ${facturaHasta}) por ${fmt(montoExento + montoBase + montoIva)} Bs.` +
-        `\nPeriodo contable: ${etiquetaPeriodo(periodoDocResumen)}` +
-        (enDolares
-          ? ` (capturado en $ y convertido con la tasa ${fmt(tasaCambio)})`
-          : ' (moneda fiscal)') +
-        (detalleTexto ? `\n\nAlícuotas: ${detalleTexto}` : '') + '\n\n' +
-        'Documento declarativo del Libro de Ventas SENIAT: NO afecta caja ni inventario.' +
-        (contabilizarResumenAuto ? '\nSe generará además UN comprobante contable por resumen (Debe Caja | Haber Ingresos + IVA).' : '')
+        cierreEnCero
+          ? `Registrar el cierre Z EN CERO ${numeroZ} (${facturaDesde.trim()} – ${facturaHasta.trim()}) sin ventas (0,00 Bs.).\n` +
+            `Periodo contable: ${etiquetaPeriodo(periodoDocResumen)}\n\n` +
+            'Se asentará únicamente en el Libro de Ventas SENIAT (sin comprobante contable ni cambio de correlativo).'
+          : `Registrar el resumen de ventas Z ${numeroZ} (${facturaDesde} – ${facturaHasta}) por ${fmt(totalResumen)} Bs.` +
+            `\nPeriodo contable: ${etiquetaPeriodo(periodoDocResumen)}` +
+            (enDolares
+              ? ` (capturado en $ y convertido con la tasa ${fmt(tasaCambio)})`
+              : ' (moneda fiscal)') +
+            (detalleTexto ? `\n\nAlícuotas: ${detalleTexto}` : '') + '\n\n' +
+            'Documento declarativo del Libro de Ventas SENIAT: NO afecta caja ni inventario.' +
+            (contabilizarResumenAuto ? '\nSe generará además UN comprobante contable por resumen (Debe Caja | Haber Ingresos + IVA).' : '')
       );
       if (!confirmado) return;
     }
@@ -911,14 +995,14 @@ export default function RegistroVentasFiscal() {
         exento: montoExento,
         baseGravada: montoBase,
         iva: montoIva,
-        total: montoExento + montoBase + montoIva,
+        total: totalResumen,
         tipoTransaccion: formResumen.tipoTransaccion,
         // Desglose por alícuota del cierre (Bs. exactos): el backend deriva
         // los totales desde estas líneas (cuadre de la partida doble).
         detalles: detalleZ
       });
 
-      if (contabilizarResumenAuto && creado?.id) {
+      if (!cierreEnCero && contabilizarResumenAuto && creado?.id) {
         try {
           const resp = await fiscalApi.contabilizarResumenVenta(creado.id);
           if (!resp.generada) alert(`⚠️ Resumen registrado, pero el comprobante no se generó:\n${resp.advertencia || resp.mensaje || ''}${guiaCuentasBase(resp.advertencia)}`);
@@ -928,11 +1012,13 @@ export default function RegistroVentasFiscal() {
       }
 
       // Actualiza el estado del maestro de máquinas en segundo plano
-      await cargarMaquinasEmpresa();
+      const listaActualizada = await cargarMaquinasEmpresa();
 
       if (continuarSiguiente) {
-        const siguienteZ = incrementarCorrelativo(numeroZ.trim());
-        const siguienteDesde = incrementarCorrelativo(facturaHasta.trim());
+        const maqActualizada = listaActualizada.find((m) => m.numeroControl.toUpperCase() === serialNorm);
+        const siguienteZ = maqActualizada?.siguienteNumeroZ || incrementarCorrelativo(numeroZ.trim());
+        const siguienteDesde = maqActualizada?.siguienteFacturaDesde
+          || (cierreEnCero ? facturaDesde.trim() : incrementarCorrelativo(facturaHasta.trim()));
         const siguienteFecha = siguienteDiaAcotado(fecha, periodoDocResumen);
 
         setFormResumen((prev) => ({
@@ -1614,6 +1700,12 @@ export default function RegistroVentasFiscal() {
                 </div>
               )}
 
+              {esZEnCero && (
+                <div style={{ background: '#0c2d48', border: '1px solid #0ea5e9', color: '#bae6fd', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '12px' }}>
+                  ℹ️ <b>Cierre Z en cero detectado (día sin facturas):</b> Factura Desde y Hasta coinciden en <b>{desdeResumenTrim}</b> con total <b>0,00 Bs.</b> Se registrará en el Libro de Ventas SENIAT sin asiento contable ni consumo de correlativo.
+                </div>
+              )}
+
               {saltoFacturaDetectado && (
                 <div style={{ background: '#3a2f05', border: '1px solid #f59e0b', color: '#fcd34d', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '12px' }}>
                   ⚠️ <b>Aviso de correlativo:</b> La última factura registrada para esta máquina fue <b>{maquinaSeleccionada.ultimaFacturaHasta}</b>, por lo que se esperaba iniciar en <b>{maquinaSeleccionada.siguienteFacturaDesde}</b>. Verifique si existe un cierre Z intermedio sin registrar.
@@ -1884,17 +1976,43 @@ export default function RegistroVentasFiscal() {
                   {documentosLibro.map(({ esResumen, dato: doc }) => {
                     // --- FILA: RESUMEN DE VENTAS DE LA MÁQUINA FISCAL (cierre Z) ---
                     if (esResumen) {
+                      const editandoRes = editandoResumenId === doc.id;
+                      const esResumenCero = Number(doc.total ?? 0) <= 0;
                       return (
                         <tr key={`resumen-${doc.id}`} style={{ background: '#1b1630' }}>
-                          <td style={tdStyle}>{formatearFecha(doc.fecha)}</td>
                           <td style={tdStyle}>
-                            <span style={{ background: '#2e1a47', color: '#c4b5fd', padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: 'bold' }}>
-                              {doc.tipoTransaccion || '01'}
-                            </span>
+                            {editandoRes ? (
+                              <input
+                                type="date"
+                                value={formResumenEdit.fecha}
+                                onChange={(e) => setFormResumenEdit({ ...formResumenEdit, fecha: e.target.value })}
+                                style={inputChico}
+                              />
+                            ) : formatearFecha(doc.fecha)}
+                          </td>
+                          <td style={tdStyle}>
+                            {editandoRes ? (
+                              <select
+                                value={formResumenEdit.tipoTransaccion}
+                                onChange={(e) => setFormResumenEdit({ ...formResumenEdit, tipoTransaccion: e.target.value })}
+                                style={inputChico}
+                              >
+                                {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
+                              </select>
+                            ) : (
+                              <span style={{ background: '#2e1a47', color: '#c4b5fd', padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                                {doc.tipoTransaccion || '01'}
+                              </span>
+                            )}
                           </td>
                           <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#a78bfa' }}>Resumen</td>
                           <td style={tdStyle}>
                             <b>Resumen Diario de Ventas</b>
+                            {esResumenCero && (
+                              <span style={{ marginLeft: '6px', background: '#1e293b', color: '#38bdf8', border: '1px solid #0284c7', padding: '1px 6px', borderRadius: '8px', fontSize: '0.68rem', fontWeight: 'bold' }}>
+                                Z EN CERO
+                              </span>
+                            )}
                             <span style={{ display: 'block', color: '#94a3b8', fontSize: '0.75rem' }}>Máquina fiscal · SIN RIF</span>
                             {tasasDelResumen(doc).length > 0 && (
                               <span style={{ display: 'block', marginTop: '2px' }}>
@@ -1907,31 +2025,79 @@ export default function RegistroVentasFiscal() {
                             )}
                           </td>
                           <td style={{ ...tdStyle, fontFamily: 'monospace' }}>{doc.numeroControlMaquina}</td>
-                          <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#a78bfa', fontWeight: 'bold' }}>{doc.numeroZ}</td>
-                          <td style={{ ...tdStyle, fontFamily: 'monospace' }}>{doc.facturaDesde} – {doc.facturaHasta}</td>
+                          <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#a78bfa', fontWeight: 'bold' }}>
+                            {editandoRes ? (
+                              <input
+                                type="text"
+                                value={formResumenEdit.numeroZ}
+                                onChange={(e) => setFormResumenEdit({ ...formResumenEdit, numeroZ: e.target.value })}
+                                maxLength={10}
+                                style={{ ...inputChico, width: '75px', fontFamily: 'monospace' }}
+                              />
+                            ) : doc.numeroZ}
+                          </td>
+                          <td style={{ ...tdStyle, fontFamily: 'monospace' }}>
+                            {editandoRes ? (
+                              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                <input
+                                  type="text"
+                                  value={formResumenEdit.facturaDesde}
+                                  onChange={(e) => setFormResumenEdit({ ...formResumenEdit, facturaDesde: e.target.value })}
+                                  maxLength={20}
+                                  style={{ ...inputChico, width: '90px', fontFamily: 'monospace' }}
+                                />
+                                <span>–</span>
+                                <input
+                                  type="text"
+                                  value={formResumenEdit.facturaHasta}
+                                  onChange={(e) => setFormResumenEdit({ ...formResumenEdit, facturaHasta: e.target.value })}
+                                  maxLength={20}
+                                  style={{ ...inputChico, width: '90px', fontFamily: 'monospace' }}
+                                />
+                              </div>
+                            ) : `${doc.facturaDesde} – ${doc.facturaHasta}`}
+                          </td>
                           <td style={{ ...tdStyle, textAlign: 'right' }}>{fmt(doc.exento)}</td>
                           <td style={{ ...tdStyle, textAlign: 'right' }}>{fmt(doc.baseGravada)}</td>
                           <td style={{ ...tdStyle, textAlign: 'right', color: '#fbbf24' }}>{fmt(doc.iva)}</td>
                           <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold' }}>{fmt(doc.total)}</td>
                           <td style={tdStyle}>
-                            {doc.asientoContableId
-                              ? <span style={{ color: '#34d399', fontWeight: 'bold' }}>✅ Asiento #{doc.asientoContableId}</span>
-                              : <span style={{ color: '#64748b' }}>— sin comprobante</span>}
+                            {esResumenCero
+                              ? <span style={{ color: '#38bdf8', fontSize: '0.78rem' }}>— sin movimiento (Z=0)</span>
+                              : (doc.asientoContableId
+                                ? <span style={{ color: '#34d399', fontWeight: 'bold' }}>✅ Asiento #{doc.asientoContableId}</span>
+                                : <span style={{ color: '#64748b' }}>— sin comprobante</span>)}
                           </td>
-                          <td style={{ ...tdStyle, textAlign: 'center' }}>
-                            <button
-                              onClick={() => contabilizarResumen(doc)}
-                              disabled={Boolean(doc.asientoContableId) || procesandoId !== null}
-                              title={doc.asientoContableId ? 'Ya tiene comprobante (no se duplica)' : 'Generar el comprobante contable del resumen (1 asiento)'}
-                              style={{
-                                background: doc.asientoContableId ? '#064e3b' : '#7c3aed', color: '#fff', border: 'none',
-                                borderRadius: '5px', padding: '5px 9px',
-                                cursor: doc.asientoContableId || procesandoId !== null ? 'not-allowed' : 'pointer',
-                                opacity: doc.asientoContableId ? 0.6 : 1
-                              }}
-                            >
-                              {procesandoId === `R${doc.id}` ? '⏳' : '🧾'}
-                            </button>
+                          <td style={{ ...tdStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>
+                            {editandoRes ? (
+                              <>
+                                <button onClick={() => guardarResumenFiscal(doc)} title="Guardar cambios del resumen Z" style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 9px', cursor: 'pointer', fontWeight: 'bold', marginRight: '6px' }}>💾</button>
+                                <button onClick={() => setEditandoResumenId(null)} title="Cancelar" style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 9px', cursor: 'pointer' }}>✕</button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  onClick={() => abrirEdicionResumen(doc)}
+                                  title="Editar fecha, tipo, N° Z o rango de facturas del cierre Z"
+                                  style={{ background: '#3b82f6', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 9px', cursor: 'pointer', marginRight: '6px' }}
+                                >
+                                  ✏️
+                                </button>
+                                <button
+                                  onClick={() => contabilizarResumen(doc)}
+                                  disabled={esResumenCero || Boolean(doc.asientoContableId) || procesandoId !== null}
+                                  title={esResumenCero ? 'Cierre Z en cero: no requiere comprobante contable' : (doc.asientoContableId ? 'Ya tiene comprobante (no se duplica)' : 'Generar el comprobante contable del resumen (1 asiento)')}
+                                  style={{
+                                    background: doc.asientoContableId ? '#064e3b' : '#7c3aed', color: '#fff', border: 'none',
+                                    borderRadius: '5px', padding: '5px 9px',
+                                    cursor: esResumenCero || doc.asientoContableId || procesandoId !== null ? 'not-allowed' : 'pointer',
+                                    opacity: esResumenCero || doc.asientoContableId ? 0.45 : 1
+                                  }}
+                                >
+                                  {procesandoId === `R${doc.id}` ? '⏳' : '🧾'}
+                                </button>
+                              </>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1941,10 +2107,20 @@ export default function RegistroVentasFiscal() {
                     const v = doc;
                     const d = desgloseVenta(v);
                     const editando = editandoId === v.ventaId;
+                    const esDeclarativaFiscal = String(v.origen || '').toUpperCase() === 'FISCAL';
                     const cliente = v.cliente || {};
                     return (
                       <tr key={v.ventaId} style={{ background: v.isAnulada ? '#2d1215' : 'transparent', opacity: v.isAnulada ? 0.7 : 1 }}>
-                        <td style={tdStyle}>{formatearFecha(v.fechaVenta)}</td>
+                        <td style={tdStyle}>
+                          {editando && esDeclarativaFiscal ? (
+                            <input
+                              type="date"
+                              value={formFiscal.fecha}
+                              onChange={(e) => setFormFiscal({ ...formFiscal, fecha: e.target.value })}
+                              style={inputChico}
+                            />
+                          ) : formatearFecha(v.fechaVenta)}
+                        </td>
                         <td style={tdStyle}>
                           {editando ? (
                             <select

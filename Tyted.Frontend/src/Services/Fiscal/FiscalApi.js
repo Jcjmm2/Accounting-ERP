@@ -266,6 +266,11 @@ export const fiscalApi = {
     return response.data;
   },
 
+  actualizarResumenVenta: async (id, datos) => {
+    const response = await api.put(`/resumenes-ventas-fiscal/${id}/fiscal`, datos);
+    return response.data;
+  },
+
   contabilizarResumenVenta: async (id) => {
     const response = await api.post(`/resumenes-ventas-fiscal/${id}/contabilizar`);
     return response.data;

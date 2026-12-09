@@ -322,10 +322,44 @@ namespace Tyted.API.Controllers
                 venta.NumeroFactura = numeroFacturaNuevo;
             }
 
-            venta.TipoTransaccion = venta.IsAnulada ? "03" : dto.TipoTransaccion;
-            venta.NumeroControl = string.IsNullOrWhiteSpace(numeroControl) ? null : numeroControl;
-            await _context.SaveChangesAsync();
-            return Ok(venta);
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                if (dto.Fecha.HasValue && dto.Fecha.Value.Date != venta.FechaVenta.Date)
+                {
+                    if (!string.Equals(venta.Origen, "Fiscal", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return BadRequest(new { message = "La fecha solo puede editarse en documentos declarativos del módulo fiscal; las ventas POS conservan su fecha de emisión." });
+                    }
+
+                    var nuevaFecha = dto.Fecha.Value.Date.AddHours(12);
+                    await _context.ResolverPeriodoParaEdicionAsync(
+                        venta.EmpresaId,
+                        null,
+                        dto.PeriodoFiscalId,
+                        venta.FechaVenta,
+                        nuevaFecha,
+                        "la venta fiscal");
+
+                    venta.FechaVenta = nuevaFecha;
+                    if (venta.AsientoContableId.HasValue)
+                    {
+                        var usuarioId = await ObtenerUsuarioIdAsync();
+                        await _motor.SincronizarFechaAsientoVentaAsync(venta, usuarioId);
+                    }
+                }
+
+                venta.TipoTransaccion = venta.IsAnulada ? "03" : dto.TipoTransaccion;
+                venta.NumeroControl = string.IsNullOrWhiteSpace(numeroControl) ? null : numeroControl;
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Ok(venta);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
         }
 
         // --- INTEGRACIÓN CONTABLE (BE-F4): comprobante automático de la venta ---
