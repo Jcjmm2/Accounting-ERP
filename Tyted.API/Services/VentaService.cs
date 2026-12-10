@@ -256,11 +256,17 @@ namespace Tyted.API.Services
                 // Validación Cashea (Pago Mixto: Tramo A en Caja + Tramo B Subrogado a Cashea)
                 PlanCashea? planCashea = null;
                 CasheaConfigEmpresa? configCashea = null;
-                if (venta.EsVentaCashea)
+                var esCashea = venta.EsVentaCashea
+                    || string.Equals(venta.FinanciadorTipo?.Trim(), "CASHEA", StringComparison.OrdinalIgnoreCase);
+
+                if (esCashea)
                 {
                     venta.EsCredito = false;
+                    venta.EsVentaCashea = true;
                     venta.EsVentaMixta = true;
                     venta.FinanciadorTipo = "CASHEA";
+                    venta.FechaVencimiento ??= venta.FechaVenta.AddDays(15);
+
                     configCashea = await _context.CasheaConfigsEmpresa
                         .AsNoTracking()
                         .FirstOrDefaultAsync(c => c.EmpresaId == venta.EmpresaId && c.Activa);
@@ -280,8 +286,39 @@ namespace Tyted.API.Services
                             .FirstOrDefaultAsync();
                     }
 
-                    if (venta.MontoInicialCasheaUSD <= 0m && planCashea != null)
-                        venta.MontoInicialCasheaUSD = Math.Round(venta.TotalMonedaBase * (planCashea.PorcentajeInicial / 100m), 2);
+                    // Si la empresa aún no tiene planes Cashea creados, crea automáticamente el plan base activo
+                    if (planCashea == null)
+                    {
+                        var planBase = new PlanCashea
+                        {
+                            EmpresaId = venta.EmpresaId,
+                            Nombre = "Plan Base Cashea",
+                            PorcentajeInicial = 40m,
+                            PorcentajeFinanciado = 60m,
+                            PorcentajeComisionTec = 4m,
+                            AplicaIvaComision = true,
+                            PorcentajeDescuentoFactoring = 4m,
+                            PorcentajeAsumeClinica = 100m,
+                            PorcentajeAsumeMedico = 0m,
+                            ModoProrrateo = "FIJO",
+                            FechaVigenciaDesde = new DateTime(2026, 1, 1),
+                            Activo = true
+                        };
+                        _context.PlanesCashea.Add(planBase);
+                        await _context.SaveChangesAsync();
+                        planCashea = planBase;
+                    }
+                    venta.PlanCasheaId ??= planCashea.Id;
+
+                    var pagadoCajaDirecto = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
+                    var pagadoTramoA = Math.Round(pagadoCajaDirecto + venta.TotalAplicadoAnticiposUSD, 2);
+
+                    if (venta.MontoInicialCasheaUSD <= 0m)
+                    {
+                        venta.MontoInicialCasheaUSD = pagadoTramoA > 0m
+                            ? pagadoTramoA
+                            : Math.Round(venta.TotalMonedaBase * (planCashea.PorcentajeInicial / 100m), 2);
+                    }
                     if (venta.MontoFinanciadoCasheaUSD <= 0m)
                         venta.MontoFinanciadoCasheaUSD = Math.Round(venta.TotalMonedaBase - venta.MontoInicialCasheaUSD, 2);
 
@@ -292,8 +329,6 @@ namespace Tyted.API.Services
                     if (Math.Abs(sumaTramos - venta.TotalMonedaBase) > 0.02m)
                         throw new InvalidOperationException($"Los tramos Cashea ({sumaTramos:0.00}) deben sumar el total de la factura ({venta.TotalMonedaBase:0.00} USD).");
 
-                    var pagadoCajaDirecto = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
-                    var pagadoTramoA = Math.Round(pagadoCajaDirecto + venta.TotalAplicadoAnticiposUSD, 2);
                     if (pagadoTramoA + 0.01m < venta.MontoInicialCasheaUSD)
                         throw new InvalidOperationException($"El pago en caja/anticipos ({pagadoTramoA:0.00} USD) es menor a la cuota inicial Cashea ({venta.MontoInicialCasheaUSD:0.00} USD).");
                     venta.MontoInicialPagadoUSD = pagadoCajaDirecto;
@@ -301,6 +336,7 @@ namespace Tyted.API.Services
                 else if (venta.EsVentaMixta)
                 {
                     venta.EsCredito = false;
+                    venta.FechaVencimiento ??= venta.FechaVenta.AddDays(15);
                     var pagadoCajaDirecto = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
                     var saldoMixtoUsd = Math.Round(venta.TotalMonedaBase - pagadoCajaDirecto - venta.TotalAplicadoAnticiposUSD, 2);
                     if (saldoMixtoUsd <= 0.01m)
@@ -441,6 +477,7 @@ namespace Tyted.API.Services
                     {
                         VentaId = venta.VentaId,
                         EmpresaId = venta.EmpresaId,
+                        ClienteDeudorId = venta.ClienteId,
                         TipoCartera = tipoCarteraMixta,
                         TasaOrigenBCV = venta.TasaDeCambio,
                         TasaUltimaRevaluacionBCV = venta.TasaDeCambio,
@@ -467,14 +504,14 @@ namespace Tyted.API.Services
                         EmpresaId = venta.EmpresaId,
                         VentaId = venta.VentaId,
                         TipoCartera = "CASHEA",
-                        ClienteDeudorId = configCashea?.ClienteCasheaId,
+                        ClienteDeudorId = venta.ClienteId,
                         TasaOrigenBCV = tasaT0,
                         TasaUltimaRevaluacionBCV = tasaT0,
                         SaldoRevaluadoBs = Math.Round(venta.MontoFinanciadoCasheaUSD * tasaT0, 2),
                         MontoTotalUSD = venta.MontoFinanciadoCasheaUSD,
                         SaldoPendienteUSD = venta.MontoFinanciadoCasheaUSD,
                         FechaEmision = venta.FechaVenta,
-                        FechaVencimiento = venta.FechaVenta.AddDays(21),
+                        FechaVencimiento = venta.FechaVencimiento ?? venta.FechaVenta.AddDays(15),
                         Estado = "Pendiente"
                     };
                     _context.CuentasPorCobrar.Add(cxcCashea);
@@ -562,7 +599,37 @@ namespace Tyted.API.Services
             if (fechaFin.HasValue)
                 query = query.Where(v => v.FechaVenta < fechaFin.Value.Date.AddDays(1));
 
-            return await query.OrderByDescending(v => v.FechaVenta).ToListAsync();
+            var lista = await query.OrderByDescending(v => v.FechaVenta).ToListAsync();
+            var ventaIds = lista.Select(v => v.VentaId).ToList();
+            if (ventaIds.Count > 0)
+            {
+                var saldosPorVenta = await _context.CuentasPorCobrar
+                    .AsNoTracking()
+                    .Where(c => c.VentaId.HasValue && ventaIds.Contains(c.VentaId.Value) && c.Estado != "Anulada")
+                    .GroupBy(c => c.VentaId!.Value)
+                    .Select(g => new { VentaId = g.Key, Saldo = g.Sum(x => x.SaldoPendienteUSD) })
+                    .ToDictionaryAsync(x => x.VentaId, x => x.Saldo);
+
+                foreach (var v in lista)
+                {
+                    if (v.IsAnulada)
+                    {
+                        v.EstadoCobro = "Anulada";
+                        continue;
+                    }
+                    if (saldosPorVenta.TryGetValue(v.VentaId, out var saldo))
+                    {
+                        v.SaldoPendienteCxCUSD = Math.Round(saldo, 2);
+                        v.EstadoCobro = saldo > 0.005m ? "Pendiente" : "Pagada";
+                    }
+                    else
+                    {
+                        v.SaldoPendienteCxCUSD = v.EsCredito ? v.TotalMonedaBase : 0m;
+                        v.EstadoCobro = v.EsCredito ? "Pendiente" : "Contado";
+                    }
+                }
+            }
+            return lista;
         }
 
         /// <summary>
@@ -1253,7 +1320,7 @@ namespace Tyted.API.Services
         private ReporteCajaDTO CalcularReporteCaja(List<Venta> ventas, DateTime fecha)
         {
             var ventasContado = ventas.Where(v => !v.EsCredito).ToList();
-            var ventasCredito = ventas.Where(v => v.EsCredito).ToList();
+            var ventasCredito = ventas.Where(v => v.EsCredito || v.EsVentaMixta || v.EsVentaCashea).ToList();
 
             return new ReporteCajaDTO
             {
@@ -1262,8 +1329,16 @@ namespace Tyted.API.Services
                 TotalVendidoUSD = ventas.Sum(v => v.TotalMonedaBase),
                 TotalVendidoVES = ventas.Sum(v => v.TotalMonedaExt),
 
-                TotalCreditoUSD = ventasCredito.Sum(v => v.TotalMonedaBase),
-                TotalCreditoVES = ventasCredito.Sum(v => v.TotalMonedaExt),
+                TotalCreditoUSD = Math.Round(
+                    ventas.Where(v => v.EsCredito).Sum(v => v.TotalMonedaBase)
+                    + ventas.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD)
+                    + ventas.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
+                        .Sum(v => Math.Max(0m, v.TotalMonedaBase - v.MontoInicialPagadoUSD - v.TotalAplicadoAnticiposUSD)), 2),
+                TotalCreditoVES = Math.Round(
+                    ventas.Where(v => v.EsCredito).Sum(v => v.TotalMonedaExt)
+                    + ventas.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD * v.TasaDeCambio)
+                    + ventas.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
+                        .Sum(v => Math.Max(0m, v.TotalMonedaExt - Math.Round(v.MontoInicialPagadoUSD * v.TasaDeCambio, 2) - v.TotalAplicadoAnticiposVES)), 2),
                 CantidadCredito = ventasCredito.Count,
 
                 MontoEfectivoUSD = ventasContado.SelectMany(v => v.Pagos)

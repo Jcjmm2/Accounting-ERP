@@ -1047,13 +1047,17 @@ export default function FacturacionClinica() {
           };
         });
 
+        const numeroOrdenCasheaLote = esCashea
+          ? (facturasPlanificadas.length > 1 ? `${numeroOrdenCashea.trim()}-${idx + 1}` : numeroOrdenCashea.trim())
+          : null;
+
         const payload = {
           clienteId: clienteSeleccionado.id,
           empresaId,
           usuario: user?.username || 'CAJA',
           esCredito,
           fechaVenta: new Date().toISOString(),
-          fechaVencimiento: esCredito ? new Date(Date.now() + 15 * 86400000).toISOString() : null,
+          fechaVencimiento: (esCredito || esMixto) ? new Date(Date.now() + 15 * 86400000).toISOString() : null,
           tipoMoneda: 'USD',
           tasaDia: num(tasa),
           tasaDeCambio: num(tasa),
@@ -1081,7 +1085,7 @@ export default function FacturacionClinica() {
           financiadorTipo: esMixto ? financiadorTipo : null,
           esVentaCashea: esCashea,
           planCasheaId: esCashea && planCasheaSel ? Number(planCasheaSel.id) : null,
-          numeroOrdenCashea: esCashea ? (facturasPlanificadas.length > 1 ? `${numeroOrdenCashea.trim()}-${idx + 1}` : numeroOrdenCashea.trim()) : null,
+          numeroOrdenCashea: numeroOrdenCasheaLote,
           montoInicialCasheaUSD: esCashea ? inicialRealLoteUSD : 0,
           montoFinanciadoCasheaUSD: esCashea ? financiadoLoteUSD : 0,
           aplicacionesAnticipo: aplicacionesLote,
@@ -1092,7 +1096,15 @@ export default function FacturacionClinica() {
         const r = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
         if (!r.ok) { const t = await r.text(); alert(`Error al registrar la factura ${idx + 1} de ${facturasPlanificadas.length} (Control ${controlAsignado}): ${t}`); return; }
         const ventaCreada = await r.json();
-        facturasEmitidas.push({ venta: ventaCreada, lote, controlAsignado });
+        facturasEmitidas.push({
+          venta: ventaCreada,
+          lote,
+          controlAsignado,
+          pagosLote,
+          aplicacionesLote,
+          financiadoLoteUSD: esCredito ? lote.totalBase : financiadoLoteUSD,
+          numeroOrdenCasheaLote
+        });
       }
 
       // Imprime todas las facturas independientes en un solo trabajo (1 hoja por factura).
@@ -1102,7 +1114,10 @@ export default function FacturacionClinica() {
         medicoTratanteNombre,
         cartaAval,
         cliente: clienteSeleccionado,
-        esCredito
+        esCredito,
+        esMixto,
+        esCashea,
+        financiadorTipo
       });
 
       // Auto-avanza el N° de control sugerido para la siguiente operación en caja.
@@ -1142,9 +1157,41 @@ export default function FacturacionClinica() {
       { key: 'honorario', titulo: 'HONORARIOS PROFESIONALES (Factura por Cuenta de Terceros Art. 10 L.I.V.A.)' }
     ];
 
-    const htmlHojas = listaEmitidas.map(({ venta, lote, controlAsignado }, idx) => {
+    const htmlHojas = listaEmitidas.map(({ venta, lote, controlAsignado, pagosLote = [], aplicacionesLote = [], financiadoLoteUSD = 0, numeroOrdenCasheaLote = null }, idx) => {
       const esUltimaHoja = idx === listaEmitidas.length - 1;
       const fechaEmision = new Date(venta.fechaVenta || Date.now()).toLocaleDateString('es-VE');
+      const formaPagoTxt = cab.esCredito
+        ? 'Crédito (15 días)'
+        : cab.esCashea
+          ? `Cashea · Orden ${numeroOrdenCasheaLote || venta.numeroOrdenCashea || 'S/N'}`
+          : cab.esMixto
+            ? `Mixto (${cab.financiadorTipo || 'PACIENTE'})`
+            : 'Contado';
+
+      const partesLeyenda = [];
+      for (const p of pagosLote) {
+        const metaM = infoMetodo(p.metodoPago);
+        const esUsd = metaM.moneda === 'USD';
+        const bancoObj = p.cuentaBancariaId ? cuentasBancarias.find((b) => Number(b.id) === Number(p.cuentaBancariaId)) : null;
+        const detalleBancoRef = [bancoObj?.banco, p.referencia ? `Ref. ${p.referencia}` : null].filter(Boolean).join(' · ');
+        const etiquetaCorta = metaM.label.replace(/\s*\([^)]*\)/g, '');
+        const montoFmt = esUsd ? `$${fmt2(p.montoMonedaBase)}` : `${fmtBs(p.montoMonedaExt)} Bs.`;
+        partesLeyenda.push(`${etiquetaCorta}${detalleBancoRef ? ` (${detalleBancoRef})` : ''}: ${montoFmt}`);
+      }
+      for (const a of aplicacionesLote) {
+        partesLeyenda.push(`Anticipo ANT-${a.anticipoPacienteId}: $${fmt2(a.montoUSD)}`);
+      }
+      if (num(financiadoLoteUSD) > 0.004) {
+        const finBs = fmtBs(num(financiadoLoteUSD) * tasaVal);
+        if (cab.esCashea) {
+          partesLeyenda.push(`Financiado Cashea (${numeroOrdenCasheaLote || venta.numeroOrdenCashea || 'Orden'}): $${fmt2(financiadoLoteUSD)} (${finBs} Bs.)`);
+        } else {
+          partesLeyenda.push(`Saldo CxC (${cab.financiadorTipo || 'PACIENTE'}): $${fmt2(financiadoLoteUSD)} (${finBs} Bs.)`);
+        }
+      }
+      const leyendaPagosHtml = partesLeyenda.length > 0
+        ? `<div class="leyenda-pagos"><b>Pagos / Liquidación:</b> ${partesLeyenda.join(' | ')}</div>`
+        : '';
 
       const cuerpoSecciones = secciones.map((sec) => {
         const itemsSec = lote.items.filter((l) => categoriaDe(l) === sec.key);
@@ -1189,7 +1236,7 @@ export default function FacturacionClinica() {
           <div class="cabecera-fiscal">
             <div class="fila-superior">
               <span><b>Factura N°:</b> ${venta.numeroFactura || ''}</span>
-              <span><b>Forma de pago:</b> ${cab.esCredito ? 'Crédito (15 días)' : 'Contado'}</span>
+              <span><b>Forma de pago:</b> ${formaPagoTxt}</span>
               <span><b>Fecha:</b> ${fechaEmision}</span>
             </div>
             <div><b>Cliente:</b> ${cab.cliente?.nombre || 'CLIENTE EVENTUAL'} &nbsp;|&nbsp; <b>RIF:</b> ${cab.cliente?.rif || 'N/A'}</div>
@@ -1241,6 +1288,7 @@ export default function FacturacionClinica() {
               <div>* Los montos de la factura en USD son calculados a la tasa de cambio establecida por el BCV: <b>${fmtBs(tasaVal)} Bs./USD</b>.</div>
               <div>* Para los pagos realizados en Bolívares, debe aplicarse la tasa oficial vigente el día del pago con sus respectivos ajustes (Art. 25 LIVA, Art. 51 RLIVA y Providencia SNAT/2011/0071 Art. 13 num. 14).</div>
               ${lote.contieneTerceros ? `<div>* Factura emitida por cuenta de terceros conforme al Art. 10 de la LIVA y Art. 4 de su Reglamento General.${esJuridico(cab.cliente?.rif) ? ' Sujeto a retención de ISLR (Decreto 1.808) a nombre y RIF del profesional beneficiario.' : ''}</div>` : ''}
+              ${leyendaPagosHtml}
             </div>
           </div>
         </div>`;
@@ -1278,6 +1326,7 @@ export default function FacturacionClinica() {
             .cuadro-totales td { font-size: 10px; font-variant-numeric: tabular-nums; }
             .clausulas { margin-top: 7px; font-size: 8.5px; line-height: 1.4; }
             .clausulas div + div { margin-top: 2px; }
+            .leyenda-pagos { margin-top: 4px; padding-top: 3px; border-top: 1px dotted #999; font-size: 7.5px; line-height: 1.25; color: #333; }
             @media print {
               html, body { width: 216mm; height: 279mm; margin: 0; }
               .hoja-factura { page-break-inside: avoid; }
@@ -1288,12 +1337,45 @@ export default function FacturacionClinica() {
         <body>${htmlHojas}</body>
       </html>`;
 
-    const w = window.open('', '_blank');
-    if (!w) { alert('El navegador bloqueó la impresión. Permita los popups.'); return; }
-    w.document.write(html);
-    w.document.close();
-    w.focus();
-    w.print();
+    // Elimina cualquier iframe de impresión anterior si quedó en el DOM
+    const idFrame = 'tyted-print-frame';
+    const framePrevio = document.getElementById(idFrame);
+    if (framePrevio) framePrevio.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = idFrame;
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const frameWin = iframe.contentWindow;
+    const frameDoc = frameWin?.document;
+    if (!frameWin || !frameDoc) {
+      iframe.remove();
+      alert('No se pudo inicializar el motor de impresión en el navegador.');
+      return;
+    }
+
+    const limpiarFrame = () => {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    };
+
+    frameDoc.open();
+    frameDoc.write(html);
+    frameDoc.close();
+
+    frameWin.onafterprint = limpiarFrame;
+
+    // Breve espera para asegurar que los estilos CSS y fuentes estén aplicados antes de imprimir
+    setTimeout(() => {
+      frameWin.focus();
+      frameWin.print();
+    }, 150);
   };
 
   // ATAJOS DE TECLADO
@@ -1500,10 +1582,31 @@ export default function FacturacionClinica() {
           </div>
 
           <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
-            <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
-              <button onClick={() => setCondicion('contado')} style={{ flex: 1, background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}>Contado</button>
-              <button onClick={() => setCondicion('mixto')} style={{ flex: 1, background: condicion === 'mixto' ? C.morado : C.panel2, color: condicion === 'mixto' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}>Mixto (Inicial / Cashea)</button>
-              <button onClick={() => setCondicion('credito')} style={{ flex: 1, background: condicion === 'credito' ? C.ambar : C.panel2, color: condicion === 'credito' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}>Crédito Total</button>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px', marginBottom: '8px' }}>
+              <button
+                onClick={() => { setCondicion('contado'); setFinanciadorTipo('PACIENTE'); }}
+                style={{ background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
+              >
+                Contado
+              </button>
+              <button
+                onClick={() => { setCondicion('mixto'); setFinanciadorTipo('CASHEA'); }}
+                style={{ background: (condicion === 'mixto' && financiadorTipo === 'CASHEA') ? C.morado : C.panel2, color: (condicion === 'mixto' && financiadorTipo === 'CASHEA') ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
+              >
+                🟣 Cashea
+              </button>
+              <button
+                onClick={() => { setCondicion('mixto'); setFinanciadorTipo('PACIENTE'); }}
+                style={{ background: (condicion === 'mixto' && financiadorTipo !== 'CASHEA') ? C.azul : C.panel2, color: (condicion === 'mixto' && financiadorTipo !== 'CASHEA') ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
+              >
+                Mixto / Seguro
+              </button>
+              <button
+                onClick={() => { setCondicion('credito'); setFinanciadorTipo('PACIENTE'); }}
+                style={{ background: condicion === 'credito' ? C.ambar : C.panel2, color: condicion === 'credito' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
+              >
+                Crédito Total
+              </button>
             </div>
 
             {anticiposDisponibles.length > 0 && condicion !== 'credito' && (
@@ -1546,12 +1649,16 @@ export default function FacturacionClinica() {
             )}
 
             {condicion === 'mixto' && (
-              <div style={{ background: C.panel2, border: '1px solid ' + C.morado, borderRadius: '8px', padding: '8px', marginBottom: '8px', fontSize: '0.74rem', display: 'grid', gap: '6px' }}>
-                <div style={{ fontWeight: 'bold', color: C.morado }}>💳 Venta Mixta (Inicial cobrada + Saldo a CxC)</div>
-                <select value={financiadorTipo} onChange={(e) => setFinanciadorTipo(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}>
-                  <option value="PACIENTE">CxC Cliente / Carta Aval / Seguro</option>
-                  <option value="CASHEA">🟣 Cashea (Factoring / Orden semanal)</option>
-                </select>
+              <div style={{ background: C.panel2, border: '1px solid ' + (financiadorTipo === 'CASHEA' ? C.morado : C.azul), borderRadius: '8px', padding: '8px', marginBottom: '8px', fontSize: '0.74rem', display: 'grid', gap: '6px' }}>
+                <div style={{ fontWeight: 'bold', color: financiadorTipo === 'CASHEA' ? C.morado : C.azul }}>
+                  {financiadorTipo === 'CASHEA' ? '🟣 Cesión Cashea (Inicial en Caja + Saldo a Cashea)' : '💳 Venta Mixta (Inicial cobrada + Saldo a CxC)'}
+                </div>
+                {financiadorTipo !== 'CASHEA' && (
+                  <select value={financiadorTipo} onChange={(e) => setFinanciadorTipo(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}>
+                    <option value="PACIENTE">CxC Cliente / Paciente</option>
+                    <option value="SEGURO">Aseguradora / Carta Aval</option>
+                  </select>
+                )}
                 {financiadorTipo === 'CASHEA' && (
                   <>
                     <select value={planCasheaId} onChange={(e) => setPlanCasheaId(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}>

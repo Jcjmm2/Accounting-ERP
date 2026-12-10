@@ -422,7 +422,10 @@ namespace Tyted.API.Controllers
                 .AsNoTracking()
                 .Include(c => c.Venta)
                 .ThenInclude(v => v!.Cliente)
-                .Where(c => c.EmpresaId == empresaId && c.Estado == "Pendiente");
+                .Where(c => c.EmpresaId == empresaId
+                    && c.Estado != "Pagada"
+                    && c.Estado != "Anulada"
+                    && (c.Estado == "Pendiente" || c.SaldoPendienteUSD > 0.005m));
 
             if (!string.IsNullOrWhiteSpace(tipoCartera))
                 query = query.Where(c => c.TipoCartera == tipoCartera);
@@ -451,7 +454,11 @@ namespace Tyted.API.Controllers
                     c.VentaId,
                     c.CompraId,
                     c.TipoCartera,
-                    c.ClienteDeudorId,
+                    Estado = c.SaldoPendienteUSD > 0.005m ? "Pendiente" : c.Estado,
+                    EsCredito = c.Venta?.EsCredito ?? false,
+                    EsVentaMixta = c.Venta?.EsVentaMixta ?? false,
+                    EsVentaCashea = c.Venta?.EsVentaCashea ?? false,
+                    ClienteDeudorId = c.ClienteDeudorId ?? c.Venta?.ClienteId,
                     c.OrdenCasheaId,
                     NumeroOrdenCashea = ord?.NumeroOrdenCashea,
                     NumeroFactura = c.Venta?.NumeroFactura ?? ord?.NumeroFactura,

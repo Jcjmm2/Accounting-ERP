@@ -411,4 +411,106 @@ public class TesoreriaClinicaTests
         Assert.Contains(asiento.Detalles, d => d.CuentaContableId == map["1.1.4.02"] && d.Debe == 100m);
         Assert.Contains(asiento.Detalles, d => d.CuentaContableId == map["1.1.1.1.01"] && d.Haber == 10000m);
     }
+
+    [Fact]
+    public async Task VentaClinicaCashea60ConInicial40YSinPlanPrevio_CreaCxCConClienteDeudorYOrdenCashea()
+    {
+        await using var context = CrearContexto();
+        var (map, bMercantilId, _, clienteId, idUni) = await SembrarBaseAsync(context);
+
+        Assert.Empty(await context.PlanesCashea.ToListAsync());
+
+        var sesion = new CajaSesion
+        {
+            EmpresaId = 1,
+            FechaApertura = new DateTime(2026, 12, 10, 8, 0, 0),
+            MontoAperturaUSD = 10m,
+            CuentaContableId = map["1.1.1.1.01"],
+            Usuario = "cajero1",
+            IsAbierta = true
+        };
+        context.CajaSesiones.Add(sesion);
+        await context.SaveChangesAsync();
+
+        var access = new EmpresaAccessService(context);
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        var bancosService = new BancosService(context);
+        var ventaService = new VentaService(context, new CorrelativoService(context), motor, bancosService);
+
+        var tasa = 938.40m;
+        var venta = await ventaService.RegistrarVentaAsync(new Venta
+        {
+            EmpresaId = 1,
+            ClienteId = clienteId,
+            CajaSesionId = sesion.Id,
+            Usuario = "cajero1",
+            FechaVenta = new DateTime(2026, 12, 10, 10, 30, 0),
+            TasaDeCambio = tasa,
+            EsCredito = false,
+            EsVentaMixta = true,
+            EsVentaCashea = true,
+            FinanciadorTipo = "CASHEA",
+            PlanCasheaId = null,
+            NumeroOrdenCashea = "CSH-000015",
+            MontoInicialCasheaUSD = 40.00m,
+            MontoFinanciadoCasheaUSD = 20.00m,
+            SubtotalMonedaBase = 60.00m,
+            TotalMonedaBase = 60.00m,
+            Detalles = new List<VentaDetalle>
+            {
+                new VentaDetalle
+                {
+                    CodigoProd = "QUIR-01", IdProductoUnidad = idUni, NombreUnidad = "Servicio", Cantidad = 1m,
+                    PrecioUnitarioMonedaBase = 60.00m, SubtotalLineaMonedaBase = 60.00m, TotalLineaMonedaBase = 60.00m
+                }
+            },
+            Pagos = new List<VentaPago>
+            {
+                new VentaPago
+                {
+                    MetodoPago = "TRANSFERENCIA",
+                    MontoMonedaBase = 40.00m,
+                    MontoMonedaExt = Math.Round(40.00m * tasa, 2),
+                    TasaDeCambio = tasa,
+                    CuentaBancariaId = bMercantilId,
+                    Referencia = "REF-40USD"
+                }
+            }
+        }, 1);
+
+        Assert.NotNull(venta.FechaVencimiento);
+        Assert.NotNull(venta.PlanCasheaId);
+        Assert.True(await context.PlanesCashea.AnyAsync(p => p.EmpresaId == 1 && p.Activo));
+
+        var cxc = await context.CuentasPorCobrar.SingleAsync(c => c.VentaId == venta.VentaId);
+        Assert.Equal(venta.ClienteId, cxc.ClienteDeudorId);
+        Assert.Equal(20.00m, cxc.SaldoPendienteUSD);
+        Assert.Equal("CASHEA", cxc.TipoCartera);
+        Assert.NotNull(cxc.OrdenCasheaId);
+        Assert.Equal("Pendiente", cxc.Estado);
+
+        var orden = await context.OrdenesCashea.SingleAsync(o => o.Id == cxc.OrdenCasheaId!.Value);
+        Assert.Equal("CSH-000015", orden.NumeroOrdenCashea);
+        Assert.Equal(20.00m, orden.MontoFinanciadoUSD);
+
+        // La consulta de pendientes (CxC) retorna esa factura incluso con EsCredito = false
+        var pagosCtrl = new PagosController(context, motor, access, bancosService)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = CrearUsuarioAdmin() } }
+        };
+        var resCxC = await pagosCtrl.GetCXCPendientes(1, null);
+        var okCxC = Assert.IsType<OkObjectResult>(resCxC);
+        var jsonCxC = JsonDocument.Parse(JsonSerializer.Serialize(okCxC.Value, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })).RootElement;
+        Assert.Equal(1, jsonCxC.GetArrayLength());
+        var itemCxC = jsonCxC[0];
+        Assert.Equal(venta.ClienteId, itemCxC.GetProperty("clienteDeudorId").GetInt32());
+        Assert.Equal(20.00m, itemCxC.GetProperty("saldoRestanteUSD").GetDecimal());
+        Assert.Equal("CASHEA", itemCxC.GetProperty("tipoCartera").GetString());
+
+        // El listado de ventas (ObtenerFiltradasAsync) marca EstadoCobro = Pendiente con SaldoPendienteCxCUSD = 20.00
+        var ventasListado = (await ventaService.ObtenerFiltradasAsync(null, null, 1, null)).ToList();
+        var vListada = Assert.Single(ventasListado, v => v.VentaId == venta.VentaId);
+        Assert.Equal("Pendiente", vListada.EstadoCobro);
+        Assert.Equal(20.00m, vListada.SaldoPendienteCxCUSD);
+    }
 }

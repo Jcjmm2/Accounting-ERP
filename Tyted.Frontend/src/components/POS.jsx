@@ -1485,7 +1485,15 @@ const ModalHistorialVentas = ({ isOpen, onClose, API_URL, notificar, empresaId }
                                     <td className="p-4 text-xs text-gray-500">{new Date(v.fechaVenta).toLocaleString()}</td>
                                     <td className="p-4 font-mono font-black text-blue-600">${v.totalMonedaBase.toFixed(2)}</td>
                                     <td className="p-4">
-                                        {v.isAnulada ? <span className="bg-red-100 text-red-600 px-2 py-1 rounded text-[10px] font-black">ANULADA</span> : <span className="bg-green-100 text-green-600 px-2 py-1 rounded text-[10px] font-black">ACTIVA</span>}
+                                        {v.isAnulada ? (
+                                            <span className="bg-red-100 text-red-600 px-2 py-1 rounded text-[10px] font-black">ANULADA</span>
+                                        ) : (v.estadoCobro === 'Pendiente' || Number(v.saldoPendienteCxCUSD) > 0) ? (
+                                            <span className="bg-amber-100 text-amber-800 px-2 py-1 rounded text-[10px] font-black">
+                                                PENDIENTE (${Number(v.saldoPendienteCxCUSD || v.totalMonedaBase).toFixed(2)})
+                                            </span>
+                                        ) : (
+                                            <span className="bg-green-100 text-green-600 px-2 py-1 rounded text-[10px] font-black">ACTIVA / PAGADA</span>
+                                        )}
                                     </td>
                                     <td className="p-4 text-center">
                                         {!v.isAnulada && <button onClick={() => handleAnular(v.ventaId, v.numeroFactura)} className="bg-red-600 text-white px-3 py-1.5 rounded-lg text-[10px] font-black hover:bg-red-700 shadow-sm">ANULAR</button>}
