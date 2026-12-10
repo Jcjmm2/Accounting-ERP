@@ -36,6 +36,12 @@ public class MappingContable
     /// LIVA / Art. 4 Reglamento). Cada médico puede sobrescribirla con su
     /// CuentaContablePasivo.</summary>
     public string HonorariosMedicosPorPagar { get; set; } = "2.1.1.1.08";
+    /// <summary>Pasivo "Anticipos de Pacientes / Clientes" (2.1.x): recibe depósitos previos a facturar.</summary>
+    public string AnticiposPacientes { get; set; } = "2.1.4.01";
+    /// <summary>Activo "Anticipo ISLR Retenido POS por Compensar" (1.1.x): retención descontada en lotes de punto de venta.</summary>
+    public string RetencionIslrPos { get; set; } = "1.1.4.02";
+    /// <summary>Gasto "Comisiones Bancarias" (5.x): comisiones cobradas al liquidar lotes POS o transferencias.</summary>
+    public string ComisionesBancarias { get; set; } = "5.1.2";
 }
 
 /// <summary>Respuesta del motor de asientos automáticos.</summary>
@@ -171,6 +177,20 @@ public class MotorAsientosAutomaticos
                 await ResolverCodigoCuentaAsync(venta.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
         }
 
+        CuentaContable? cuentaAnticipos = null;
+        if ((venta.TotalAplicadoAnticiposVES > 0m || venta.TotalAplicadoAnticiposUSD > 0m) && !esNotaCredito)
+        {
+            cuentaAnticipos = await BuscarCuentaActivaAsync(venta.EmpresaId,
+                await ResolverCodigoCuentaAsync(venta.EmpresaId, "ANTICIPOS_PACIENTES", _mapping.AnticiposPacientes), faltantes);
+        }
+
+        CuentaContable? cuentaCxcMixta = null;
+        if (venta.EsVentaMixta && !venta.EsVentaCashea && !venta.EsCredito && !esNotaCredito)
+        {
+            cuentaCxcMixta = await BuscarCuentaActivaAsync(venta.EmpresaId,
+                await ResolverCodigoCuentaAsync(venta.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
+        }
+
         var cuentaIngresos = await BuscarCuentaActivaAsync(venta.EmpresaId, codigoIngresos, faltantes);
         var cuentaIva = montoIva > 0m
             ? await BuscarCuentaActivaAsync(venta.EmpresaId,
@@ -284,19 +304,44 @@ public class MotorAsientosAutomaticos
         var lineas = new List<AsientoDetalle>();
         if (!esNotaCredito)
         {
-            // Venta normal: Debe Caja/CxC (total) | Venta Cashea: desdobla Tramo A (Caja) + Tramo B (CxC Cashea)
-            if (venta.EsVentaCashea && cuentaCxcCashea != null && venta.MontoFinanciadoCasheaUSD > 0m)
+            // Desdoblamiento contable al Debe (Anticipos Aplicados + Cashea / CxC Mixta + Caja/Banco)
+            var debeAnticipoBs = 0m;
+            if (cuentaAnticipos != null && (venta.TotalAplicadoAnticiposVES > 0m || venta.TotalAplicadoAnticiposUSD > 0m))
             {
-                var debeTramoABs = Math.Round(venta.MontoInicialCasheaUSD * tasaVenta, 2, MidpointRounding.AwayFromZero);
-                var debeTramoBBs = Math.Round(montoTotal - debeTramoABs, 2, MidpointRounding.AwayFromZero);
-                if (debeTramoABs > 0m)
-                    lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = debeTramoABs, Haber = 0m });
-                if (debeTramoBBs > 0m)
-                    lineas.Add(new AsientoDetalle { CuentaContableId = cuentaCxcCashea.Id, Debe = debeTramoBBs, Haber = 0m });
+                var anticipoCalculado = venta.TotalAplicadoAnticiposVES > 0m
+                    ? Math.Round(venta.TotalAplicadoAnticiposVES, 2, MidpointRounding.AwayFromZero)
+                    : Math.Round(venta.TotalAplicadoAnticiposUSD * tasaVenta, 2, MidpointRounding.AwayFromZero);
+                debeAnticipoBs = Math.Min(montoTotal, Math.Max(0m, anticipoCalculado));
+                if (debeAnticipoBs > 0m)
+                    lineas.Add(new AsientoDetalle { CuentaContableId = cuentaAnticipos.Id, Debe = debeAnticipoBs, Haber = 0m });
             }
-            else
+
+            var restanteBs = Math.Round(montoTotal - debeAnticipoBs, 2, MidpointRounding.AwayFromZero);
+            if (restanteBs > 0m)
             {
-                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = montoTotal, Haber = 0m });
+                if (venta.EsVentaCashea && cuentaCxcCashea != null && venta.MontoFinanciadoCasheaUSD > 0m)
+                {
+                    var debeTramoBBs = Math.Min(restanteBs, Math.Round(venta.MontoFinanciadoCasheaUSD * tasaVenta, 2, MidpointRounding.AwayFromZero));
+                    var debeTramoABs = Math.Round(restanteBs - debeTramoBBs, 2, MidpointRounding.AwayFromZero);
+                    if (debeTramoABs > 0m)
+                        lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = debeTramoABs, Haber = 0m });
+                    if (debeTramoBBs > 0m)
+                        lineas.Add(new AsientoDetalle { CuentaContableId = cuentaCxcCashea.Id, Debe = debeTramoBBs, Haber = 0m });
+                }
+                else if (venta.EsVentaMixta && cuentaCxcMixta != null)
+                {
+                    var inicialBs = Math.Round(Math.Max(0m, venta.MontoInicialPagadoUSD) * tasaVenta, 2, MidpointRounding.AwayFromZero);
+                    var debeCajaMixtaBs = Math.Min(restanteBs, inicialBs);
+                    var debeCxcMixtaBs = Math.Round(restanteBs - debeCajaMixtaBs, 2, MidpointRounding.AwayFromZero);
+                    if (debeCajaMixtaBs > 0m)
+                        lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = debeCajaMixtaBs, Haber = 0m });
+                    if (debeCxcMixtaBs > 0m)
+                        lineas.Add(new AsientoDetalle { CuentaContableId = cuentaCxcMixta.Id, Debe = debeCxcMixtaBs, Haber = 0m });
+                }
+                else
+                {
+                    lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = restanteBs, Haber = 0m });
+                }
             }
             if (montoBase > 0m)
             {
@@ -1377,11 +1422,14 @@ public class MotorAsientosAutomaticos
         DateTime fecha,
         string? referencia,
         string concepto,
-        int usuarioId = 1)
+        int usuarioId = 1,
+        decimal retencionIslrPosBs = 0m,
+        int? cuentaIslrPosId = null)
     {
         montoBrutoCajaBs = Math.Round(Math.Abs(montoBrutoCajaBs), 2, MidpointRounding.AwayFromZero);
         montoNetoBancoBs = Math.Round(Math.Abs(montoNetoBancoBs), 2, MidpointRounding.AwayFromZero);
         comisionBancariaBs = Math.Round(Math.Abs(comisionBancariaBs), 2, MidpointRounding.AwayFromZero);
+        retencionIslrPosBs = Math.Round(Math.Abs(retencionIslrPosBs), 2, MidpointRounding.AwayFromZero);
 
         if (montoBrutoCajaBs <= 0.005m)
             return new MotorAsientosResponse { Generada = false, Mensaje = "Sin monto que contabilizar." };
@@ -1418,7 +1466,30 @@ public class MotorAsientosAutomaticos
                     .FirstOrDefaultAsync(c => c.Id == cuentaComisionId.Value && c.EmpresaId == empresaId);
             }
             if (cuentaComision == null || !cuentaComision.Activa || !cuentaComision.EsMovimiento)
+            {
+                var codigoComision = await ResolverCodigoCuentaAsync(empresaId, "COMISIONES_BANCARIAS", _mapping.ComisionesBancarias);
+                cuentaComision = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.EmpresaId == empresaId && c.CodigoCuenta == codigoComision && c.Activa && c.EsMovimiento);
+            }
+            if (cuentaComision == null || !cuentaComision.Activa || !cuentaComision.EsMovimiento)
                 cuentaComision = await BuscarCuentaActivaAsync(empresaId, _mapping.Gastos, faltantes);
+        }
+
+        CuentaContable? cuentaIslrPos = null;
+        if (retencionIslrPosBs > 0.005m)
+        {
+            if (cuentaIslrPosId.HasValue && cuentaIslrPosId.Value > 0)
+            {
+                cuentaIslrPos = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == cuentaIslrPosId.Value && c.EmpresaId == empresaId);
+            }
+            if (cuentaIslrPos == null || !cuentaIslrPos.Activa || !cuentaIslrPos.EsMovimiento)
+            {
+                cuentaIslrPos = await BuscarCuentaActivaAsync(empresaId,
+                    await ResolverCodigoCuentaAsync(empresaId, "RETENCION_ISLR_POS", _mapping.RetencionIslrPos), faltantes);
+            }
         }
 
         if (cuentaBanco == null || cuentaCaja == null || faltantes.Count > 0)
@@ -1434,21 +1505,22 @@ public class MotorAsientosAutomaticos
         var periodo = await BuscarPeriodoAbiertoAsync(empresaId, fecha);
         var refTxt = referencia ?? string.Empty;
 
-        var totalDebe = montoNetoBancoBs + comisionBancariaBs;
+        var totalDebe = montoNetoBancoBs + comisionBancariaBs + retencionIslrPosBs;
         if (Math.Abs(totalDebe - montoBrutoCajaBs) > 0.01m)
         {
             return new MotorAsientosResponse
             {
                 Generada = false,
-                Mensaje = "El monto neto en banco más la comisión debe cuadrar con el monto bruto de caja.",
-                Advertencia = $"Descuadre Caja→Banco: Neto ({montoNetoBancoBs:0.00}) + Comisión ({comisionBancariaBs:0.00}) != Caja ({montoBrutoCajaBs:0.00})."
+                Mensaje = "El monto neto en banco más la comisión y retención ISLR debe cuadrar con el monto bruto de caja.",
+                Advertencia = $"Descuadre Caja→Banco: Neto ({montoNetoBancoBs:0.00}) + Comisión ({comisionBancariaBs:0.00}) + ISLR POS ({retencionIslrPosBs:0.00}) != Caja ({montoBrutoCajaBs:0.00})."
             };
         }
 
-        var detalles = new List<AsientoDetalle>
-        {
-            new() { CuentaContableId = cuentaBanco.Id, Debe = montoNetoBancoBs, Haber = 0m, Referencia = refTxt }
-        };
+        var detalles = new List<AsientoDetalle>();
+        if (montoNetoBancoBs > 0.005m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = cuentaBanco.Id, Debe = montoNetoBancoBs, Haber = 0m, Referencia = refTxt });
+        if (retencionIslrPosBs > 0.005m && cuentaIslrPos != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = cuentaIslrPos.Id, Debe = retencionIslrPosBs, Haber = 0m, Referencia = refTxt });
         if (comisionBancariaBs > 0.005m && cuentaComision != null)
             detalles.Add(new() { CuentaContableId = cuentaComision.Id, Debe = comisionBancariaBs, Haber = 0m, Referencia = refTxt });
 
@@ -1476,6 +1548,100 @@ public class MotorAsientosAutomaticos
             TotalDebe = totalDebe,
             TotalHaber = totalDebe,
             Mensaje = "Asiento Caja → Banco generado correctamente."
+        };
+    }
+
+    /// <summary>
+    /// Contabiliza un anticipo o depósito previo de paciente:
+    /// Debe: Banco Destino (si es directo sin caja abierta) o Caja Puente / Principal |
+    /// Haber: Anticipos de Pacientes (pasivo congelado a la tasa BCV del depósito).
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoAnticipoPacienteAsync(
+        AnticipoPaciente anticipo,
+        int usuarioId = 1,
+        int? cuentaCajaEspecificaId = null)
+    {
+        var tasa = anticipo.TasaDeCambio > 0m ? anticipo.TasaDeCambio : 1m;
+        var montoBs = anticipo.MontoVES > 0m
+            ? Math.Round(anticipo.MontoVES, 2, MidpointRounding.AwayFromZero)
+            : Math.Round(anticipo.MontoUSD * tasa, 2, MidpointRounding.AwayFromZero);
+
+        if (montoBs <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Anticipo sin monto en Bs para contabilizar." };
+
+        var faltantes = new List<string>();
+        CuentaContable? cuentaDebe = null;
+
+        if (!anticipo.CajaSesionId.HasValue && anticipo.CuentaBancariaId.HasValue)
+        {
+            var banco = await _context.CuentasBancarias
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.Id == anticipo.CuentaBancariaId.Value && b.EmpresaId == anticipo.EmpresaId);
+            if (banco != null)
+            {
+                cuentaDebe = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == banco.CuentaContableId && c.EmpresaId == anticipo.EmpresaId);
+            }
+        }
+
+        if ((cuentaDebe == null || !cuentaDebe.Activa || !cuentaDebe.EsMovimiento)
+            && cuentaCajaEspecificaId.HasValue && cuentaCajaEspecificaId.Value > 0)
+        {
+            cuentaDebe = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == cuentaCajaEspecificaId.Value && c.EmpresaId == anticipo.EmpresaId);
+        }
+
+        if (cuentaDebe == null || !cuentaDebe.Activa || !cuentaDebe.EsMovimiento)
+        {
+            cuentaDebe = await BuscarCuentaActivaAsync(anticipo.EmpresaId,
+                await ResolverCodigoCuentaAsync(anticipo.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
+        }
+
+        var cuentaHaber = await BuscarCuentaActivaAsync(anticipo.EmpresaId,
+            await ResolverCodigoCuentaAsync(anticipo.EmpresaId, "ANTICIPOS_PACIENTES", _mapping.AnticiposPacientes), faltantes);
+
+        if (cuentaDebe == null || cuentaHaber == null || faltantes.Count > 0)
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto para anticipo de paciente.",
+                Advertencia = "Faltan cuentas contables para anticipo: " + string.Join(", ", faltantes)
+            };
+        }
+
+        var periodo = await BuscarPeriodoAbiertoAsync(anticipo.EmpresaId, anticipo.Fecha);
+        var refTxt = string.IsNullOrWhiteSpace(anticipo.Referencia) ? $"ANT-{anticipo.Id}" : anticipo.Referencia.Trim();
+        var concepto = $"Anticipo paciente ({anticipo.Departamento}) · {anticipo.MetodoPago} Ref: {refTxt}";
+
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = anticipo.EmpresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = anticipo.Fecha,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = new List<AsientoDetalle>
+            {
+                new() { CuentaContableId = cuentaDebe.Id, Debe = montoBs, Haber = 0m, Referencia = refTxt },
+                new() { CuentaContableId = cuentaHaber.Id, Debe = 0m, Haber = montoBs, Referencia = refTxt }
+            }
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = montoBs,
+            TotalHaber = montoBs,
+            Mensaje = "Asiento de anticipo generado correctamente."
         };
     }
 

@@ -206,6 +206,7 @@ namespace Tyted.API.Services
             AsegurarCuentasRetenciones(context);
             AsegurarCuentaInventario(context);
             AsegurarCuentaHonorariosMedicos(context);
+            AsegurarCuentasTesoreria(context);
 
             context.SaveChanges();
         }
@@ -411,6 +412,46 @@ namespace Tyted.API.Services
             context.SaveChanges();
         }
 
+        private static void AsegurarCuentasTesoreria(TytedContext context)
+        {
+            var cuentasBase = new (string Codigo, string Nombre, string Tipo, string Naturaleza)[]
+            {
+                ("2.1.4.01", "Anticipos de Pacientes / Clientes", "Pasivo", "C"),
+                ("1.1.4.02", "Anticipo ISLR Retenido POS por Compensar", "Activo", "D")
+            };
+
+            foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
+            {
+                if (!context.CuentasContables.Any(c => c.EmpresaId == empresaId))
+                    continue;
+
+                var creadas = new List<CuentaContable>();
+                foreach (var (codigo, nombre, tipo, naturaleza) in cuentasBase)
+                {
+                    if (context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == codigo))
+                        continue;
+
+                    creadas.Add(new CuentaContable
+                    {
+                        EmpresaId = empresaId,
+                        CodigoCuenta = codigo,
+                        NombreCuenta = nombre,
+                        TipoCuenta = tipo,
+                        Naturaleza = naturaleza,
+                        EsMovimiento = true,
+                        Nivel = 5,
+                        Activa = true
+                    });
+                }
+
+                if (creadas.Count > 0)
+                {
+                    context.CuentasContables.AddRange(creadas);
+                    context.SaveChanges();
+                }
+            }
+        }
+
         private static void SembrarConceptosOperacionales(TytedContext context)
         {
             var semilla = new (string Nombre, string Tipo, string Cuenta)[]
@@ -446,7 +487,10 @@ namespace Tyted.API.Services
                 // asientos de retención (ISLR al emitir) y de pago de facturas
                 // (IVA retenido «al momento del pago»).
                 ("IVA_RETENCION", "SISTEMA", "2.1.5.01"),
-                ("HONORARIOS_MEDICOS_POR_PAGAR", "SISTEMA", "2.1.1.1.08")
+                ("HONORARIOS_MEDICOS_POR_PAGAR", "SISTEMA", "2.1.1.1.08"),
+                ("ANTICIPOS_PACIENTES", "SISTEMA", "2.1.4.01"),
+                ("RETENCION_ISLR_POS", "SISTEMA", "1.1.4.02"),
+                ("COMISIONES_BANCARIAS", "SISTEMA", "5.1.2")
             };
 
             var empresas = context.Empresa.Select(e => e.Id).ToList();

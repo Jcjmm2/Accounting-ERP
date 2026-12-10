@@ -59,6 +59,10 @@ namespace Tyted.API.Data
         public DbSet<LoteLiquidacionCashea> LotesLiquidacionCashea { get; set; } = default!;
         public DbSet<LoteCasheaDetalle> LotesCasheaDetalles { get; set; } = default!;
 
+        // --- TESORERÍA CLÍNICA: ANTICIPOS DE PACIENTES ---
+        public DbSet<AnticipoPaciente> AnticiposPacientes { get; set; } = default!;
+        public DbSet<VentaAnticipoAplicado> VentasAnticiposAplicados { get; set; } = default!;
+
         // --- VENTAS: PEDIDOS ---
         public DbSet<Pedido> Pedidos { get; set; } = default!;
         public DbSet<PedidoDetalle> PedidosDetalle { get; set; } = default!;
@@ -502,6 +506,39 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                     .WithMany(l => l.Detalles)
                     .HasForeignKey(d => d.LoteLiquidacionCasheaId)
                     .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            // --- TESORERÍA CLÍNICA: ANTICIPOS DE PACIENTES ---
+            modelBuilder.Entity<AnticipoPaciente>(entity =>
+            {
+                entity.HasIndex(a => new { a.EmpresaId, a.PacienteId, a.Estado });
+                entity.HasIndex(a => new { a.EmpresaId, a.Fecha });
+                entity.HasOne(a => a.Paciente)
+                    .WithMany()
+                    .HasForeignKey(a => a.PacienteId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(a => a.CuentaBancaria)
+                    .WithMany()
+                    .HasForeignKey(a => a.CuentaBancariaId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasOne(a => a.CajaSesion)
+                    .WithMany()
+                    .HasForeignKey(a => a.CajaSesionId)
+                    .OnDelete(DeleteBehavior.SetNull);
+            });
+
+            modelBuilder.Entity<VentaAnticipoAplicado>(entity =>
+            {
+                entity.HasIndex(va => new { va.EmpresaId, va.VentaId });
+                entity.HasIndex(va => new { va.EmpresaId, va.AnticipoPacienteId });
+                entity.HasOne(va => va.Venta)
+                    .WithMany()
+                    .HasForeignKey(va => va.VentaId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(va => va.AnticipoPaciente)
+                    .WithMany()
+                    .HasForeignKey(va => va.AnticipoPacienteId)
+                    .OnDelete(DeleteBehavior.Restrict);
             });
 
             // 3. CONFIGURACIÓN DE RELACIONES Y SEEDING (Omitido para brevedad, mantener igual)

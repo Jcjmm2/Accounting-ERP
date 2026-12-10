@@ -31,60 +31,98 @@ public class UnidadesMedidaController : ControllerBase
         return await _context.UnidadesMedida.ToListAsync();
     }
 
-        // POST: api/UnidadesMedida (Para crear GRAMO, KILO, etc.)
-        [HttpPost]
-        public async Task<ActionResult<UnidadMedida>> PostUnidad(UnidadMedida unidad)
+    private async Task ValidarGestionUnidadesAsync(int? empresaId)
+    {
+        if (empresaId.HasValue && empresaId.Value > 0)
         {
-            if (!await _access.EsAdminSistemaAsync(User))
-                return Forbid();
-            _context.UnidadesMedida.Add(unidad);
-            await _context.SaveChangesAsync();
-            return CreatedAtAction(nameof(GetUnidadesMedida), new { id = unidad.IdUnidad }, unidad);
+            await _access.ValidarAccesoYRolAsync(User, empresaId.Value, "AdminEmpresa", "AlmacenCompras");
+            return;
         }
 
-        // PUT: api/UnidadesMedida/5 (Modificar)
-        [HttpPut("{id}")]
-        public async Task<IActionResult> PutUnidad(int id, UnidadMedida unidad)
-        {
-            if (!await _access.EsAdminSistemaAsync(User))
-                return Forbid();
-            if (id != unidad.IdUnidad) return BadRequest();
+        if (await _access.EsAdminSistemaAsync(User))
+            return;
 
-            // REGLA: Verificar si la unidad ya está en uso en ProductosUnidad
-            bool tieneMovimientos = await _context.ProductosUnidad.AnyAsync(u => u.IdUnidad == id);
-            
-            if (tieneMovimientos)
+        var usuarioId = _access.GetUsuarioId(User)
+            ?? throw new ForbiddenAccessException("Token sin usuario válido.");
+
+        var empresasPermitidas = await _context.UsuariosEmpresas
+            .AsNoTracking()
+            .Where(ue => ue.UsuarioId == usuarioId && ue.Activo)
+            .Select(ue => ue.EmpresaId)
+            .ToListAsync();
+
+        foreach (var empId in empresasPermitidas)
+        {
+            var rol = await _access.ObtenerRolEfectivoAsync(User, empId);
+            if (string.Equals(rol, "AdminEmpresa", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rol, "AlmacenCompras", StringComparison.OrdinalIgnoreCase))
             {
-                return BadRequest("No se puede modificar la unidad porque ya está asociada a productos con precios y costos.");
+                return;
             }
-
-            _context.Entry(unidad).State = EntityState.Modified;
-            await _context.SaveChangesAsync();
-
-            return NoContent();
         }
 
-        // DELETE: api/UnidadesMedida/5 (Anular/Eliminar)
-        [HttpDelete("{id}")]
-        public async Task<IActionResult> DeleteUnidad(int id)
+        throw new ForbiddenAccessException("Solo AdministradorSistema, AdminEmpresa o AlmacenCompras pueden gestionar unidades de medida.");
+    }
+
+    // POST: api/UnidadesMedida (Para crear GRAMO, KILO, etc.)
+    [HttpPost]
+    public async Task<ActionResult<UnidadMedida>> PostUnidad([FromBody] UnidadMedida unidad, [FromQuery] int? empresaId = null)
+    {
+        await ValidarGestionUnidadesAsync(empresaId);
+        if (string.IsNullOrWhiteSpace(unidad?.NombreUnidad))
+            return BadRequest(new { message = "El nombre de la unidad es obligatorio." });
+
+        unidad.NombreUnidad = unidad.NombreUnidad.Trim().ToUpperInvariant();
+        if (await _context.UnidadesMedida.AnyAsync(u => u.NombreUnidad.ToUpper() == unidad.NombreUnidad))
+            return Conflict(new { message = $"La unidad {unidad.NombreUnidad} ya existe." });
+
+        _context.UnidadesMedida.Add(unidad);
+        await _context.SaveChangesAsync();
+        return CreatedAtAction(nameof(GetUnidadesMedida), new { id = unidad.IdUnidad, empresaId = empresaId ?? 1 }, unidad);
+    }
+
+    // PUT: api/UnidadesMedida/5 (Modificar)
+    [HttpPut("{id}")]
+    public async Task<IActionResult> PutUnidad(int id, [FromBody] UnidadMedida unidad, [FromQuery] int? empresaId = null)
+    {
+        await ValidarGestionUnidadesAsync(empresaId);
+        if (id != unidad.IdUnidad) return BadRequest();
+
+        // REGLA: Verificar si la unidad ya está en uso en ProductosUnidad
+        bool tieneMovimientos = await _context.ProductosUnidad.AnyAsync(u => u.IdUnidad == id);
+
+        if (tieneMovimientos)
         {
-            if (!await _access.EsAdminSistemaAsync(User))
-                return Forbid();
-            var unidad = await _context.UnidadesMedida.FindAsync(id);
-            if (unidad == null) return NotFound();
-
-            // REGLA: Verificar si tiene movimientos
-            bool tieneMovimientos = await _context.ProductosUnidad.AnyAsync(u => u.IdUnidad == id);
-
-            if (tieneMovimientos)
-            {
-                return BadRequest("No se puede eliminar la unidad. Está en uso en el inventario.");
-            }
-
-            _context.UnidadesMedida.Remove(unidad);
-            await _context.SaveChangesAsync();
-
-            return NoContent();
+            return BadRequest("No se puede modificar la unidad porque ya está asociada a productos con precios y costos.");
         }
+
+        unidad.NombreUnidad = (unidad.NombreUnidad ?? string.Empty).Trim().ToUpperInvariant();
+        _context.Entry(unidad).State = EntityState.Modified;
+        await _context.SaveChangesAsync();
+
+        return NoContent();
+    }
+
+    // DELETE: api/UnidadesMedida/5 (Anular/Eliminar)
+    [HttpDelete("{id}")]
+    public async Task<IActionResult> DeleteUnidad(int id, [FromQuery] int? empresaId = null)
+    {
+        await ValidarGestionUnidadesAsync(empresaId);
+        var unidad = await _context.UnidadesMedida.FindAsync(id);
+        if (unidad == null) return NotFound();
+
+        // REGLA: Verificar si tiene movimientos
+        bool tieneMovimientos = await _context.ProductosUnidad.AnyAsync(u => u.IdUnidad == id);
+
+        if (tieneMovimientos)
+        {
+            return BadRequest("No se puede eliminar la unidad. Está en uso en el inventario.");
+        }
+
+        _context.UnidadesMedida.Remove(unidad);
+        await _context.SaveChangesAsync();
+
+        return NoContent();
+    }
 }
 

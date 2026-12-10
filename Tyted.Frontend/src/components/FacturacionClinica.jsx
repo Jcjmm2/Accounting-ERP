@@ -24,8 +24,23 @@ const bEstilo = (bg) => ({
   padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem'
 });
 
-const METODOS = { efectivoUSD: 'EFECTIVO_USD', efectivoVES: 'EFECTIVO_VES', pagoMovil: 'PAGO_MOVIL', puntoVenta: 'PUNTO_VENTA', zelle: 'ZELLE' };
-const esMetodoUSD = (clave) => clave === 'efectivoUSD' || clave === 'zelle';
+const METODOS_LISTA = [
+  { codigo: 'EFECTIVO_USD', label: 'Efectivo USD ($)', moneda: 'USD', requiereBanco: false, requiereRef: false },
+  { codigo: 'EFECTIVO_VES', label: 'Efectivo Bs.', moneda: 'VES', requiereBanco: false, requiereRef: false },
+  { codigo: 'TRANSFERENCIA', label: 'Transferencia Bancaria (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: true },
+  { codigo: 'PAGO_MOVIL', label: 'Pago Móvil (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: true },
+  { codigo: 'PUNTO_VENTA', label: 'Punto de Venta (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: false },
+  { codigo: 'ZELLE', label: 'Zelle (USD $)', moneda: 'USD', requiereBanco: true, requiereRef: true }
+];
+const infoMetodo = (cod) => METODOS_LISTA.find((m) => m.codigo === cod) || METODOS_LISTA[0];
+const esMetodoUSD = (cod) => infoMetodo(cod).moneda === 'USD';
+const crearFilaPago = (metodoPago = 'EFECTIVO_USD', monto = '') => ({
+  uid: nuevoUid(),
+  metodoPago,
+  monto,
+  cuentaBancariaId: '',
+  referencia: ''
+});
 const esClienteEventual = (c) => {
   if (!c) return false;
   const rif = String(c.rif || '').trim().toUpperCase();
@@ -147,11 +162,8 @@ export default function FacturacionClinica() {
   const [conceptos, setConceptos] = useState([]);
   const [cuentasCaja, setCuentasCaja] = useState([]);
   const [cuentasBancarias, setCuentasBancarias] = useState([]);
-  const [pagosMeta, setPagosMeta] = useState({
-    pagoMovil: { cuentaBancariaId: '', referencia: '' },
-    puntoVenta: { cuentaBancariaId: '', referencia: '' },
-    zelle: { cuentaBancariaId: '', referencia: '' }
-  });
+  const [anticiposDisponibles, setAnticiposDisponibles] = useState([]);
+  const [anticiposAplicados, setAnticiposAplicados] = useState([]);
   const [cargando, setCargando] = useState(true);
 
   // --- cabecera clínica ---
@@ -181,11 +193,12 @@ export default function FacturacionClinica() {
 
   // --- carrito y liquidación ---
   const [carrito, setCarrito] = useState([]);
-  const [condicion, setCondicion] = useState('contado'); // 'contado' | 'credito' | 'cashea'
+  const [condicion, setCondicion] = useState('contado'); // 'contado' | 'mixto' | 'credito'
+  const [financiadorTipo, setFinanciadorTipo] = useState('PACIENTE'); // 'PACIENTE' | 'CASHEA' | 'SEGURO'
   const [planesCashea, setPlanesCashea] = useState([]);
   const [planCasheaId, setPlanCasheaId] = useState('');
   const [numeroOrdenCashea, setNumeroOrdenCashea] = useState('');
-  const [pagos, setPagos] = useState({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
+  const [pagosLista, setPagosLista] = useState(() => [crearFilaPago('EFECTIVO_USD', '')]);
   const [cuentaCajaId, setCuentaCajaId] = useState('');
 
   // --- búsqueda ---
@@ -440,15 +453,82 @@ export default function FacturacionClinica() {
   const ivaExt = round2(baseGravadaExt * 0.16);
   const totalExt = round2(subtotalExt + ivaExt);
 
-  const metodosActivos = Object.entries(pagos).filter(([, v]) => num(v) > 0).map(([k, v]) => ({ clave: k, valor: num(v) }));
-  const totalPagadoBase = metodosActivos.reduce((a, m) => a + (esMetodoUSD(m.clave) ? m.valor : (num(tasa) > 0 ? m.valor / num(tasa) : 0)), 0);
+  const pagosActivos = pagosLista.filter((p) => num(p.monto) > 0);
+  const totalPagosDirectosBase = round2(pagosActivos.reduce((a, r) => {
+    const val = num(r.monto);
+    return a + (esMetodoUSD(r.metodoPago) ? val : (num(tasa) > 0 ? val / num(tasa) : 0));
+  }, 0));
+  const totalAnticiposBase = round2(anticiposAplicados.reduce((a, x) => a + num(x.montoUSD), 0));
+  const totalPagadoBase = round2(totalPagosDirectosBase + totalAnticiposBase);
   // Partición reactiva en tiempo real mientras el cajero arma la cuenta.
   const facturasPlanificadas = particionarCarritoEnFacturas(carrito, categoriaDe, num(tasa), modoEmision === 'FORMA_LIBRE');
   const esControlValido = modoEmision === 'DIGITAL' || /^\d{2}-\d{6,8}$/.test(numeroControlInicial.trim());
   const planCasheaSel = planesCashea.find((p) => String(p.id) === String(planCasheaId)) || planesCashea[0] || null;
   const pctInicialCashea = planCasheaSel ? num(planCasheaSel.porcentajeInicial) : 40;
-  const montoInicialCasheaUSD = round2(totalBase * (pctInicialCashea / 100));
-  const montoFinanciadoCasheaUSD = round2(totalBase - montoInicialCasheaUSD);
+  const esMixto = condicion === 'mixto';
+  const esCashea = esMixto && financiadorTipo === 'CASHEA';
+  const montoInicialSugeridoCasheaUSD = round2(totalBase * (pctInicialCashea / 100));
+  const saldoFinanciadoMixtoUSD = esMixto ? round2(Math.max(0, totalBase - totalPagadoBase)) : 0;
+
+  useEffect(() => {
+    let activo = true;
+    const pid = Number(pacienteId || (!esJuridico(clienteFiscal?.rif) ? clienteFiscal?.id : 0) || 0);
+    if (!empresaId || !pid) {
+      setAnticiposDisponibles([]);
+      setAnticiposAplicados([]);
+      return () => { activo = false; };
+    }
+    fetch(`${API_URL}/Anticipos/disponibles?empresaId=${empresaId}&pacienteId=${pid}`, { headers: headers() })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data) => {
+        if (!activo) return;
+        const lista = Array.isArray(data) ? data : (data?.$values || []);
+        setAnticiposDisponibles(lista);
+      })
+      .catch(() => { if (activo) setAnticiposDisponibles([]); });
+    return () => { activo = false; };
+  }, [empresaId, pacienteId, clienteFiscal?.id]);
+
+  const agregarAnticipoAAplicar = (ant) => {
+    if (!ant) return;
+    if (anticiposAplicados.some((x) => x.anticipoPacienteId === ant.id)) return;
+    const restantePorCubrir = Math.max(0, round2(totalBase - totalPagadoBase));
+    const disponible = round2(ant.saldoDisponibleUSD);
+    const usarUsd = restantePorCubrir > 0 ? round2(Math.min(disponible, restantePorCubrir)) : disponible;
+    if (usarUsd <= 0) return;
+    const tasaOrig = num(ant.tasaDeCambio) > 0 ? num(ant.tasaDeCambio) : num(tasa);
+    const usarVes = Math.abs(usarUsd - disponible) <= 0.005 && num(ant.saldoDisponibleVES) > 0
+      ? round2(ant.saldoDisponibleVES)
+      : round2(usarUsd * tasaOrig);
+    setAnticiposAplicados((prev) => [
+      ...prev,
+      {
+        anticipoPacienteId: ant.id,
+        montoUSD: usarUsd,
+        montoVES: usarVes,
+        maxUSD: disponible,
+        maxVES: round2(ant.saldoDisponibleVES),
+        tasaDeCambio: tasaOrig,
+        referencia: ant.referencia || `ANT-${ant.id}`
+      }
+    ]);
+  };
+
+  const actualizarMontoAnticipo = (anticipoPacienteId, nuevoUsd) => {
+    const val = Math.max(0, num(nuevoUsd));
+    setAnticiposAplicados((prev) => prev.map((item) => {
+      if (item.anticipoPacienteId !== anticipoPacienteId) return item;
+      const clampedUsd = round2(Math.min(val, item.maxUSD));
+      const ves = Math.abs(clampedUsd - item.maxUSD) <= 0.005 && item.maxVES > 0
+        ? item.maxVES
+        : round2(clampedUsd * (item.tasaDeCambio || num(tasa)));
+      return { ...item, montoUSD: clampedUsd, montoVES: ves };
+    }));
+  };
+
+  const quitarAnticipoAplicado = (anticipoPacienteId) => {
+    setAnticiposAplicados((prev) => prev.filter((x) => x.anticipoPacienteId !== anticipoPacienteId));
+  };
 
   // =========================================================================
   // ALTA DE CLIENTE FISCAL (único modal)
@@ -654,33 +734,43 @@ export default function FacturacionClinica() {
     if (!cajaAbierta) { alert('La caja está cerrada. Abra el turno en Control de Caja antes de finalizar la venta.'); setMostrarControlCaja(true); return; }
     if (!(num(tasa) > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
     const esCredito = condicion === 'credito';
-    const esCashea = condicion === 'cashea';
     const clienteEventual = buscarClienteEventual();
     const clienteSeleccionado = clienteFiscal || clienteEventual;
     if (!clienteSeleccionado) {
       alert('No se encontró un Cliente Eventual (RIF V-00000000-0) en la empresa activa. Seleccione o cree el cliente fiscal antes de facturar.');
       return;
     }
-    if ((esCredito || esCashea) && (!clienteFiscal || esClienteEventual(clienteFiscal))) {
-      alert('Para Crédito o Cashea debe seleccionar un paciente/cliente fiscal registrado (no Cliente Eventual).');
+    if ((esCredito || esMixto) && (!clienteFiscal || esClienteEventual(clienteFiscal))) {
+      alert('Para Crédito o Modo Mixto debe seleccionar un paciente/cliente fiscal registrado (no Cliente Eventual).');
       return;
     }
     if (esCashea && !numeroOrdenCashea.trim()) {
       alert('Ingrese el N° de Orden Cashea para vincular la cesión de cartera.');
       return;
     }
-    const minimoExigibleCaja = esCashea ? montoInicialCasheaUSD : totalBase;
-    if (!esCredito && totalPagadoBase < minimoExigibleCaja - 0.005) {
-      alert(esCashea
-        ? `Pago insuficiente en caja para la cuota inicial Cashea ($${fmt2(montoInicialCasheaUSD)} USD).`
-        : 'Pago insuficiente.');
+    if (condicion === 'contado' && totalPagadoBase < totalBase - 0.005) {
+      alert('Pago insuficiente para facturar de contado.');
       return;
     }
-    if (!esCredito && cuentasBancarias.length > 0) {
-      for (const clave of ['puntoVenta', 'pagoMovil', 'zelle']) {
-        if (num(pagos[clave]) > 0 && !pagosMeta[clave]?.cuentaBancariaId) {
-          const etiqueta = clave === 'puntoVenta' ? 'Punto de Venta' : (clave === 'pagoMovil' ? 'Pago Móvil' : 'Zelle');
-          alert(`Seleccione el Banco / Punto de Venta receptor para ${etiqueta}.`);
+    if (esMixto) {
+      if (totalPagadoBase <= 0.005) {
+        alert('En modo Mixto debe cobrar una cuota inicial o aplicar un anticipo mayor a 0.');
+        return;
+      }
+      if (totalBase - totalPagadoBase <= 0.005) {
+        alert('El monto recibido ya cubre el 100% de la factura. Cambie a Contado.');
+        return;
+      }
+    }
+    if (!esCredito) {
+      for (const fila of pagosActivos) {
+        const metaMetodo = infoMetodo(fila.metodoPago);
+        if (metaMetodo.requiereBanco && cuentasBancarias.length > 0 && !fila.cuentaBancariaId) {
+          alert(`Seleccione el Banco / Punto de Venta receptor para ${metaMetodo.label}.`);
+          return;
+        }
+        if (metaMetodo.requiereRef && !String(fila.referencia || '').trim()) {
+          alert(`Ingrese el N° de Referencia obligatorio para ${metaMetodo.label}.`);
           return;
         }
       }
@@ -716,15 +806,49 @@ export default function FacturacionClinica() {
       }
     }
 
-    // Bolsas de pago disponibles en USD equivalente para asignar secuencialmente a cada factura.
-    const bolsaPagos = metodosActivos.map((m) => {
-      const esDolar = esMetodoUSD(m.clave);
-      const disponibleUsd = esDolar ? round2(m.valor) : round2(m.valor / num(tasa));
-      return { clave: m.clave, esDolar, disponibleUsd };
+    // Bolsas de anticipos y pagos disponibles en USD equivalente para repartir entre facturas.
+    const bolsaAnticipos = anticiposAplicados
+      .filter((a) => num(a.montoUSD) > 0)
+      .map((a) => ({
+        anticipoPacienteId: a.anticipoPacienteId,
+        disponibleUsd: round2(a.montoUSD),
+        disponibleVes: round2(a.montoVES),
+        tasaDeCambio: a.tasaDeCambio || num(tasa)
+      }));
+
+    const bolsaPagos = pagosActivos.map((p) => {
+      const esDolar = esMetodoUSD(p.metodoPago);
+      const val = num(p.monto);
+      const disponibleUsd = esDolar ? round2(val) : round2(val / num(tasa));
+      return {
+        metodoPago: p.metodoPago,
+        esDolar,
+        disponibleUsd,
+        cuentaBancariaId: p.cuentaBancariaId ? Number(p.cuentaBancariaId) : null,
+        referencia: String(p.referencia || '').trim() || null
+      };
     });
 
-    const emitirPagosParaLote = (montoObjetivoUsd) => {
+    const emitirAsignacionLote = (montoObjetivoUsd) => {
       let restante = round2(montoObjetivoUsd);
+      const apps = [];
+      for (const a of bolsaAnticipos) {
+        if (restante <= 0.004) break;
+        if (a.disponibleUsd <= 0.004) continue;
+        const tomarUsd = round2(Math.min(restante, a.disponibleUsd));
+        const tomarVes = Math.abs(tomarUsd - a.disponibleUsd) <= 0.005
+          ? a.disponibleVes
+          : round2(a.disponibleVes * (tomarUsd / a.disponibleUsd));
+        a.disponibleUsd = round2(a.disponibleUsd - tomarUsd);
+        a.disponibleVes = round2(Math.max(0, a.disponibleVes - tomarVes));
+        restante = round2(restante - tomarUsd);
+        apps.push({
+          anticipoPacienteId: a.anticipoPacienteId,
+          montoUSD: tomarUsd,
+          montoVES: tomarVes
+        });
+      }
+
       const asignados = [];
       for (const b of bolsaPagos) {
         if (restante <= 0.004) break;
@@ -732,32 +856,48 @@ export default function FacturacionClinica() {
         const tomarUsd = round2(Math.min(restante, b.disponibleUsd));
         b.disponibleUsd = round2(b.disponibleUsd - tomarUsd);
         restante = round2(restante - tomarUsd);
-        const meta = pagosMeta[b.clave];
         asignados.push({
-          metodoPago: METODOS[b.clave] || b.clave,
+          metodoPago: b.metodoPago,
           montoMonedaBase: tomarUsd,
           montoMonedaExt: round2(tomarUsd * num(tasa)),
           tasaDeCambio: b.esDolar ? 1 : num(tasa),
-          cuentaBancariaId: (b.clave !== 'efectivoUSD' && b.clave !== 'efectivoVES' && meta?.cuentaBancariaId) ? Number(meta.cuentaBancariaId) : null,
-          referencia: (b.clave !== 'efectivoUSD' && b.clave !== 'efectivoVES' && meta?.referencia?.trim()) ? meta.referencia.trim() : null
+          cuentaBancariaId: b.cuentaBancariaId,
+          referencia: b.referencia
         });
       }
-      return asignados;
+      return { apps, asignados };
     };
 
     setEnviando(true);
     const facturasEmitidas = [];
+    const ratioMixto = (esMixto && totalBase > 0) ? Math.min(1, totalPagadoBase / totalBase) : 1;
 
     try {
       for (let idx = 0; idx < facturasPlanificadas.length; idx++) {
         const lote = facturasPlanificadas[idx];
         const controlAsignado = modoEmision === 'FORMA_LIBRE' ? incrementarControl(numeroControlInicial, idx) : null;
 
-        const inicialLoteUSD = esCashea ? round2(lote.totalBase * (pctInicialCashea / 100)) : lote.totalBase;
-        const financiadoLoteUSD = esCashea ? round2(lote.totalBase - inicialLoteUSD) : 0;
-        const pagosLote = esCredito ? [] : emitirPagosParaLote(inicialLoteUSD);
+        const inicialObjetivoLote = esCredito
+          ? 0
+          : (esMixto ? round2(lote.totalBase * ratioMixto) : lote.totalBase);
+        const { apps: aplicacionesLote, asignados: pagosLote } = esCredito
+          ? { apps: [], asignados: [] }
+          : emitirAsignacionLote(inicialObjetivoLote);
+        const inicialRealLoteUSD = round2(
+          pagosLote.reduce((s, x) => s + num(x.montoMonedaBase), 0)
+          + aplicacionesLote.reduce((s, x) => s + num(x.montoUSD), 0)
+        );
+        const financiadoLoteUSD = esMixto ? round2(Math.max(0, lote.totalBase - inicialRealLoteUSD)) : 0;
         const metodosLote = pagosLote.map((p) => p.metodoPago);
-        const metodoPagoLote = esCredito ? 'CREDITO' : (esCashea ? 'CASHEA_MIXTO' : (metodosLote.length === 0 ? 'EFECTIVO_USD' : (metodosLote.length === 1 ? metodosLote[0] : 'MIXTO')));
+        const metodoPagoLote = esCredito
+          ? 'CREDITO'
+          : (esCashea
+            ? 'CASHEA_MIXTO'
+            : (esMixto
+              ? 'MIXTO'
+              : (metodosLote.length === 0
+                ? (aplicacionesLote.length > 0 ? 'ANTICIPO' : 'EFECTIVO_USD')
+                : (metodosLote.length === 1 ? metodosLote[0] : 'MIXTO'))));
 
         const tasaVal = num(tasa);
         const detallesPayload = lote.items.map((l) => {
@@ -824,11 +964,14 @@ export default function FacturacionClinica() {
           cuentaCajaId: (!esCredito && cuentaCajaId) ? Number(cuentaCajaId) : null,
           contieneTerceros: lote.contieneTerceros,
           formatoEmision: modoEmision,
+          esVentaMixta: esMixto,
+          financiadorTipo: esMixto ? financiadorTipo : null,
           esVentaCashea: esCashea,
           planCasheaId: esCashea && planCasheaSel ? Number(planCasheaSel.id) : null,
           numeroOrdenCashea: esCashea ? (facturasPlanificadas.length > 1 ? `${numeroOrdenCashea.trim()}-${idx + 1}` : numeroOrdenCashea.trim()) : null,
-          montoInicialCasheaUSD: inicialLoteUSD,
-          montoFinanciadoCasheaUSD: financiadoLoteUSD,
+          montoInicialCasheaUSD: esCashea ? inicialRealLoteUSD : 0,
+          montoFinanciadoCasheaUSD: esCashea ? financiadoLoteUSD : 0,
+          aplicacionesAnticipo: aplicacionesLote,
           pagos: pagosLote,
           detalles: detallesPayload
         };
@@ -859,14 +1002,12 @@ export default function FacturacionClinica() {
       setClienteFiscal(null);
       setPacienteId(''); setPaciente(''); setCedulaHistoria('');
       setMedicoTratanteId(''); setCartaAval('');
-      setPagos({ efectivoUSD: '', efectivoVES: '', pagoMovil: '', puntoVenta: '', zelle: '' });
+      setPagosLista([crearFilaPago('EFECTIVO_USD', '')]);
+      setAnticiposDisponibles([]);
+      setAnticiposAplicados([]);
       setCuentaCajaId('');
       setNumeroOrdenCashea('');
-      setPagosMeta({
-        pagoMovil: { cuentaBancariaId: '', referencia: '' },
-        puntoVenta: { cuentaBancariaId: '', referencia: '' },
-        zelle: { cuentaBancariaId: '', referencia: '' }
-      });
+      setFinanciadorTipo('PACIENTE');
       setCondicion('contado');
     } catch {
       alert('Error de conexión al registrar las facturas.');
@@ -1237,67 +1378,153 @@ export default function FacturacionClinica() {
 
           <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
             <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
-              <button onClick={() => setCondicion('contado')} style={{ flex: 1, background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.76rem' }}>Contado</button>
-              <button onClick={() => setCondicion('cashea')} style={{ flex: 1, background: condicion === 'cashea' ? C.morado : C.panel2, color: condicion === 'cashea' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.76rem' }}>🟣 Cashea</button>
-              <button onClick={() => setCondicion('credito')} style={{ flex: 1, background: condicion === 'credito' ? C.ambar : C.panel2, color: condicion === 'credito' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.76rem' }}>Crédito</button>
+              <button onClick={() => setCondicion('contado')} style={{ flex: 1, background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}>Contado</button>
+              <button onClick={() => setCondicion('mixto')} style={{ flex: 1, background: condicion === 'mixto' ? C.morado : C.panel2, color: condicion === 'mixto' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}>Mixto (Inicial / Cashea)</button>
+              <button onClick={() => setCondicion('credito')} style={{ flex: 1, background: condicion === 'credito' ? C.ambar : C.panel2, color: condicion === 'credito' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}>Crédito Total</button>
             </div>
 
-            {condicion === 'cashea' && (
+            {anticiposDisponibles.length > 0 && condicion !== 'credito' && (
+              <div style={{ background: '#0f2922', border: '1px solid ' + C.verde, borderRadius: '8px', padding: '8px', marginBottom: '8px', fontSize: '0.74rem' }}>
+                <div style={{ fontWeight: 'bold', color: C.verde, marginBottom: '4px' }}>
+                  💰 Anticipos disponibles del paciente: ${fmt2(anticiposDisponibles.reduce((s, a) => s + num(a.saldoDisponibleUSD), 0))} USD
+                </div>
+                {anticiposDisponibles.map((ant) => {
+                  const aplicado = anticiposAplicados.find((x) => x.anticipoPacienteId === ant.id);
+                  return (
+                    <div key={ant.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', padding: '4px 0', borderTop: '1px dashed rgba(52,211,153,0.25)' }}>
+                      <div>
+                        <b>ANT-{ant.id}</b> · {ant.departamento} ({ant.metodoPago})<br />
+                        <span style={{ color: C.mute, fontSize: '0.68rem' }}>
+                          Disp: ${fmt2(ant.saldoDisponibleUSD)} USD (Bs. {fmtBs(ant.saldoDisponibleVES)} @ {num(ant.tasaDeCambio).toFixed(2)})
+                        </span>
+                      </div>
+                      {!aplicado ? (
+                        <button onClick={() => agregarAnticipoAAplicar(ant)} style={{ ...bEstilo(C.verde), padding: '4px 8px', fontSize: '0.7rem' }}>
+                          ⚡ Aplicar
+                        </button>
+                      ) : (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max={ant.saldoDisponibleUSD}
+                            value={aplicado.montoUSD}
+                            onChange={(e) => actualizarMontoAnticipo(ant.id, e.target.value)}
+                            style={{ ...inputEstilo, width: '76px', padding: '3px 6px', fontSize: '0.72rem' }}
+                          />
+                          <button onClick={() => quitarAnticipoAplicado(ant.id)} style={{ background: 'transparent', color: C.rojo, border: 'none', cursor: 'pointer', fontWeight: 'bold' }}>✕</button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {condicion === 'mixto' && (
               <div style={{ background: C.panel2, border: '1px solid ' + C.morado, borderRadius: '8px', padding: '8px', marginBottom: '8px', fontSize: '0.74rem', display: 'grid', gap: '6px' }}>
-                <div style={{ fontWeight: 'bold', color: C.morado }}>🟣 Cesión / Factoring Indexado (Tramo A + Tramo B)</div>
-                <select value={planCasheaId} onChange={(e) => setPlanCasheaId(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}>
-                  {planesCashea.length === 0 && <option value="">Plan Base 40% Inicial / 60% Cashea</option>}
-                  {planesCashea.map((p) => (
-                    <option key={p.id} value={p.id}>{p.nombre} ({num(p.porcentajeInicial)}% / {num(p.porcentajeFinanciado)}%)</option>
-                  ))}
+                <div style={{ fontWeight: 'bold', color: C.morado }}>💳 Venta Mixta (Inicial cobrada + Saldo a CxC)</div>
+                <select value={financiadorTipo} onChange={(e) => setFinanciadorTipo(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}>
+                  <option value="PACIENTE">CxC Cliente / Carta Aval / Seguro</option>
+                  <option value="CASHEA">🟣 Cashea (Factoring / Orden semanal)</option>
                 </select>
-                <input
-                  value={numeroOrdenCashea}
-                  onChange={(e) => setNumeroOrdenCashea(e.target.value.toUpperCase())}
-                  placeholder="N° Orden Cashea * (ej: CSH-90421)"
-                  style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}
-                />
+                {financiadorTipo === 'CASHEA' && (
+                  <>
+                    <select value={planCasheaId} onChange={(e) => setPlanCasheaId(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}>
+                      {planesCashea.length === 0 && <option value="">Plan Base Cashea</option>}
+                      {planesCashea.map((p) => (
+                        <option key={p.id} value={p.id}>{p.nombre} ({num(p.porcentajeInicial)}% sugerido)</option>
+                      ))}
+                    </select>
+                    <input
+                      value={numeroOrdenCashea}
+                      onChange={(e) => setNumeroOrdenCashea(e.target.value.toUpperCase())}
+                      placeholder="N° Orden Cashea * (ej: CSH-90421)"
+                      style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}
+                    />
+                    <div style={{ fontSize: '0.7rem', color: C.mute }}>
+                      Cuota inicial sugerida ({pctInicialCashea}%): <b>${fmt2(montoInicialSugeridoCasheaUSD)} USD</b> (puede cobrar cualquier inicial real)
+                    </div>
+                  </>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: C.verde }}>
-                  <span>Tramo A (Inicial Caja {pctInicialCashea}%):</span>
-                  <b>${fmt2(montoInicialCasheaUSD)} ({fmtBs(montoInicialCasheaUSD * num(tasa))} Bs)</b>
+                  <span>Inicial cobrada hoy (pagos + anticipos):</span>
+                  <b>${fmt2(totalPagadoBase)} ({fmtBs(totalPagadoBase * num(tasa))} Bs)</b>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: C.morado }}>
-                  <span>Tramo B (Subrogado a Cashea):</span>
-                  <b>${fmt2(montoFinanciadoCasheaUSD)} USD</b>
+                  <span>Saldo enviado a CxC ({financiadorTipo}):</span>
+                  <b>${fmt2(saldoFinanciadoMixtoUSD)} ({fmtBs(saldoFinanciadoMixtoUSD * num(tasa))} Bs)</b>
                 </div>
               </div>
             )}
 
             {condicion !== 'credito' ? (
               <>
-                {[['efectivoUSD', 'Efectivo USD ($)'], ['efectivoVES', 'Efectivo Bs.'], ['pagoMovil', 'Pago Móvil (Bs)'], ['puntoVenta', 'Punto de Venta (Bs)'], ['zelle', 'Zelle (USD $)']].map(([k, lbl]) => {
-                  const esElectronico = ['pagoMovil', 'puntoVenta', 'zelle'].includes(k);
-                  const montoVal = num(pagos[k]);
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                  <span style={{ fontSize: '0.72rem', color: C.mute, fontWeight: 'bold' }}>Formas de Pago Recibidas</span>
+                  <button
+                    type="button"
+                    onClick={() => setPagosLista((prev) => [...prev, crearFilaPago('TRANSFERENCIA', '')])}
+                    style={{ ...bEstilo(C.azul), padding: '3px 8px', fontSize: '0.7rem' }}
+                  >
+                    + Agregar pago
+                  </button>
+                </div>
+
+                {pagosLista.map((fila) => {
+                  const metaMetodo = infoMetodo(fila.metodoPago);
+                  const esUsd = metaMetodo.moneda === 'USD';
+                  const montoVal = num(fila.monto);
                   return (
-                    <div key={k} style={{ marginBottom: '6px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <label style={{ flex: 1, fontSize: '0.72rem', color: C.mute }}>{lbl}</label>
-                        <input type="number" step="0.01" min="0" value={pagos[k]} onChange={(e) => setPagos((p) => ({ ...p, [k]: e.target.value }))} style={{ ...inputEstilo, width: '120px' }} placeholder="0.00" />
+                    <div key={fila.uid} style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px', marginBottom: '6px', display: 'grid', gap: '5px' }}>
+                      <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+                        <select
+                          value={fila.metodoPago}
+                          onChange={(e) => setPagosLista((prev) => prev.map((x) => x.uid === fila.uid ? { ...x, metodoPago: e.target.value, cuentaBancariaId: '', referencia: '' } : x))}
+                          style={{ ...inputEstilo, flex: 1, padding: '5px', fontSize: '0.74rem' }}
+                        >
+                          {METODOS_LISTA.map((m) => <option key={m.codigo} value={m.codigo}>{m.label}</option>)}
+                        </select>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={fila.monto}
+                          onChange={(e) => setPagosLista((prev) => prev.map((x) => x.uid === fila.uid ? { ...x, monto: e.target.value } : x))}
+                          placeholder={esUsd ? 'USD 0.00' : 'Bs. 0.00'}
+                          style={{ ...inputEstilo, width: '105px', padding: '5px', fontSize: '0.76rem', textAlign: 'right' }}
+                        />
+                        {pagosLista.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setPagosLista((prev) => prev.filter((x) => x.uid !== fila.uid))}
+                            style={{ background: 'transparent', color: C.rojo, border: 'none', cursor: 'pointer', fontWeight: 'bold', padding: '0 4px' }}
+                            title="Quitar fila"
+                          >✕</button>
+                        )}
                       </div>
-                      {k === 'zelle' && montoVal > 0 && num(tasa) > 0 && (
-                        <div style={{ textAlign: 'right', fontSize: '0.68rem', color: C.azul, marginTop: '2px' }}>
-                          ≈ {fmtBs(montoVal * num(tasa))} Bs. (tasa {fmtBs(num(tasa))})
+
+                      {montoVal > 0 && num(tasa) > 0 && (
+                        <div style={{ textAlign: 'right', fontSize: '0.68rem', color: C.azul }}>
+                          {esUsd ? `≈ ${fmtBs(montoVal * num(tasa))} Bs.` : `≈ $${fmt2(montoVal / num(tasa))} USD`}
                         </div>
                       )}
-                      {esElectronico && montoVal > 0 && (
-                        <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '6px', padding: '6px', marginTop: '4px', display: 'grid', gap: '4px' }}>
+
+                      {metaMetodo.requiereBanco && (
+                        <div style={{ display: 'grid', gap: '4px' }}>
                           {cuentasBancarias.length > 0 && (
                             <select
-                              value={pagosMeta[k]?.cuentaBancariaId || ''}
-                              onChange={(e) => setPagosMeta((m) => ({ ...m, [k]: { ...m[k], cuentaBancariaId: e.target.value } }))}
+                              value={fila.cuentaBancariaId}
+                              onChange={(e) => setPagosLista((prev) => prev.map((x) => x.uid === fila.uid ? { ...x, cuentaBancariaId: e.target.value } : x))}
                               style={{ ...inputEstilo, width: '100%', padding: '4px 6px', fontSize: '0.72rem' }}
                             >
                               <option value="">
-                                {k === 'puntoVenta' ? '— Seleccione Punto de Venta / Banco * —' : '— Seleccione Banco Receptor * —'}
+                                {fila.metodoPago === 'PUNTO_VENTA' ? '— Seleccione Punto de Venta / Banco * —' : '— Seleccione Banco Receptor * —'}
                               </option>
                               {cuentasBancarias
-                                .filter((b) => k === 'zelle' ? b.moneda === 'USD' : b.moneda === 'VES')
-                                .concat(cuentasBancarias.filter((b) => (k === 'zelle' ? b.moneda !== 'USD' : b.moneda !== 'VES')))
+                                .filter((b) => esUsd ? b.moneda === 'USD' : b.moneda === 'VES')
+                                .concat(cuentasBancarias.filter((b) => (esUsd ? b.moneda !== 'USD' : b.moneda !== 'VES')))
                                 .map((b) => (
                                   <option key={b.id} value={b.id}>
                                     {b.banco} ({b.tipoCuenta} · {b.moneda})
@@ -1306,9 +1533,9 @@ export default function FacturacionClinica() {
                             </select>
                           )}
                           <input
-                            value={pagosMeta[k]?.referencia || ''}
-                            onChange={(e) => setPagosMeta((m) => ({ ...m, [k]: { ...m[k], referencia: e.target.value } }))}
-                            placeholder={k === 'puntoVenta' ? 'Voucher / Ref. (opcional)' : 'N° Referencia (opcional)'}
+                            value={fila.referencia}
+                            onChange={(e) => setPagosLista((prev) => prev.map((x) => x.uid === fila.uid ? { ...x, referencia: e.target.value } : x))}
+                            placeholder={metaMetodo.requiereRef ? 'N° de Referencia * (obligatorio)' : 'Voucher / Lote POS (opcional)'}
                             style={{ ...inputEstilo, width: '100%', padding: '4px 6px', fontSize: '0.72rem' }}
                           />
                         </div>
@@ -1316,6 +1543,14 @@ export default function FacturacionClinica() {
                     </div>
                   );
                 })}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', marginTop: '4px', padding: '4px 2px', borderTop: '1px solid ' + C.border }}>
+                  <span style={{ color: C.mute }}>Total aplicado + recibido:</span>
+                  <b style={{ color: totalPagadoBase >= totalBase - 0.005 ? C.verde : C.ambar }}>
+                    ${fmt2(totalPagadoBase)} USD ({fmtBs(totalPagadoBase * num(tasa))} Bs.)
+                  </b>
+                </div>
+
                 <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Cuenta Caja Puente (1.1.1.1.*)</label>
                 <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
                   <option value="">— Caja predefinida (1.1.1.1.01) —</option>

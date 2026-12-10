@@ -780,6 +780,7 @@ namespace Tyted.API.Controllers
                     g.Key.Moneda,
                     g.Key.CuentaBancariaSugeridaId,
                     g.Key.BancoSugerido,
+                    SugiereIndividual = g.Key.MetodoPago is "TRANSFERENCIA" or "PAGO_MOVIL" or "ZELLE",
                     Cantidad = g.Count(),
                     TotalUSD = Math.Round(g.Sum(x => x.MontoUSD), 2),
                     TotalVES = Math.Round(g.Sum(x => x.MontoVES), 2),
@@ -788,6 +789,9 @@ namespace Tyted.API.Controllers
                     {
                         x.Id,
                         x.Fecha,
+                        x.MetodoPago,
+                        x.Moneda,
+                        x.CuentaBancariaSugeridaId,
                         x.OrigenModulo,
                         x.OrigenId,
                         x.Referencia,
@@ -915,10 +919,14 @@ namespace Tyted.API.Controllers
                         : montoLiquidarMonedaBanco;
 
                     var comisionBs = Math.Round(Math.Max(0m, lote.ComisionBancariaBs), 2);
-                    if (comisionBs >= brutoCajaBs)
-                        return BadRequest(new { message = "La comisión bancaria no puede ser mayor o igual al monto liquidado." });
+                    var retencionIslrPosBs = Math.Round(Math.Max(0m, lote.RetencionIslrPosBs), 2);
+                    if ((comisionBs + retencionIslrPosBs) >= brutoCajaBs)
+                        return BadRequest(new { message = "La suma de comisión bancaria y retención ISLR POS no puede ser mayor o igual al monto liquidado." });
 
-                    var netoBancoBs = Math.Round(brutoCajaBs - comisionBs, 2);
+                    if (lote.LiquidarComoIndividuales && sobranteMonedaBanco > 0.01m)
+                        return BadRequest(new { message = "La aprobación 1 a 1 requiere liquidar el monto completo de las transferencias seleccionadas." });
+
+                    var netoBancoBs = Math.Round(brutoCajaBs - comisionBs - retencionIslrPosBs, 2);
                     var netoEnMonedaBanco = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
                         ? Math.Round(netoBancoBs / tasaRef, 2)
                         : netoBancoBs;
@@ -926,8 +934,9 @@ namespace Tyted.API.Controllers
                     var tipoMovBanco = metodoPrincipal switch
                     {
                         "PUNTO_VENTA" => "CIERRE_LOTE_POS",
-                        "PAGO_MOVIL" => "CONSOLIDADO_PAGO_MOVIL",
-                        "ZELLE" => "CONSOLIDADO_ZELLE",
+                        "TRANSFERENCIA" => "TRANSFERENCIA_CAJA",
+                        "PAGO_MOVIL" => lote.LiquidarComoIndividuales ? "PAGO_MOVIL_INDIVIDUAL" : "CONSOLIDADO_PAGO_MOVIL",
+                        "ZELLE" => lote.LiquidarComoIndividuales ? "ZELLE_INDIVIDUAL" : "CONSOLIDADO_ZELLE",
                         _ => "DEPOSITO_CAJA"
                     };
 
@@ -947,10 +956,72 @@ namespace Tyted.API.Controllers
                         fechaLiq,
                         refTxt,
                         conceptoFinal,
-                        usuarioId);
+                        usuarioId,
+                        retencionIslrPosBs,
+                        lote.CuentaIslrPosId);
 
                     if (!asientoRes.Generada)
                         throw new InvalidOperationException(asientoRes.Advertencia ?? asientoRes.Mensaje);
+
+                    if (lote.LiquidarComoIndividuales)
+                    {
+                        foreach (var mc in movs)
+                        {
+                            var brutoMcBs = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                                ? Math.Round(mc.MontoUSD * tasaRef, 2)
+                                : (mc.MontoVES > 0m ? Math.Round(mc.MontoVES, 2) : Math.Round(mc.MontoUSD * tasaRef, 2));
+                            var prop = brutoCajaBs > 0m ? brutoMcBs / brutoCajaBs : 0m;
+                            var comMc = Math.Round(comisionBs * prop, 2);
+                            var islrMc = Math.Round(retencionIslrPosBs * prop, 2);
+                            var netoMcBs = Math.Round(brutoMcBs - comMc - islrMc, 2);
+                            var netoMcCta = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                                ? Math.Round(netoMcBs / tasaRef, 2)
+                                : netoMcBs;
+
+                            var movInd = await _bancos.RegistrarMovimientoAutomaticoAsync(
+                                dto.EmpresaId,
+                                banco.Id,
+                                banco.CuentaContableId,
+                                asientoRes.AsientoId,
+                                fechaLiq,
+                                "INGRESO",
+                                tipoMovBanco,
+                                string.IsNullOrWhiteSpace(mc.Referencia) ? refTxt : mc.Referencia.Trim(),
+                                mc.Concepto ?? conceptoFinal,
+                                mc.OrigenModulo ?? "CAJA",
+                                mc.OrigenId ?? mc.Id,
+                                netoMcBs,
+                                tasaRef,
+                                netoMcCta,
+                                saveChanges: true);
+
+                            if (movInd != null)
+                            {
+                                movInd.ComisionBancariaBs = comMc;
+                                movInd.RetencionIslrPosBs = islrMc;
+                            }
+
+                            mc.EstadoLiquidacion = "LIQUIDADO_BANCO";
+                            mc.MovimientoBancarioId = movInd?.Id;
+                            mc.AsientoLiquidacionId = asientoRes.AsientoId;
+
+                            resultados.Add(new
+                            {
+                                metodoPago = mc.MetodoPago,
+                                cantidadMovimientos = 1,
+                                banco = banco.Banco,
+                                movimientoBancarioId = movInd?.Id,
+                                referencia = movInd?.Referencia,
+                                asientoId = asientoRes.AsientoId,
+                                montoBanco = netoMcCta,
+                                comisionBancariaBs = comMc,
+                                retencionIslrPosBs = islrMc,
+                                moneda = banco.Moneda
+                            });
+                        }
+                        await _context.SaveChangesAsync();
+                        continue;
+                    }
 
                     var movBanco = await _bancos.RegistrarMovimientoAutomaticoAsync(
                         dto.EmpresaId,
@@ -969,6 +1040,12 @@ namespace Tyted.API.Controllers
                         netoEnMonedaBanco,
                         saveChanges: true);
 
+                    if (movBanco != null)
+                    {
+                        movBanco.ComisionBancariaBs = comisionBs;
+                        movBanco.RetencionIslrPosBs = retencionIslrPosBs;
+                    }
+
                     foreach (var mc in movs)
                     {
                         mc.EstadoLiquidacion = "LIQUIDADO_BANCO";
@@ -986,6 +1063,8 @@ namespace Tyted.API.Controllers
                         movimientoBancarioId = movBanco?.Id,
                         asientoId = asientoRes.AsientoId,
                         montoBanco = netoEnMonedaBanco,
+                        comisionBancariaBs = comisionBs,
+                        retencionIslrPosBs = retencionIslrPosBs,
                         moneda = banco.Moneda
                     });
                 }
@@ -1002,6 +1081,338 @@ namespace Tyted.API.Controllers
                 await transaction.RollbackAsync();
                 return BadRequest(new { message = ex.Message });
             }
+        }
+
+        [HttpGet("reporte-caja-diaria")]
+        public async Task<IActionResult> GetReporteCajaDiaria(
+            [FromQuery] int empresaId,
+            [FromQuery] DateTime? fechaInicio = null,
+            [FromQuery] DateTime? fechaFin = null)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            var inicio = (fechaInicio ?? DateHelper.GetVenezuelaTime()).Date;
+            var finIncl = (fechaFin ?? inicio).Date;
+            if (finIncl < inicio) finIncl = inicio;
+            var finExcl = finIncl.AddDays(1);
+
+            var ventas = await _context.Ventas
+                .AsNoTracking()
+                .Include(v => v.Cliente)
+                .Include(v => v.Pagos)
+                .Where(v => v.EmpresaId == empresaId
+                    && v.FechaVenta >= inicio
+                    && v.FechaVenta < finExcl
+                    && (v.Origen == null || v.Origen != "Fiscal"))
+                .OrderBy(v => v.FechaVenta)
+                .ThenBy(v => v.VentaId)
+                .ToListAsync();
+
+            var ventasVigentes = ventas.Where(v => !v.IsAnulada).ToList();
+
+            var anticipos = await _context.AnticiposPacientes
+                .AsNoTracking()
+                .Include(a => a.Paciente)
+                .Include(a => a.CuentaBancaria)
+                .Where(a => a.EmpresaId == empresaId
+                    && a.Estado != "ANULADO"
+                    && a.Fecha >= inicio
+                    && a.Fecha < finExcl)
+                .OrderBy(a => a.Fecha)
+                .ThenBy(a => a.Id)
+                .ToListAsync();
+
+            var tasaDia = ventasVigentes.OrderByDescending(v => v.FechaVenta).Select(v => v.TasaDeCambio).FirstOrDefault();
+            if (tasaDia <= 0m)
+                tasaDia = anticipos.OrderByDescending(a => a.Fecha).Select(a => a.TasaDeCambio).FirstOrDefault();
+            if (tasaDia <= 0m)
+            {
+                tasaDia = await _context.TasaDeCambio
+                    .AsNoTracking()
+                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                        && (t.EmpresaId == empresaId || t.EmpresaId == null))
+                    .OrderByDescending(t => t.EmpresaId == empresaId)
+                    .ThenByDescending(t => t.FechaVigencia)
+                    .Select(t => t.Tasa)
+                    .FirstOrDefaultAsync();
+            }
+
+            var cuadroPacientes = new List<object>();
+            decimal totalFacturadoBs = 0m;
+            decimal totalRecibidoBs = 0m;
+            decimal anticiposRecibidosHoyBs = 0m;
+            decimal anticiposAplicadosHoyBs = 0m;
+            decimal saldoEnviadoACxCBs = 0m;
+
+            foreach (var v in ventasVigentes)
+            {
+                var tasaV = v.TasaDeCambio > 0m ? v.TasaDeCambio : (tasaDia > 0m ? tasaDia : 1m);
+                var pagos = v.Pagos ?? new List<VentaPago>();
+
+                decimal SumExt(params string[] tokens) => Math.Round(
+                    pagos.Where(p => tokens.Any(t => p.MetodoPago.ToUpperInvariant().Contains(t)))
+                         .Sum(p => p.MontoMonedaExt > 0m ? p.MontoMonedaExt : Math.Round(p.MontoMonedaBase * tasaV, 2)), 2);
+                decimal SumUsd(params string[] tokens) => Math.Round(
+                    pagos.Where(p => tokens.Any(t => p.MetodoPago.ToUpperInvariant().Contains(t)))
+                         .Sum(p => p.MontoMonedaBase), 2);
+
+                var transferencia = SumExt("TRANSFERENCIA");
+                var pagoMovil = SumExt("PAGO_MOVIL");
+                var efectivoBs = SumExt("EFECTIVO_VES");
+                var debitoPos = SumExt("PUNTO_VENTA", "PUNTO_BDV", "PUNTO_BANCAMIGA");
+                var cashUsd = SumUsd("EFECTIVO_USD", "METAL");
+                var cashEquivBs = SumExt("EFECTIVO_USD", "METAL");
+                var zelleUsd = SumUsd("ZELLE");
+                var zelleEquivBs = SumExt("ZELLE");
+                var anticipoAplicado = Math.Round(v.TotalAplicadoAnticiposVES, 2);
+
+                var recibidoHoy = Math.Round(transferencia + pagoMovil + efectivoBs + debitoPos + cashEquivBs + zelleEquivBs, 2);
+                var facturadoBs = v.TotalMonedaExt > 0m
+                    ? Math.Round(v.TotalMonedaExt, 2)
+                    : Math.Round(v.TotalMonedaBase * tasaV, 2);
+
+                var cxcBs = 0m;
+                if (v.EsCredito || v.EsVentaMixta || v.EsVentaCashea)
+                    cxcBs = Math.Max(0m, Math.Round(facturadoBs - recibidoHoy - anticipoAplicado, 2));
+
+                var difBs = Math.Round(facturadoBs - recibidoHoy, 2);
+                var difUsd = tasaV > 0m ? Math.Round(difBs / tasaV, 2) : 0m;
+
+                totalFacturadoBs += facturadoBs;
+                totalRecibidoBs += recibidoHoy;
+                anticiposAplicadosHoyBs += anticipoAplicado;
+                saldoEnviadoACxCBs += cxcBs;
+
+                var obs = new List<string>();
+                if (v.EsVentaCashea) obs.Add($"Cashea ({v.NumeroOrdenCashea ?? "Orden"})");
+                else if (v.EsVentaMixta) obs.Add($"Mixta ({v.FinanciadorTipo ?? "CxC"})");
+                else if (v.EsCredito) obs.Add("Crédito / Carta Aval");
+                if (anticipoAplicado > 0m) obs.Add($"Aplica anticipo Bs. {anticipoAplicado:N2}");
+
+                cuadroPacientes.Add(new
+                {
+                    tipoOperacion = "FACTURA",
+                    fecha = v.FechaVenta,
+                    departamento = v.Usuario ?? "Caja",
+                    paciente = v.Cliente?.Nombre ?? "Cliente",
+                    rif = v.Cliente?.Rif ?? "",
+                    numeroFactura = v.NumeroFactura,
+                    numeroControl = v.NumeroControl,
+                    transferencia = Math.Round(transferencia + pagoMovil, 2),
+                    transferenciaSolo = transferencia,
+                    pagoMovil,
+                    efectivoBs,
+                    anticipoAplicado,
+                    debitoPos,
+                    creditoPos = 0m,
+                    cashUsd,
+                    cashEquivBs,
+                    zelleUsd,
+                    zelleEquivBs,
+                    cxc = cxcBs,
+                    recibidoBs = recibidoHoy,
+                    facturadoBs,
+                    diferenciaBs = difBs,
+                    diferenciaUsd = difUsd,
+                    tasaBCV = tasaV,
+                    observacion = string.Join(" · ", obs)
+                });
+            }
+
+            foreach (var a in anticipos)
+            {
+                var montoVes = a.MontoVES > 0m ? Math.Round(a.MontoVES, 2) : Math.Round(a.MontoUSD * a.TasaDeCambio, 2);
+                var montoUsd = Math.Round(a.MontoUSD, 2);
+
+                decimal transf = a.MetodoPago == "TRANSFERENCIA" ? montoVes : 0m;
+                decimal pm = a.MetodoPago == "PAGO_MOVIL" ? montoVes : 0m;
+                decimal efBs = a.MetodoPago == "EFECTIVO_VES" ? montoVes : 0m;
+                decimal pos = a.MetodoPago == "PUNTO_VENTA" ? montoVes : 0m;
+                decimal cashUsd = a.MetodoPago == "EFECTIVO_USD" ? montoUsd : 0m;
+                decimal cashBs = a.MetodoPago == "EFECTIVO_USD" ? montoVes : 0m;
+                decimal zelleUsd = a.MetodoPago == "ZELLE" ? montoUsd : 0m;
+                decimal zelleBs = a.MetodoPago == "ZELLE" ? montoVes : 0m;
+
+                totalRecibidoBs += montoVes;
+                anticiposRecibidosHoyBs += montoVes;
+
+                cuadroPacientes.Add(new
+                {
+                    tipoOperacion = "ANTICIPO",
+                    fecha = a.Fecha,
+                    departamento = a.Departamento ?? "ADMISION",
+                    paciente = a.Paciente?.Nombre ?? "Paciente",
+                    rif = a.Paciente?.Rif ?? "",
+                    numeroFactura = $"ANT-{a.Id}",
+                    numeroControl = a.Referencia,
+                    transferencia = Math.Round(transf + pm, 2),
+                    transferenciaSolo = transf,
+                    pagoMovil = pm,
+                    efectivoBs = efBs,
+                    anticipoAplicado = 0m,
+                    debitoPos = pos,
+                    creditoPos = 0m,
+                    cashUsd,
+                    cashEquivBs = cashBs,
+                    zelleUsd,
+                    zelleEquivBs = zelleBs,
+                    cxc = 0m,
+                    recibidoBs = montoVes,
+                    facturadoBs = 0m,
+                    diferenciaBs = -montoVes,
+                    diferenciaUsd = -montoUsd,
+                    tasaBCV = a.TasaDeCambio,
+                    observacion = string.IsNullOrWhiteSpace(a.Observacion)
+                        ? $"Anticipo {a.Departamento} ({a.Estado})"
+                        : $"Anticipo {a.Departamento}: {a.Observacion}"
+                });
+            }
+
+            // Cuadro 2: Relación Bancaria y Custodia del Día
+            var movsCajaDia = await _context.MovimientosCaja
+                .AsNoTracking()
+                .Include(m => m.CuentaBancariaSugerida)
+                .Where(m => m.EmpresaId == empresaId
+                    && m.Tipo == "INGRESO"
+                    && m.EstadoLiquidacion != "ANULADO"
+                    && m.Fecha >= inicio
+                    && m.Fecha < finExcl)
+                .OrderBy(m => m.Fecha)
+                .ThenBy(m => m.Id)
+                .ToListAsync();
+
+            var movsBancoIdsDeCaja = movsCajaDia
+                .Where(mc => mc.MovimientoBancarioId.HasValue)
+                .Select(mc => mc.MovimientoBancarioId!.Value)
+                .Distinct()
+                .ToList();
+
+            var movsBancoDia = await _context.MovimientosBancarios
+                .AsNoTracking()
+                .Include(m => m.CuentaBancaria)
+                .Where(m => m.EmpresaId == empresaId
+                    && m.Tipo == "INGRESO"
+                    && m.EstadoConciliacion != "ANULADO"
+                    && ((m.Fecha >= inicio && m.Fecha < finExcl)
+                        || movsBancoIdsDeCaja.Contains(m.Id)))
+                .OrderBy(m => m.Fecha)
+                .ThenBy(m => m.Id)
+                .ToListAsync();
+
+            var cuadroBancos = new List<object>();
+
+            foreach (var mb in movsBancoDia)
+            {
+                var esPos = (mb.TipoMovimiento ?? "").Contains("POS", StringComparison.OrdinalIgnoreCase);
+                var esTransfPm = (mb.TipoMovimiento ?? "").Contains("TRANSFER", StringComparison.OrdinalIgnoreCase)
+                    || (mb.TipoMovimiento ?? "").Contains("PAGO_MOVIL", StringComparison.OrdinalIgnoreCase)
+                    || (mb.OrigenModulo is "VENTA" or "ANTICIPO");
+                var esZelle = (mb.TipoMovimiento ?? "").Contains("ZELLE", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(mb.CuentaBancaria?.TipoCuenta, "ZELLE", StringComparison.OrdinalIgnoreCase);
+                var esCashUsd = !esZelle && string.Equals(mb.CuentaBancaria?.Moneda, "USD", StringComparison.OrdinalIgnoreCase);
+
+                var montoNetoBs = Math.Round(mb.MontoBs, 2);
+                cuadroBancos.Add(new
+                {
+                    origen = "BANCO_LIQUIDADO",
+                    fecha = mb.Fecha,
+                    referencia = mb.Referencia ?? "S/R",
+                    banco = mb.CuentaBancaria != null ? $"{mb.CuentaBancaria.Banco} · {mb.CuentaBancaria.NumeroCuenta}" : "Banco",
+                    efectivoBs = (!esPos && !esTransfPm && !esZelle && !esCashUsd) ? montoNetoBs : 0m,
+                    cashUsd = (esCashUsd || esZelle) ? Math.Round(mb.MontoMonedaCuenta, 2) : 0m,
+                    tarjetasBs = esPos ? Math.Round(montoNetoBs + mb.ComisionBancariaBs + mb.RetencionIslrPosBs, 2) : 0m,
+                    transferenciaBs = esTransfPm && !esZelle ? montoNetoBs : 0m,
+                    comisionBancariaBs = Math.Round(mb.ComisionBancariaBs, 2),
+                    retencionIslrPosBs = Math.Round(mb.RetencionIslrPosBs, 2),
+                    totalBs = montoNetoBs,
+                    estado = mb.EstadoConciliacion
+                });
+            }
+
+            var pendientesCaja = movsCajaDia.Where(m => m.EstadoLiquidacion != "LIQUIDADO_BANCO").ToList();
+            // Canales bancarios 1 a 1 aún en caja puente
+            foreach (var mc in pendientesCaja.Where(m => m.MetodoPago is "TRANSFERENCIA" or "PAGO_MOVIL" or "ZELLE"))
+            {
+                var esZelle = mc.MetodoPago == "ZELLE";
+                cuadroBancos.Add(new
+                {
+                    origen = "CAJA_PUENTE_1A1",
+                    fecha = mc.Fecha,
+                    referencia = mc.Referencia ?? "S/R",
+                    banco = mc.CuentaBancariaSugerida != null
+                        ? $"{mc.CuentaBancariaSugerida.Banco} · {mc.CuentaBancariaSugerida.NumeroCuenta} (Pend. Despacho)"
+                        : $"Caja Puente ({mc.MetodoPago})",
+                    efectivoBs = 0m,
+                    cashUsd = esZelle ? Math.Round(mc.MontoUSD, 2) : 0m,
+                    tarjetasBs = 0m,
+                    transferenciaBs = !esZelle ? Math.Round(mc.MontoVES, 2) : 0m,
+                    comisionBancariaBs = 0m,
+                    retencionIslrPosBs = 0m,
+                    totalBs = Math.Round(mc.MontoVES, 2),
+                    estado = mc.EstadoLiquidacion
+                });
+            }
+
+            // Canales de gaveta / lote aún en custodia de caja
+            foreach (var grp in pendientesCaja
+                .Where(m => m.MetodoPago is not ("TRANSFERENCIA" or "PAGO_MOVIL" or "ZELLE"))
+                .GroupBy(m => new { Fecha = m.Fecha.Date, m.MetodoPago }))
+            {
+                var isPos = grp.Key.MetodoPago.Contains("PUNTO");
+                var isUsd = grp.Key.MetodoPago.Contains("USD") || grp.Key.MetodoPago.Contains("METAL");
+                var isVes = grp.Key.MetodoPago == "EFECTIVO_VES";
+                var totalVesGrp = Math.Round(grp.Sum(x => x.MontoVES), 2);
+                cuadroBancos.Add(new
+                {
+                    origen = "CAJA_CUSTODIA",
+                    fecha = grp.Key.Fecha,
+                    referencia = $"{grp.Count()} ops",
+                    banco = $"Custodia Caja · {grp.Key.MetodoPago}",
+                    efectivoBs = isVes ? totalVesGrp : 0m,
+                    cashUsd = isUsd ? Math.Round(grp.Sum(x => x.MontoUSD), 2) : 0m,
+                    tarjetasBs = isPos ? totalVesGrp : 0m,
+                    transferenciaBs = 0m,
+                    comisionBancariaBs = 0m,
+                    retencionIslrPosBs = 0m,
+                    totalBs = totalVesGrp,
+                    estado = "EN_CUSTODIA"
+                });
+            }
+
+            var diferenciaConciliacionBs = Math.Round(
+                totalFacturadoBs - totalRecibidoBs - saldoEnviadoACxCBs - anticiposAplicadosHoyBs + anticiposRecibidosHoyBs, 2);
+
+            var controles = ventas.Where(v => !string.IsNullOrWhiteSpace(v.NumeroControl)).Select(v => v.NumeroControl!).ToList();
+
+            return Ok(new
+            {
+                resumenEjecutivo = new
+                {
+                    fechaInicio = inicio,
+                    fechaFin = finIncl,
+                    tasaDia = Math.Round(tasaDia, 4),
+                    totalFacturadoBs = Math.Round(totalFacturadoBs, 2),
+                    totalRecibidoBs = Math.Round(totalRecibidoBs, 2),
+                    anticiposRecibidosHoyBs = Math.Round(anticiposRecibidosHoyBs, 2),
+                    anticiposAplicadosHoyBs = Math.Round(anticiposAplicadosHoyBs, 2),
+                    saldoEnviadoACxCBs = Math.Round(saldoEnviadoACxCBs, 2),
+                    diferenciaConciliacionBs
+                },
+                cuadroPacientes,
+                cuadroBancos,
+                correlativos = new
+                {
+                    facturaInicial = ventas.FirstOrDefault()?.NumeroFactura,
+                    facturaFinal = ventas.LastOrDefault()?.NumeroFactura,
+                    controlInicial = controles.FirstOrDefault(),
+                    controlFinal = controles.LastOrDefault(),
+                    cantidadEmitidas = ventasVigentes.Count,
+                    cantidadAnuladas = ventas.Count(v => v.IsAnulada)
+                }
+            });
         }
     }
 
@@ -1021,6 +1432,9 @@ namespace Tyted.API.Controllers
         public decimal? MontoLiquidarCuenta { get; set; }
         public decimal ComisionBancariaBs { get; set; } = 0m;
         public int? CuentaComisionId { get; set; }
+        public decimal RetencionIslrPosBs { get; set; } = 0m;
+        public int? CuentaIslrPosId { get; set; }
+        public bool LiquidarComoIndividuales { get; set; } = false;
         public string? Concepto { get; set; }
     }
 

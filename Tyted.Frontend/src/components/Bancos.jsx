@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useContext } from 'react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
 import { ConfigContext } from '../Context/ConfigContext';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -47,6 +50,13 @@ export default function Bancos() {
     const [selMovId, setSelMovId] = useState(null);
     const [selExtId, setSelExtId] = useState(null);
     const [ajusteCuentaId, setAjusteCuentaId] = useState('');
+
+    // Reporte Diario de Caja y Bancos (Reemplazo Excel)
+    const hoyISO = new Date().toISOString().split('T')[0];
+    const [repFechaInicio, setRepFechaInicio] = useState(hoyISO);
+    const [repFechaFin, setRepFechaFin] = useState(hoyISO);
+    const [reporteDiario, setReporteDiario] = useState(null);
+    const [cargandoReporte, setCargandoReporte] = useState(false);
 
     const getAuthHeaders = (json = true) => {
         const h = { 'Authorization': `Bearer ${localStorage.getItem('token')}` };
@@ -108,7 +118,9 @@ export default function Bancos() {
                         cuentaBancariaDestinoId: g.cuentaBancariaSugeridaId ? String(g.cuentaBancariaSugeridaId) : '',
                         referenciaLote: '',
                         montoLiquidarCuenta: String(esUsd ? num(g.totalUSD) : num(g.totalVES)),
-                        comisionBancariaBs: ''
+                        comisionBancariaBs: '',
+                        retencionIslrPosBs: '',
+                        liquidarComoIndividuales: Boolean(g.sugiereIndividual)
                     };
                 });
                 setCajaForms(init);
@@ -118,10 +130,13 @@ export default function Bancos() {
         }
     };
 
-    const liquidarGrupoCaja = async (g, key) => {
+    const liquidarGrupoCaja = async (g, key, itemUnico = null) => {
         const f = cajaForms[key] || {};
-        if (!f.cuentaBancariaDestinoId) { alert('Seleccione la cuenta bancaria destino.'); return; }
-        if (num(f.montoLiquidarCuenta) <= 0) { alert('Indique un monto válido a liquidar.'); return; }
+        const bancoDestino = itemUnico?.cuentaBancariaSugeridaId || f.cuentaBancariaDestinoId;
+        if (!bancoDestino) { alert('Seleccione la cuenta bancaria destino.'); return; }
+        const esUsd = g.moneda === 'USD' || g.metodoPago === 'EFECTIVO_USD' || g.metodoPago === 'ZELLE';
+        const montoItem = itemUnico ? (esUsd ? num(itemUnico.montoUSD) : num(itemUnico.montoVES)) : num(f.montoLiquidarCuenta);
+        if (montoItem <= 0) { alert('Indique un monto válido a liquidar.'); return; }
         try {
             const res = await fetch(`${API_URL}/Bancos/liquidar-caja`, {
                 method: 'POST',
@@ -131,11 +146,17 @@ export default function Bancos() {
                     fecha: new Date().toISOString(),
                     tasaDeCambio: num(tasa) || 1,
                     lotes: [{
-                        movimientoCajaIds: g.movimientoCajaIds?.$values || g.movimientoCajaIds || [],
-                        cuentaBancariaDestinoId: Number(f.cuentaBancariaDestinoId),
-                        referenciaLote: f.referenciaLote?.trim() || null,
-                        montoLiquidarCuenta: num(f.montoLiquidarCuenta),
-                        comisionBancariaBs: num(f.comisionBancariaBs)
+                        movimientoCajaIds: itemUnico
+                            ? [itemUnico.id]
+                            : (g.movimientoCajaIds?.$values || g.movimientoCajaIds || []),
+                        cuentaBancariaDestinoId: Number(bancoDestino),
+                        referenciaLote: itemUnico
+                            ? (itemUnico.referencia || null)
+                            : (f.referenciaLote?.trim() || null),
+                        montoLiquidarCuenta: montoItem,
+                        comisionBancariaBs: itemUnico ? 0 : num(f.comisionBancariaBs),
+                        retencionIslrPosBs: itemUnico ? 0 : num(f.retencionIslrPosBs),
+                        liquidarComoIndividuales: itemUnico ? false : Boolean(f.liquidarComoIndividuales)
                     }]
                 })
             });
@@ -149,6 +170,154 @@ export default function Bancos() {
                 alert('❌ ' + (d?.message || 'Error al liquidar grupo de caja'));
             }
         } catch { alert('Error de conexión.'); }
+    };
+
+    const cargarReporteDiario = async (fIni = repFechaInicio, fFin = repFechaFin) => {
+        if (empresaId <= 0) return;
+        setCargandoReporte(true);
+        try {
+            const qs = `empresaId=${empresaId}&fechaInicio=${encodeURIComponent(fIni)}&fechaFin=${encodeURIComponent(fFin)}`;
+            const res = await fetch(`${API_URL}/Bancos/reporte-caja-diaria?${qs}`, { headers: getAuthHeaders(false) });
+            if (res.ok) {
+                const d = await res.json();
+                setReporteDiario(d);
+            } else {
+                const txt = await res.text();
+                alert('Error al cargar reporte: ' + txt);
+            }
+        } catch {
+            alert('Error de conexión al cargar reporte diario.');
+        } finally {
+            setCargandoReporte(false);
+        }
+    };
+
+    const exportarReporteExcel = () => {
+        if (!reporteDiario) return;
+        const wb = XLSX.utils.book_new();
+        const r = reporteDiario.resumenEjecutivo || {};
+        const corr = reporteDiario.correlativos || {};
+        const resumenRows = [
+            { Concepto: 'Empresa', Valor: empresaActiva?.razonSocial || '' },
+            { Concepto: 'Desde', Valor: repFechaInicio },
+            { Concepto: 'Hasta', Valor: repFechaFin },
+            { Concepto: 'Tasa BCV Referencia', Valor: num(r.tasaDia) },
+            { Concepto: 'Total Facturado (Bs.)', Valor: num(r.totalFacturadoBs) },
+            { Concepto: 'Total Recibido en Caja/Bancos (Bs.)', Valor: num(r.totalRecibidoBs) },
+            { Concepto: 'Saldos Enviados a CxC / Cashea (Bs.)', Valor: num(r.saldoEnviadoACxCBs) },
+            { Concepto: 'Anticipos Recibidos Hoy (Bs.)', Valor: num(r.anticiposRecibidosHoyBs) },
+            { Concepto: 'Anticipos Aplicados Hoy (Bs.)', Valor: num(r.anticiposAplicadosHoyBs) },
+            { Concepto: 'Diferencia Neta Conciliación (Bs.)', Valor: num(r.diferenciaConciliacionBs) },
+            { Concepto: 'Rango Facturas', Valor: `${corr.facturaInicial || '—'} a ${corr.facturaFinal || '—'}` },
+            { Concepto: 'Rango Control', Valor: `${corr.controlInicial || '—'} a ${corr.controlFinal || '—'}` },
+            { Concepto: 'Emitidas / Anuladas', Valor: `${num(corr.cantidadEmitidas)} / ${num(corr.cantidadAnuladas)}` }
+        ];
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumenRows), 'Resumen_Conciliacion');
+
+        const pacRows = (reporteDiario.cuadroPacientes || []).map(x => ({
+            Tipo: x.tipoOperacion,
+            Depto: x.departamento,
+            Paciente_Cliente: x.paciente,
+            Documento: x.numeroFactura,
+            Transferencia_PM_Bs: num(x.transferencia),
+            Efectivo_Bs: num(x.efectivoBs),
+            Anticipo_Aplicado_Bs: num(x.anticipoAplicado),
+            POS_Bs: num(x.debitoPos),
+            Cash_USD: num(x.cashUsd),
+            Cash_Equiv_Bs: num(x.cashEquivBs),
+            Zelle_USD: num(x.zelleUsd),
+            CxC_Bs: num(x.cxc),
+            Total_Recibido_Bs: num(x.recibidoBs),
+            Total_Facturado_Bs: num(x.facturadoBs),
+            Diferencia_Bs: num(x.diferenciaBs),
+            Diferencia_USD: num(x.diferenciaUsd),
+            Observacion: x.observacion
+        }));
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pacRows), 'Operaciones_Pacientes');
+
+        const bcoRows = (reporteDiario.cuadroBancos || []).map(x => ({
+            Fecha: x.fecha ? new Date(x.fecha).toLocaleDateString('es-VE') : '',
+            Referencia: x.referencia,
+            Banco_Custodia: x.banco,
+            Efectivo_Bs: num(x.efectivoBs),
+            Cash_USD: num(x.cashUsd),
+            Tarjetas_POS_Bs: num(x.tarjetasBs),
+            Transferencias_PM_Bs: num(x.transferenciaBs),
+            Comision_Bancaria_Bs: num(x.comisionBancariaBs),
+            Retencion_ISLR_POS_Bs: num(x.retencionIslrPosBs),
+            Total_Neto_Bs: num(x.totalBs),
+            Estado: x.estado
+        }));
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(bcoRows), 'Relacion_Bancaria');
+
+        XLSX.writeFile(wb, `Reporte_Caja_Diaria_${repFechaInicio}_${repFechaFin}.xlsx`);
+    };
+
+    const exportarReportePDF = () => {
+        if (!reporteDiario) return;
+        const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'letter' });
+        const r = reporteDiario.resumenEjecutivo || {};
+        const corr = reporteDiario.correlativos || {};
+
+        doc.setFontSize(13);
+        doc.text(`Reporte Diario de Caja y Bancos — ${empresaActiva?.razonSocial || ''}`, 36, 34);
+        doc.setFontSize(9);
+        doc.text(`Período: ${repFechaInicio} al ${repFechaFin}  |  Tasa Ref: ${fmt2(r.tasaDia)} Bs/$  |  Facturas: ${corr.facturaInicial || '—'} → ${corr.facturaFinal || '—'} (Anuladas: ${num(corr.cantidadAnuladas)})`, 36, 50);
+
+        autoTable(doc, {
+            startY: 62,
+            head: [['Facturado Bs.', 'Recibido Bs.', 'CxC / Cashea Bs.', 'Ant. Recibidos Bs.', 'Ant. Aplicados Bs.', 'Dif. Conciliación']],
+            body: [[
+                fmt2(r.totalFacturadoBs),
+                fmt2(r.totalRecibidoBs),
+                fmt2(r.saldoEnviadoACxCBs),
+                fmt2(r.anticiposRecibidosHoyBs),
+                fmt2(r.anticiposAplicadosHoyBs),
+                fmt2(r.diferenciaConciliacionBs)
+            ]],
+            styles: { fontSize: 8 }
+        });
+
+        autoTable(doc, {
+            startY: doc.lastAutoTable.finalY + 14,
+            head: [['Doc.', 'Paciente / Cliente', 'Transf/PM', 'Efec. Bs', 'Ant. Apl.', 'POS Bs', 'Cash $', 'Zelle $', 'CxC Bs', 'Recibido Bs', 'Facturado Bs', 'Dif. Bs']],
+            body: (reporteDiario.cuadroPacientes || []).map(x => [
+                x.numeroFactura,
+                x.paciente,
+                fmt2(x.transferencia),
+                fmt2(x.efectivoBs),
+                fmt2(x.anticipoAplicado),
+                fmt2(x.debitoPos),
+                fmt2(x.cashUsd),
+                fmt2(x.zelleUsd),
+                fmt2(x.cxc),
+                fmt2(x.recibidoBs),
+                fmt2(x.facturadoBs),
+                fmt2(x.diferenciaBs)
+            ]),
+            styles: { fontSize: 7 }
+        });
+
+        autoTable(doc, {
+            startY: doc.lastAutoTable.finalY + 14,
+            head: [['Fecha', 'Referencia', 'Banco / Caja Custodia', 'Efectivo Bs', 'Cash $', 'POS Bruto', 'Transf/PM', 'Comis. Banc.', 'Ret. ISLR POS', 'Total Neto Bs', 'Estado']],
+            body: (reporteDiario.cuadroBancos || []).map(x => [
+                x.fecha ? new Date(x.fecha).toLocaleDateString('es-VE') : '',
+                x.referencia,
+                x.banco,
+                fmt2(x.efectivoBs),
+                fmt2(x.cashUsd),
+                fmt2(x.tarjetasBs),
+                fmt2(x.transferenciaBs),
+                fmt2(x.comisionBancariaBs),
+                fmt2(x.retencionIslrPosBs),
+                fmt2(x.totalBs),
+                x.estado
+            ]),
+            styles: { fontSize: 7 }
+        });
+
+        doc.save(`Reporte_Caja_Diaria_${repFechaInicio}_${repFechaFin}.pdf`);
     };
 
     useEffect(() => {
@@ -395,6 +564,7 @@ export default function Bancos() {
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     <button onClick={() => setTab('cuentas')} className={tab === 'cuentas' ? 'btn-primary' : 'btn-secondary'}>🏦 Cuentas ({cuentasBancarias.length})</button>
                     <button onClick={() => { setTab('caja'); cargarCajaPendiente(); }} className={tab === 'caja' ? 'btn-primary' : 'btn-secondary'}>💵 Caja → Banco ({cajaPendientes.length})</button>
+                    <button onClick={() => { setTab('reporteCaja'); cargarReporteDiario(); }} className={tab === 'reporteCaja' ? 'btn-primary' : 'btn-secondary'}>📋 Reporte Caja Diaria</button>
                     <button onClick={() => { setTab('movimientos'); cargarMovimientos(); }} className={tab === 'movimientos' ? 'btn-primary' : 'btn-secondary'}>📒 Movimientos</button>
                     <button onClick={() => setTab('conciliacion')} className={tab === 'conciliacion' ? 'btn-primary' : 'btn-secondary'}>⚖️ Conciliación Bancaria</button>
                 </div>
@@ -514,13 +684,219 @@ export default function Bancos() {
                                             style={{ width: '100%' }}
                                         />
                                     </div>
+                                    {g.metodoPago === 'PUNTO_VENTA' && (
+                                        <div>
+                                            <label style={{ fontSize: '0.74rem', fontWeight: 'bold' }}>Ret. ISLR POS (Bs.)</label>
+                                            <input
+                                                type="number" step="0.01" min="0"
+                                                value={f.retencionIslrPosBs || ''}
+                                                onChange={(e) => setCajaForms(prev => ({ ...prev, [key]: { ...prev[key], retencionIslrPosBs: e.target.value } }))}
+                                                placeholder="0.00"
+                                                style={{ width: '100%' }}
+                                            />
+                                        </div>
+                                    )}
                                     <button onClick={() => liquidarGrupoCaja(g, key)} className="btn-primary">
-                                        🏦 Pasar a Banco
+                                        {f.liquidarComoIndividuales && g.cantidad > 1 ? '🏦 Aprobar 1 a 1 a Banco' : '🏦 Pasar a Banco'}
                                     </button>
                                 </div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: '0.78rem' }}>
+                                    {g.sugiereIndividual ? (
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', color: '#0369a1' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(f.liquidarComoIndividuales)}
+                                                onChange={(e) => setCajaForms(prev => ({ ...prev, [key]: { ...prev[key], liquidarComoIndividuales: e.target.checked } }))}
+                                            />
+                                            <span>Aprobar 1 a 1 (genera MovimientoBancario individual por referencia para CSV)</span>
+                                        </label>
+                                    ) : <span />}
+                                    <span style={{ color: '#0f766e', fontWeight: 'bold' }}>
+                                        Neto acreditado al banco: {fmt2(Math.max(0, num(f.montoLiquidarCuenta) - (esUsd ? 0 : (num(f.comisionBancariaBs) + num(f.retencionIslrPosBs)))))} {esUsd ? 'USD' : 'Bs.'}
+                                    </span>
+                                </div>
+                                {g.sugiereIndividual && Array.isArray(g.items) && g.items.length > 0 && (
+                                    <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '6px' }}>
+                                        <table style={{ width: '100%', fontSize: '0.76rem' }}>
+                                            <thead>
+                                                <tr style={{ color: '#64748b' }}>
+                                                    <th>Referencia</th>
+                                                    <th>Concepto</th>
+                                                    <th style={{ textAlign: 'right' }}>Monto</th>
+                                                    <th style={{ textAlign: 'right' }}>Acción 1 a 1</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {g.items.map(it => (
+                                                    <tr key={it.id}>
+                                                        <td><code>{it.referencia || 'S/R'}</code></td>
+                                                        <td>{it.concepto}</td>
+                                                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>
+                                                            {esUsd ? `$${fmt2(it.montoUSD)} USD` : `${fmt2(it.montoVES)} Bs.`}
+                                                        </td>
+                                                        <td style={{ textAlign: 'right' }}>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => liquidarGrupoCaja(g, key, it)}
+                                                                className="btn-secondary"
+                                                                style={{ padding: '2px 8px', fontSize: '0.72rem' }}
+                                                            >
+                                                                ✓ Aprobar Ref
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
                             </div>
                         );
                     })}
+                </div>
+            )}
+
+            {tab === 'reporteCaja' && (
+                <div style={{ display: 'grid', gap: '14px' }}>
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'end', background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
+                        <div>
+                            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', display: 'block' }}>Desde</label>
+                            <input type="date" value={repFechaInicio} onChange={(e) => setRepFechaInicio(e.target.value)} />
+                        </div>
+                        <div>
+                            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', display: 'block' }}>Hasta</label>
+                            <input type="date" value={repFechaFin} onChange={(e) => setRepFechaFin(e.target.value)} />
+                        </div>
+                        <button onClick={() => cargarReporteDiario()} disabled={cargandoReporte} className="btn-primary">
+                            {cargandoReporte ? 'Cargando...' : '🔍 Consultar'}
+                        </button>
+                        <button onClick={exportarReporteExcel} disabled={!reporteDiario} className="btn-secondary">
+                            📊 Exportar Excel (.xlsx)
+                        </button>
+                        <button onClick={exportarReportePDF} disabled={!reporteDiario} className="btn-secondary">
+                            📄 Exportar PDF
+                        </button>
+                    </div>
+
+                    {reporteDiario && (
+                        <>
+                            {/* Cuadro 3: Resumen Ejecutivo y Conciliación Algebraica */}
+                            <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px', display: 'grid', gap: '10px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                    <strong>⚖️ Conciliación Facturado vs. Recibido y Correlativos (Tasa Ref: {fmt2(reporteDiario.resumenEjecutivo?.tasaDia)} Bs/$)</strong>
+                                    <span style={{
+                                        padding: '4px 10px', borderRadius: '999px', fontWeight: 'bold', fontSize: '0.8rem',
+                                        background: Math.abs(num(reporteDiario.resumenEjecutivo?.diferenciaConciliacionBs)) <= 0.01 ? '#dcfce7' : '#fee2e2',
+                                        color: Math.abs(num(reporteDiario.resumenEjecutivo?.diferenciaConciliacionBs)) <= 0.01 ? '#166534' : '#991b1b'
+                                    }}>
+                                        Diferencia Conciliación: {fmt2(reporteDiario.resumenEjecutivo?.diferenciaConciliacionBs)} Bs.
+                                    </span>
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+                                    <div><small style={{ color: '#64748b' }}>Total Facturado (Bs.)</small><div style={{ fontWeight: 'bold', fontSize: '1rem' }}>{fmt2(reporteDiario.resumenEjecutivo?.totalFacturadoBs)}</div></div>
+                                    <div><small style={{ color: '#64748b' }}>Total Recibido (Bs.)</small><div style={{ fontWeight: 'bold', fontSize: '1rem', color: '#0f766e' }}>{fmt2(reporteDiario.resumenEjecutivo?.totalRecibidoBs)}</div></div>
+                                    <div><small style={{ color: '#64748b' }}>Saldos CxC / Cashea (Bs.)</small><div style={{ fontWeight: 'bold', color: '#b45309' }}>{fmt2(reporteDiario.resumenEjecutivo?.saldoEnviadoACxCBs)}</div></div>
+                                    <div><small style={{ color: '#64748b' }}>Anticipos Recibidos Hoy (Bs.)</small><div style={{ fontWeight: 'bold', color: '#0369a1' }}>{fmt2(reporteDiario.resumenEjecutivo?.anticiposRecibidosHoyBs)}</div></div>
+                                    <div><small style={{ color: '#64748b' }}>Anticipos Aplicados Hoy (Bs.)</small><div style={{ fontWeight: 'bold', color: '#7c3aed' }}>{fmt2(reporteDiario.resumenEjecutivo?.anticiposAplicadosHoyBs)}</div></div>
+                                </div>
+                                <div style={{ fontSize: '0.8rem', color: '#475569', borderTop: '1px solid #e2e8f0', paddingTop: '6px' }}>
+                                    <strong>Correlativos:</strong> Facturas {reporteDiario.correlativos?.facturaInicial || '—'} → {reporteDiario.correlativos?.facturaFinal || '—'} | Control {reporteDiario.correlativos?.controlInicial || '—'} → {reporteDiario.correlativos?.controlFinal || '—'} | Emitidas: <b>{num(reporteDiario.correlativos?.cantidadEmitidas)}</b> | Anuladas: <b>{num(reporteDiario.correlativos?.cantidadAnuladas)}</b>
+                                </div>
+                            </div>
+
+                            {/* Cuadro 1: Operaciones por Paciente / Cliente */}
+                            <div>
+                                <h4 style={{ margin: '4px 0 8px' }}>Cuadro 1 — Operaciones por Paciente / Cliente ({(reporteDiario.cuadroPacientes || []).length})</h4>
+                                <div style={{ overflowX: 'auto' }}>
+                                    <table style={{ fontSize: '0.78rem' }}>
+                                        <thead>
+                                            <tr>
+                                                <th>Doc.</th>
+                                                <th>Depto</th>
+                                                <th>Paciente / Cliente</th>
+                                                <th style={{ textAlign: 'right' }}>Transf./PM</th>
+                                                <th style={{ textAlign: 'right' }}>Efec. Bs</th>
+                                                <th style={{ textAlign: 'right' }}>Ant. Apl.</th>
+                                                <th style={{ textAlign: 'right' }}>POS Bs</th>
+                                                <th style={{ textAlign: 'right' }}>Cash $</th>
+                                                <th style={{ textAlign: 'right' }}>Zelle $</th>
+                                                <th style={{ textAlign: 'right' }}>CxC Bs</th>
+                                                <th style={{ textAlign: 'right' }}>Recibido Bs</th>
+                                                <th style={{ textAlign: 'right' }}>Facturado Bs</th>
+                                                <th style={{ textAlign: 'right' }}>Dif. Bs</th>
+                                                <th>Observación</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {(reporteDiario.cuadroPacientes || []).length === 0 ? (
+                                                <tr><td colSpan="14" style={{ textAlign: 'center', padding: '16px', color: '#64748b' }}>Sin operaciones en el rango seleccionado.</td></tr>
+                                            ) : (reporteDiario.cuadroPacientes || []).map((x, idx) => (
+                                                <tr key={idx}>
+                                                    <td><strong>{x.numeroFactura}</strong></td>
+                                                    <td>{x.departamento}</td>
+                                                    <td>{x.paciente}</td>
+                                                    <td style={{ textAlign: 'right' }}>{fmt2(x.transferencia)}</td>
+                                                    <td style={{ textAlign: 'right' }}>{fmt2(x.efectivoBs)}</td>
+                                                    <td style={{ textAlign: 'right', color: '#7c3aed' }}>{fmt2(x.anticipoAplicado)}</td>
+                                                    <td style={{ textAlign: 'right' }}>{fmt2(x.debitoPos)}</td>
+                                                    <td style={{ textAlign: 'right' }}>${fmt2(x.cashUsd)}</td>
+                                                    <td style={{ textAlign: 'right' }}>${fmt2(x.zelleUsd)}</td>
+                                                    <td style={{ textAlign: 'right', color: '#b45309' }}>{fmt2(x.cxc)}</td>
+                                                    <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>{fmt2(x.recibidoBs)}</td>
+                                                    <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{fmt2(x.facturadoBs)}</td>
+                                                    <td style={{ textAlign: 'right', color: num(x.diferenciaBs) !== 0 ? '#b45309' : '#16a34a' }}>{fmt2(x.diferenciaBs)}</td>
+                                                    <td><small>{x.observacion}</small></td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            {/* Cuadro 2: Relación Bancaria y Custodia del Día */}
+                            <div>
+                                <h4 style={{ margin: '4px 0 8px' }}>Cuadro 2 — Relación Bancaria y Custodia del Día ({(reporteDiario.cuadroBancos || []).length})</h4>
+                                <div style={{ overflowX: 'auto' }}>
+                                    <table style={{ fontSize: '0.78rem' }}>
+                                        <thead>
+                                            <tr>
+                                                <th>Fecha</th>
+                                                <th>Referencia</th>
+                                                <th>Banco / Caja Custodia</th>
+                                                <th style={{ textAlign: 'right' }}>Efectivo Bs</th>
+                                                <th style={{ textAlign: 'right' }}>Cash $</th>
+                                                <th style={{ textAlign: 'right' }}>Lotes POS</th>
+                                                <th style={{ textAlign: 'right' }}>Transf./PM</th>
+                                                <th style={{ textAlign: 'right' }}>Comis. Banc.</th>
+                                                <th style={{ textAlign: 'right' }}>Ret. ISLR POS</th>
+                                                <th style={{ textAlign: 'right' }}>Total Neto Bs</th>
+                                                <th>Estado</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {(reporteDiario.cuadroBancos || []).length === 0 ? (
+                                                <tr><td colSpan="11" style={{ textAlign: 'center', padding: '16px', color: '#64748b' }}>Sin movimientos bancarios o de custodia en el rango.</td></tr>
+                                            ) : (reporteDiario.cuadroBancos || []).map((x, idx) => (
+                                                <tr key={idx}>
+                                                    <td>{x.fecha ? new Date(x.fecha).toLocaleDateString('es-VE') : ''}</td>
+                                                    <td><code>{x.referencia}</code></td>
+                                                    <td>{x.banco}</td>
+                                                    <td style={{ textAlign: 'right' }}>{fmt2(x.efectivoBs)}</td>
+                                                    <td style={{ textAlign: 'right' }}>${fmt2(x.cashUsd)}</td>
+                                                    <td style={{ textAlign: 'right' }}>{fmt2(x.tarjetasBs)}</td>
+                                                    <td style={{ textAlign: 'right' }}>{fmt2(x.transferenciaBs)}</td>
+                                                    <td style={{ textAlign: 'right', color: '#dc2626' }}>{fmt2(x.comisionBancariaBs)}</td>
+                                                    <td style={{ textAlign: 'right', color: '#0369a1' }}>{fmt2(x.retencionIslrPosBs)}</td>
+                                                    <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>{fmt2(x.totalBs)}</td>
+                                                    <td><small>{x.estado}</small></td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </>
+                    )}
                 </div>
             )}
 

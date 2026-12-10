@@ -1,1186 +1,1720 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
+const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin'];
+
+const NATURALEZAS = [
+  { valor: 'PRODUCTO', etiqueta: 'Producto / Farmacia', color: '#0ea5e9' },
+  { valor: 'SERVICIO', etiqueta: 'Servicio Médico', color: '#8b5cf6' },
+  { valor: 'HONORARIO', etiqueta: 'Honorario Médico', color: '#ec4899' },
+  { valor: 'HOSPEDAJE', etiqueta: 'Hospitalización', color: '#14b8a6' },
+  { valor: 'COMIDA', etiqueta: 'Alimentación', color: '#f59e0b' }
+];
+
+const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+const fmt = (v, dec = 2) => Number(v ?? 0).toLocaleString('es-VE', {
+  minimumFractionDigits: dec,
+  maximumFractionDigits: dec
+});
+
+const cardStyle = {
+  background: '#1e293b',
+  border: '1px solid #334155',
+  borderRadius: '12px',
+  padding: '16px 20px',
+  marginBottom: '18px'
+};
+
+const inputStyle = {
+  background: '#0f172a',
+  color: '#f8fafc',
+  border: '1px solid #475569',
+  borderRadius: '8px',
+  padding: '8px 10px',
+  fontSize: '0.85rem',
+  width: '100%',
+  boxSizing: 'border-box'
+};
+
+const labelStyle = {
+  display: 'block',
+  fontSize: '0.74rem',
+  fontWeight: 'bold',
+  color: '#94a3b8',
+  marginBottom: '4px'
+};
+
+const thStyle = {
+  padding: '10px 9px',
+  textAlign: 'left',
+  fontWeight: 'bold',
+  color: '#93c5fd',
+  whiteSpace: 'nowrap',
+  borderBottom: '1px solid #334155'
+};
+
+const tdStyle = {
+  padding: '9px',
+  borderTop: '1px solid #1f2937',
+  verticalAlign: 'middle',
+  color: '#e2e8f0'
+};
+
 const Productos = () => {
-    const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
-    const getAuthHeaders = () => ({
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem("token")}`
+  const { API_URL, tasa, empresaActiva, rolEnEmpresaActiva, user } = useContext(ConfigContext);
+
+  const empresaId = Number(empresaActiva?.id ?? 0);
+  const tasaCambio = Number(tasa) || 0;
+  const perfilEmpresa = String(empresaActiva?.tipoPerfil || 'CONTABLE').toUpperCase();
+  const rolUsuario = String(rolEnEmpresaActiva || user?.rol || '').trim().toLowerCase();
+  const puedeEditar = ROLES_EDICION.includes(rolUsuario);
+
+  const getAuthHeaders = useCallback(() => ({
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${localStorage.getItem('token')}`
+  }), []);
+
+  const [productos, setProductos] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [tasasIva, setTasasIva] = useState([]);
+  const [categorias, setCategorias] = useState([]);
+  const [unidadesMedida, setUnidadesMedida] = useState([]);
+  const [conceptosOperacionales, setConceptosOperacionales] = useState([]);
+
+  // Filtros y vista
+  const [vista, setVista] = useState('catalogo'); // 'catalogo' | 'precios'
+  const [busqueda, setBusqueda] = useState('');
+  const [filtroNaturaleza, setFiltroNaturaleza] = useState('TODAS');
+  const [filtroCategoria, setFiltroCategoria] = useState('');
+
+  // Modal CRUD Producto
+  const [guardando, setGuardando] = useState(false);
+  const [modalAbierto, setModalAbierto] = useState(false);
+  const [modalCategoriasOpen, setModalCategoriasOpen] = useState(false);
+  const [categoriaForm, setCategoriaForm] = useState({ idCategoria: 0, nombreCategoria: '', porcentajeMargen: 0 });
+  const [loadingCategoria, setLoadingCategoria] = useState(false);
+
+  const [modalUnidadesOpen, setModalUnidadesOpen] = useState(false);
+  const [unidadForm, setUnidadForm] = useState({ idUnidad: 0, nombreUnidad: '' });
+  const [loadingUnidad, setLoadingUnidad] = useState(false);
+
+  // Cambio masivo de precios
+  const [preciosEditados, setPreciosEditados] = useState({}); // { [idProductoUnidad]: { precio1, precio2, precio3 } }
+  const [seleccionMasiva, setSeleccionMasiva] = useState({}); // { [idProductoUnidad]: true }
+  const [listasAjuste, setListasAjuste] = useState({ p1: true, p2: true, p3: true });
+  const [porcentajeMasivo, setPorcentajeMasivo] = useState('');
+  const [guardandoMasivo, setGuardandoMasivo] = useState(false);
+
+  const crearFormVacio = useCallback((tasasDisponibles = tasasIva) => ({
+    codigoProd: '',
+    descripcion: '',
+    idTasaIVA: tasasDisponibles[0]?.idTasaIVA ?? '',
+    idCategoria: '',
+    idUnidad: '',
+    nombreUnidad: '',
+    tipoArt: 'Bien',
+    costoUnitarioBase: 0,
+    stockMinimo: 0,
+    codigoBarras: '',
+    manejaImpuestoLicor: false,
+    impuestoLicorPorcentaje: 0,
+    permiteDesglose: false,
+    unidades: [],
+    isNew: true,
+    naturalezaItem: 'PRODUCTO',
+    controlaInventario: true,
+    conceptoOperacionalId: '',
+    costoServicioBase: 0,
+    porcentajeMargenDefecto: 0
+  }), [tasasIva]);
+
+  const [productoForm, setProductoForm] = useState(() => crearFormVacio([]));
+
+  const extraerLista = (data) => (Array.isArray(data) ? data : (data?.$values || []));
+
+  const cargarProductos = useCallback(async () => {
+    if (empresaId <= 0) return;
+    try {
+      setLoading(true);
+      const res = await fetch(`${API_URL}/Productos?empresaId=${empresaId}`, { headers: getAuthHeaders() });
+      if (res.ok) {
+        setProductos(extraerLista(await res.json()));
+      }
+    } catch (error) {
+      console.error('Error al cargar productos:', error);
+    } finally {
+      setLoading(false);
+    }
+  }, [API_URL, empresaId, getAuthHeaders]);
+
+  const cargarUnidadesMedida = useCallback(async () => {
+    if (empresaId <= 0) return;
+    try {
+      const res = await fetch(`${API_URL}/UnidadesMedida?empresaId=${empresaId}`, { headers: getAuthHeaders() });
+      if (res.ok) setUnidadesMedida(extraerLista(await res.json()));
+    } catch (error) {
+      console.error('Error cargando unidades de medida:', error);
+    }
+  }, [API_URL, empresaId, getAuthHeaders]);
+
+  const cargarCategorias = useCallback(async () => {
+    if (empresaId <= 0) return;
+    try {
+      const res = await fetch(`${API_URL}/Categorias?empresaId=${empresaId}`, { headers: getAuthHeaders() });
+      if (res.ok) setCategorias(extraerLista(await res.json()));
+    } catch (error) {
+      console.error('Error cargando categorías:', error);
+    }
+  }, [API_URL, empresaId, getAuthHeaders]);
+
+  const cargarTasasIva = useCallback(async () => {
+    if (empresaId <= 0) return;
+    try {
+      let res = await fetch(`${API_URL}/TasasIVA?empresaId=${empresaId}`, { headers: getAuthHeaders() });
+      if (!res.ok) {
+        res = await fetch(`${API_URL}/Productos/TasasIVA`, { headers: getAuthHeaders() });
+      }
+      if (res.ok) setTasasIva(extraerLista(await res.json()));
+    } catch (error) {
+      console.error('Error al cargar tasas de IVA:', error);
+    }
+  }, [API_URL, empresaId, getAuthHeaders]);
+
+  const cargarConceptosOperacionales = useCallback(async () => {
+    if (empresaId <= 0) return;
+    try {
+      const res = await fetch(`${API_URL}/conceptos-operacionales?empresaId=${empresaId}&tipo=VENTA`, {
+        headers: getAuthHeaders()
+      });
+      if (res.ok) setConceptosOperacionales(extraerLista(await res.json()));
+    } catch (error) {
+      console.error('Error cargando conceptos operacionales:', error);
+    }
+  }, [API_URL, empresaId, getAuthHeaders]);
+
+  useEffect(() => {
+    if (empresaId <= 0) return;
+    setPreciosEditados({});
+    setSeleccionMasiva({});
+    Promise.all([
+      cargarProductos(),
+      cargarTasasIva(),
+      cargarUnidadesMedida(),
+      cargarCategorias(),
+      cargarConceptosOperacionales()
+    ]);
+  }, [empresaId, cargarProductos, cargarTasasIva, cargarUnidadesMedida, cargarCategorias, cargarConceptosOperacionales]);
+
+  const guardarUnidadCatalogo = async () => {
+    if (!puedeEditar) return;
+    if (!unidadForm.nombreUnidad.trim()) return alert('⚠️ Escriba un nombre para la unidad.');
+
+    try {
+      setLoadingUnidad(true);
+      const metodo = unidadForm.idUnidad === 0 ? 'POST' : 'PUT';
+      const url = unidadForm.idUnidad === 0
+        ? `${API_URL}/UnidadesMedida?empresaId=${empresaId}`
+        : `${API_URL}/UnidadesMedida/${unidadForm.idUnidad}?empresaId=${empresaId}`;
+
+      const res = await fetch(url, {
+        method: metodo,
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          idUnidad: unidadForm.idUnidad,
+          nombreUnidad: unidadForm.nombreUnidad.trim().toUpperCase()
+        })
+      });
+
+      if (res.ok) {
+        await cargarUnidadesMedida();
+        setUnidadForm({ idUnidad: 0, nombreUnidad: '' });
+        if (unidadForm.idUnidad !== 0) alert('✅ Unidad actualizada.');
+      } else {
+        const txt = await res.text();
+        alert(`❌ Error al guardar unidad: ${txt}`);
+      }
+    } catch {
+      alert('❌ Error de conexión.');
+    } finally {
+      setLoadingUnidad(false);
+    }
+  };
+
+  const borrarUnidadCatalogo = async (id) => {
+    if (!puedeEditar || !window.confirm('¿Seguro de eliminar esta unidad del sistema?')) return;
+    try {
+      const res = await fetch(`${API_URL}/UnidadesMedida/${id}?empresaId=${empresaId}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+      if (res.ok) {
+        await cargarUnidadesMedida();
+      } else {
+        alert('⚠️ No se puede eliminar (probablemente esté en uso en algún producto).');
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const editarUnidadCatalogo = (u) => {
+    setUnidadForm({
+      idUnidad: u.idUnidad || u.IdUnidad,
+      nombreUnidad: u.nombreUnidad || u.nombre || u.NombreUnidad || ''
     });
-    const [productos, setProductos] = useState([]);
-    const [loading, setLoading] = useState(true);
-    const [busqueda, setBusqueda] = useState("");
-    const [, setTasasIva] = useState([]);
-    const [guardando, setGuardando] = useState(false);
-    const [modalAbierto, setModalAbierto] = useState(false);
-    const [categorias, setCategorias] = useState([]);
-    const [modalCategoriasOpen, setModalCategoriasOpen] = useState(false);
-    const [categoriaForm, setCategoriaForm] = useState({ idCategoria: 0, nombreCategoria: '' });
-    const [loadingCategoria, setLoadingCategoria] = useState(false);
-    const [modalUnidadesOpen, setModalUnidadesOpen] = useState(false);
-    const [unidadesMedida, setUnidadesMedida] = useState([]);
-    const [unidadForm, setUnidadForm] = useState({ idUnidad: 0, nombreUnidad: '' });
-    const [loadingUnidad, setLoadingUnidad] = useState(false);
-    const [productoForm, setProductoForm] = useState({
-        codigoProd: '',
-        descripcion: '',
-        idTasaIVA: '',
-        idCategoria: '',
-        idUnidad: '',
-        nombreUnidad: '',
-        tipoArt: 'Bien',
-        stockMinimo: 0,
-        codigoBarras: '', 
-        manejaImpuestoLicor: false,
-        impuestoLicorPorcentaje: 0,
-        permiteDesglose: false,
-        unidades: [], // Para enviar al backend
-        isNew: true,
-        naturalezaItem: 'PRODUCTO',
-        controlaInventario: true,
-        conceptoOperacionalId: '',
-        costoServicioBase: 0,
-        porcentajeMargenDefecto: 0,
+  };
+
+  const guardarCategoriaCatalogo = async () => {
+    if (!puedeEditar) return;
+    if (!categoriaForm.nombreCategoria.trim()) return alert('⚠️ Escriba un nombre para la categoría.');
+
+    try {
+      setLoadingCategoria(true);
+      const metodo = categoriaForm.idCategoria === 0 ? 'POST' : 'PUT';
+      const url = categoriaForm.idCategoria === 0
+        ? `${API_URL}/Categorias`
+        : `${API_URL}/Categorias/${categoriaForm.idCategoria}`;
+
+      const res = await fetch(url, {
+        method: metodo,
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          idCategoria: categoriaForm.idCategoria,
+          empresaId,
+          nombre: categoriaForm.nombreCategoria.trim().toUpperCase(),
+          porcentajeMargen: Number(categoriaForm.porcentajeMargen || 0)
+        })
+      });
+
+      if (res.ok) {
+        await cargarCategorias();
+        setCategoriaForm({ idCategoria: 0, nombreCategoria: '', porcentajeMargen: 0 });
+      } else {
+        const txt = await res.text();
+        alert(`❌ Error al guardar categoría: ${txt}`);
+      }
+    } catch {
+      alert('❌ Error de conexión.');
+    } finally {
+      setLoadingCategoria(false);
+    }
+  };
+
+  const borrarCategoriaCatalogo = async (id) => {
+    if (!puedeEditar || !window.confirm('¿Seguro de eliminar esta categoría?')) return;
+    try {
+      const res = await fetch(`${API_URL}/Categorias/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      if (res.ok) {
+        await cargarCategorias();
+      } else {
+        alert('⚠️ No se puede eliminar (probablemente esté en uso).');
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const editarCategoriaCatalogo = (cat) => {
+    setCategoriaForm({
+      idCategoria: cat.idCategoria,
+      nombreCategoria: cat.nombreCategoria || cat.nombre || '',
+      porcentajeMargen: cat.porcentajeMargen ?? 0
     });
-    const [conceptosOperacionales, setConceptosOperacionales] = useState([]);
+  };
 
-    const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+  const abrirNuevo = () => {
+    if (!puedeEditar) return;
+    const form = crearFormVacio(tasasIva);
+    const unidadDefault = unidadesMedida[0];
+    if (unidadDefault) {
+      form.idUnidad = unidadDefault.idUnidad || unidadDefault.IdUnidad;
+      form.nombreUnidad = (unidadDefault.nombreUnidad || unidadDefault.nombre || '').toUpperCase();
+      form.unidades = [{
+        idProductoUnidad: 0,
+        idUnidad: form.idUnidad,
+        nombreUnidad: form.nombreUnidad,
+        CodigoBarras: '',
+        cantidadEquivalente: 1,
+        precio1: 0,
+        precio2: 0,
+        precio3: 0
+      }];
+    }
+    setProductoForm(form);
+    setModalAbierto(true);
+  };
 
-    const crearFormVacio = () => ({
-        codigoProd: '',
-        descripcion: '',
-        idTasaIVA: '',
-        idCategoria: '',
-        idUnidad: '',
-        nombreUnidad: '',
-        tipoArt: 'Bien',
-        stockMinimo: 0,
-        codigoBarras: '',
-        manejaImpuestoLicor: false,
-        impuestoLicorPorcentaje: 0,
-        permiteDesglose: false,
-        unidades: [],
-        isNew: true,
-        naturalezaItem: 'PRODUCTO',
-        controlaInventario: true,
-        conceptoOperacionalId: '',
-        costoServicioBase: 0,
-        porcentajeMargenDefecto: 0,
+  const abrirEditar = (p) => {
+    const listaUnidades = extraerLista(p.unidadesDeVenta);
+    const unidadPrincipal = listaUnidades[0] || {};
+    const naturaleza = p.naturalezaItem
+      || p.NaturalezaItem
+      || (p.esServicio || p.tipoArt === 'Servicio' ? 'SERVICIO' : 'PRODUCTO');
+
+    setProductoForm({
+      codigoProd: p.codigoProd,
+      descripcion: p.descripcion || '',
+      idTasaIVA: p.idTasaIVA ?? tasasIva[0]?.idTasaIVA ?? '',
+      idCategoria: p.idCategoria ?? '',
+      idUnidad: unidadPrincipal.idUnidad || unidadPrincipal.IdUnidad || '',
+      nombreUnidad: unidadPrincipal.nombreUnidad || unidadPrincipal.NombreUnidad || '',
+      tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio',
+      costoUnitarioBase: Number(p.costoUnitarioBase ?? p.CostoUnitarioBase ?? 0),
+      stockMinimo: p.stockMinimo ?? 0,
+      codigoBarras: p.codigoBarras || '',
+      manejaImpuestoLicor: Boolean(p.manejaImpuestoLicor),
+      impuestoLicorPorcentaje: p.impuestoLicorPorcentaje || 0,
+      permiteDesglose: Boolean(p.permiteDesglose),
+      naturalezaItem: naturaleza,
+      controlaInventario: p.controlaInventario ?? (naturaleza === 'PRODUCTO'),
+      conceptoOperacionalId: p.conceptoOperacionalId ?? p.ConceptoOperacionalId ?? '',
+      costoServicioBase: Number(p.costoServicioBase ?? p.CostoServicioBase ?? 0),
+      porcentajeMargenDefecto: Number(p.porcentajeMargenDefecto ?? p.PorcentajeMargenDefecto ?? 0),
+      isNew: false,
+      unidades: listaUnidades.map((u) => ({
+        idProductoUnidad: u.idProductoUnidad,
+        idUnidad: u.idUnidad || u.IdUnidad,
+        nombreUnidad: u.nombreUnidad || u.NombreUnidad || '',
+        CodigoBarras: u.CodigoBarras || u.codigoBarras || '',
+        cantidadEquivalente: u.cantidadEquivalente ?? 1,
+        precio1: round2(u.precioMonedaBase ?? u.PrecioMonedaBase ?? 0),
+        precio2: round2(u.precio2MonedaBase ?? u.Precio2MonedaBase ?? 0),
+        precio3: round2(u.precio3MonedaBase ?? u.Precio3MonedaBase ?? 0)
+      }))
     });
+    setModalAbierto(true);
+  };
 
-    // Asegúrate de llamarlo en el useEffect inicial
-    const empresaId = Number(empresaActiva?.id ?? 0);
+  const agregarUnidadVenta = () => {
+    const unidadDefault = unidadesMedida[0] || { idUnidad: '', nombreUnidad: '' };
+    const precioSugeridoComida = productoForm.naturalezaItem === 'COMIDA'
+      ? round2(Number(productoForm.costoServicioBase || 0) * (1 + Number(productoForm.porcentajeMargenDefecto || 0) / 100))
+      : 0;
+    setProductoForm((prev) => ({
+      ...prev,
+      unidades: [
+        ...prev.unidades,
+        {
+          idProductoUnidad: 0,
+          idUnidad: unidadDefault.idUnidad || unidadDefault.IdUnidad || '',
+          nombreUnidad: (unidadDefault.nombreUnidad || unidadDefault.nombre || '').toUpperCase(),
+          CodigoBarras: '',
+          cantidadEquivalente: 1,
+          precio1: precioSugeridoComida,
+          precio2: 0,
+          precio3: 0
+        }
+      ]
+    }));
+  };
 
-    useEffect(() => {
-        if (empresaId <= 0) return;
-        const cargarTodo = async () => {
-            await Promise.all([
-                cargarProductos(),
-                cargarTasasIva(),
-                cargarUnidadesMedida(),
-                cargarCategorias(),
-                cargarConceptosOperacionales()
-            ]);
+  const handleUnidadChange = (index, campo, valor) => {
+    setProductoForm((prev) => {
+      const nuevasUnidades = [...prev.unidades];
+      let valorFinal = valor;
+      if (campo === 'cantidadEquivalente' || campo.startsWith('precio') || campo === 'idUnidad') {
+        valorFinal = valor === '' ? '' : parseFloat(valor);
+      }
+      nuevasUnidades[index] = { ...nuevasUnidades[index], [campo]: valorFinal };
+      return { ...prev, unidades: nuevasUnidades };
+    });
+  };
+
+  const eliminarUnidadVenta = (index) => {
+    if (!window.confirm('¿Eliminar esta presentación del ítem?')) return;
+    setProductoForm((prev) => ({
+      ...prev,
+      unidades: prev.unidades.filter((_, i) => i !== index)
+    }));
+  };
+
+  const actualizarCostoMargenComida = (campo, valor) => {
+    const numVal = valor === '' ? 0 : parseFloat(valor) || 0;
+    setProductoForm((prev) => {
+      const costo = campo === 'costoServicioBase' ? numVal : Number(prev.costoServicioBase || 0);
+      const margen = campo === 'porcentajeMargenDefecto' ? numVal : Number(prev.porcentajeMargenDefecto || 0);
+      const precioCalculado = round2(costo * (1 + margen / 100));
+      const nuevasUnidades = [...prev.unidades];
+      if (nuevasUnidades.length > 0) {
+        nuevasUnidades[0] = { ...nuevasUnidades[0], precio1: precioCalculado };
+      }
+      return { ...prev, [campo]: valor, unidades: nuevasUnidades };
+    });
+  };
+
+  const aplicarMargenCategoriaAUnidades = () => {
+    const cat = categorias.find((c) => Number(c.idCategoria) === Number(productoForm.idCategoria));
+    const margen = Number(cat?.porcentajeMargen || 0);
+    const costo = Number(productoForm.costoUnitarioBase || 0);
+    if (costo <= 0) {
+      alert('⚠️ Indique primero el Costo Base ($) del ítem para calcular precios.');
+      return;
+    }
+    setProductoForm((prev) => ({
+      ...prev,
+      unidades: prev.unidades.map((u) => {
+        const equiv = Number(u.cantidadEquivalente || 1);
+        const p1 = round2(costo * equiv * (1 + margen / 100));
+        return { ...u, precio1: p1 };
+      })
+    }));
+  };
+
+  const guardarCambios = async () => {
+    if (!puedeEditar) return;
+    if (!productoForm.codigoProd.trim() || !productoForm.descripcion.trim()) {
+      alert('❌ Código y descripción son obligatorios.');
+      return;
+    }
+    if (!productoForm.idCategoria || productoForm.idCategoria === '0') {
+      alert('❌ Debe seleccionar una categoría válida.');
+      return;
+    }
+    if (!productoForm.idTasaIVA) {
+      alert('❌ Debe seleccionar una tasa de IVA.');
+      return;
+    }
+    if (!productoForm.conceptoOperacionalId) {
+      alert('❌ Debe seleccionar un Concepto Operacional válido.');
+      return;
+    }
+    if (!productoForm.unidades || productoForm.unidades.length === 0) {
+      alert('❌ Debe agregar al menos una presentación de venta y precio.');
+      return;
+    }
+    if (productoForm.unidades.some((u) => !u.idUnidad)) {
+      alert('❌ Seleccione la unidad de medida en todas las presentaciones.');
+      return;
+    }
+
+    try {
+      setGuardando(true);
+      const payload = {
+        codigoProd: productoForm.codigoProd.trim().toUpperCase(),
+        descripcion: productoForm.descripcion.trim(),
+        tipoArt: productoForm.tipoArt || 'Bien',
+        idCategoria: parseInt(productoForm.idCategoria, 10),
+        idTasaIVA: parseInt(productoForm.idTasaIVA, 10),
+        costoUnitarioBase: parseFloat(productoForm.costoUnitarioBase || 0),
+        stockMinimo: parseFloat(productoForm.stockMinimo || 0),
+        codigoBarras: productoForm.codigoBarras || '',
+        manejaImpuestoLicor: Boolean(productoForm.manejaImpuestoLicor),
+        impuestoLicorPorcentaje: parseFloat(productoForm.impuestoLicorPorcentaje || 0),
+        permiteDesglose: Boolean(productoForm.permiteDesglose),
+        empresaId,
+        naturalezaItem: productoForm.naturalezaItem || 'PRODUCTO',
+        controlaInventario: (productoForm.naturalezaItem || 'PRODUCTO') === 'PRODUCTO',
+        conceptoOperacionalId: productoForm.conceptoOperacionalId ? parseInt(productoForm.conceptoOperacionalId, 10) : null,
+        costoServicioBase: parseFloat(productoForm.costoServicioBase || 0),
+        porcentajeMargenDefecto: parseFloat(productoForm.porcentajeMargenDefecto || 0),
+        unidades: productoForm.unidades.map((u) => ({
+          idProductoUnidad: parseInt(u.idProductoUnidad || 0, 10),
+          idUnidad: parseInt(u.idUnidad, 10),
+          nombreUnidad: (u.nombreUnidad || u.NombreUnidad || '').toUpperCase(),
+          cantidadEquivalente: parseFloat(u.cantidadEquivalente || 1) || 1,
+          CodigoBarras: u.CodigoBarras || '',
+          precio1: round2(u.precio1 || 0),
+          precio2: round2(u.precio2 || 0),
+          precio3: round2(u.precio3 || 0)
+        }))
+      };
+
+      const url = productoForm.isNew
+        ? `${API_URL}/Productos`
+        : `${API_URL}/Productos/ActualizarProductoCompleto`;
+      const metodo = productoForm.isNew ? 'POST' : 'PUT';
+
+      const res = await fetch(url, {
+        method: metodo,
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload)
+      });
+
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { message: text }; }
+
+      if (res.ok) {
+        alert(`✅ ${data.message || 'Guardado exitosamente.'}`);
+        setModalAbierto(false);
+        await cargarProductos();
+      } else {
+        alert(`❌ Error del servidor: ${data.message || 'No se pudo guardar.'}`);
+      }
+    } catch (error) {
+      console.error('Error al guardar el producto:', error);
+      alert('❌ Falló la conexión o el servidor envió una respuesta inválida.');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const eliminarProducto = async (codigoProd) => {
+    if (!puedeEditar) return;
+    if (!window.confirm(`¿Eliminar el ítem ${codigoProd}? Esta acción no se puede deshacer.`)) return;
+
+    try {
+      setLoading(true);
+      const res = await fetch(`${API_URL}/Productos/${encodeURIComponent(codigoProd)}?empresaId=${empresaId}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+
+      if (res.ok) {
+        alert('🗑️ Ítem eliminado correctamente.');
+        await cargarProductos();
+      } else {
+        const data = await res.json();
+        alert(`⚠️ ${data.message || 'El ítem tiene movimientos asociados.'}`);
+      }
+    } catch {
+      alert('❌ Error de conexión.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // --- FILTROS Y KPIs ---
+  const productosFiltrados = useMemo(() => {
+    const termino = busqueda.trim().toLowerCase();
+    return productos.filter((p) => {
+      const nat = String(p.naturalezaItem || (p.esServicio ? 'SERVICIO' : 'PRODUCTO')).toUpperCase();
+      const coincideNat = filtroNaturaleza === 'TODAS' || nat === filtroNaturaleza;
+      const coincideCat = !filtroCategoria || String(p.idCategoria) === String(filtroCategoria);
+      const coincideTexto = !termino
+        || String(p.descripcion || '').toLowerCase().includes(termino)
+        || String(p.codigoProd || '').toLowerCase().includes(termino)
+        || String(p.codigoBarras || '').toLowerCase().includes(termino);
+      return coincideNat && coincideCat && coincideTexto;
+    });
+  }, [productos, busqueda, filtroNaturaleza, filtroCategoria]);
+
+  // Filas planas para el Editor Masivo de Precios (Producto x Presentación)
+  const filasPrecios = useMemo(() => {
+    const filas = [];
+    productosFiltrados.forEach((p) => {
+      const unidades = extraerLista(p.unidadesDeVenta);
+      const cat = categorias.find((c) => Number(c.idCategoria) === Number(p.idCategoria));
+      unidades.forEach((u) => {
+        filas.push({
+          producto: p,
+          unidad: u,
+          categoriaNombre: cat?.nombre || p.categoria?.nombre || '—',
+          margenCategoria: Number(cat?.porcentajeMargen || 0),
+          precio1Orig: round2(u.precioMonedaBase ?? 0),
+          precio2Orig: round2(u.precio2MonedaBase ?? 0),
+          precio3Orig: round2(u.precio3MonedaBase ?? 0)
+        });
+      });
+    });
+    return filas;
+  }, [productosFiltrados, categorias]);
+
+  const obtenerPrecioFila = (fila) => {
+    const ed = preciosEditados[fila.unidad.idProductoUnidad];
+    return {
+      precio1: ed ? Number(ed.precio1) : fila.precio1Orig,
+      precio2: ed ? Number(ed.precio2) : fila.precio2Orig,
+      precio3: ed ? Number(ed.precio3) : fila.precio3Orig
+    };
+  };
+
+  const cambiarPrecioCelda = (fila, campo, valorRaw) => {
+    const valor = valorRaw === '' ? 0 : round2(parseFloat(valorRaw));
+    const id = fila.unidad.idProductoUnidad;
+    const actual = obtenerPrecioFila(fila);
+    setPreciosEditados((prev) => ({
+      ...prev,
+      [id]: { ...actual, [campo]: valor }
+    }));
+  };
+
+  const filasDestinoMasivo = () => {
+    const idsMarcados = Object.keys(seleccionMasiva).filter((k) => seleccionMasiva[k]);
+    return idsMarcados.length > 0
+      ? filasPrecios.filter((f) => seleccionMasiva[f.unidad.idProductoUnidad])
+      : filasPrecios;
+  };
+
+  const validarListasSeleccionadas = () => {
+    if (!listasAjuste.p1 && !listasAjuste.p2 && !listasAjuste.p3) {
+      alert('⚠️ Seleccione al menos una lista de precios a modificar (Precio 1, Precio 2 o Precio 3).');
+      return false;
+    }
+    return true;
+  };
+
+  const aplicarPorcentajeMasivo = () => {
+    if (!validarListasSeleccionadas()) return;
+    const pct = parseFloat(porcentajeMasivo);
+    if (Number.isNaN(pct) || pct === 0) {
+      alert('⚠️ Indique un porcentaje válido distinto de 0 (ej. 10 o -5).');
+      return;
+    }
+    const factor = 1 + (pct / 100);
+    const destino = filasDestinoMasivo();
+    if (destino.length === 0) return;
+
+    setPreciosEditados((prev) => {
+      const next = { ...prev };
+      destino.forEach((f) => {
+        const cur = next[f.unidad.idProductoUnidad] || {
+          precio1: f.precio1Orig,
+          precio2: f.precio2Orig,
+          precio3: f.precio3Orig
         };
-        cargarTodo();
-    }, [empresaId, API_URL]);
-
-
-    const cargarProductos = async () => {
-        try {
-            setLoading(true);
-            if (empresaId <= 0) return;
-            const res = await fetch(`${API_URL}/Productos?empresaId=${empresaId}`, { headers: getAuthHeaders() });
-            if (res.ok) {
-                const data = await res.json();
-                setProductos(data);
-            }
-        } catch (error) {
-            console.error("Error al cargar productos:", error);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const cargarUnidadesMedida = async () => {
-        try {
-            if (empresaId <= 0) return;
-            const res = await fetch(`${API_URL}/UnidadesMedida?empresaId=${empresaId}`, { headers: getAuthHeaders() });
-            if (res.ok) {
-                const data = await res.json();
-                setUnidadesMedida(data);
-            }
-        } catch (error) {
-            console.error("Error cargando unidades de medida:", error);
-        }
-    };
-    const cargarCategorias = async () => {
-        try {
-            if (empresaId <= 0) return;
-            const res = await fetch(`${API_URL}/Categorias?empresaId=${empresaId}`, { headers: getAuthHeaders() });
-            if (res.ok) {
-                const data = await res.json();
-                setCategorias(data);
-            }
-        } catch (error) {
-            console.error("Error cargando categorías", error);
-        }
-    };
-    const cargarTasasIva = async () => {
-        try {
-            // Nota: Se usa /TasasIVA según la ruta estándar de tu controlador
-            if (empresaId <= 0) return;
-            const res = await fetch(`${API_URL}/TasasIVA?empresaId=${empresaId}`, { headers: getAuthHeaders() });
-            if (res.ok) {
-                const data = await res.json();
-                setTasasIva(data);
-            }
-        } catch (error) {
-            console.error("Error al cargar tasas de IVA:", error);
-        }
-    };
-    const guardarUnidadCatalogo = async () => {
-        if (!unidadForm.nombreUnidad.trim()) return alert("⚠️ Escriba un nombre para la unidad.");
-
-        try {
-            setLoadingUnidad(true);
-            const metodo = unidadForm.idUnidad === 0 ? 'POST' : 'PUT';
-            const url = unidadForm.idUnidad === 0 
-                ? `${API_URL}/UnidadesMedida` 
-                : `${API_URL}/UnidadesMedida/${unidadForm.idUnidad}`;
-
-            const res = await fetch(url, {
-                method: metodo,
-                headers: getAuthHeaders(),
-                body: JSON.stringify({ 
-                    idUnidad: unidadForm.idUnidad,
-                    nombreUnidad: unidadForm.nombreUnidad.toUpperCase(),
-                    // Si tu backend requiere CantidadEquivalente, enviamos 1 por defecto
-                    cantidadEquivalente: 1 
-                })
-            });
-
-            if (res.ok) {
-                await cargarUnidadesMedida(); // Recargar la lista para los dropdowns
-                setUnidadForm({ idUnidad: 0, nombreUnidad: '' }); // Limpiar formulario
-                if (unidadForm.idUnidad !== 0) alert("✅ Unidad actualizada");
-            } else {
-                alert("❌ Error al guardar unidad");
-            }
-        } catch (error) {
-            console.error(error);
-            alert("Error de conexión");
-        } finally {
-            setLoadingUnidad(false);
-        }
-    };
-
-    const borrarUnidadCatalogo = async (id) => {
-        if(!window.confirm("¿Seguro de eliminar esta unidad del sistema?")) return;
-        try {
-            const res = await fetch(`${API_URL}/UnidadesMedida/${id}`, {
-                method: 'DELETE',
-                headers: getAuthHeaders()
-            });
-            if(res.ok) {
-                cargarUnidadesMedida();
-            } else {
-                alert("⚠️ No se puede eliminar (probablemente esté en uso en algún producto).");
-            }
-        } catch(e) { console.error(e); }
-    };
-
-    const editarUnidadCatalogo = (u) => {
-        setUnidadForm({
-            idUnidad: u.idUnidad || u.IdUnidad,
-            nombreUnidad: u.nombreUnidad || u.nombre || u.NombreUnidad
-        });
-    };
-
-    const abrirEditar = (p) => {
-        const listaUnidades = p.unidadesDeVenta?.$values || p.unidadesDeVenta || [];
-        const unidadPrincipal = listaUnidades[0] || {};
-        const naturaleza = p.naturalezaItem
-            || p.NaturalezaItem
-            || (p.esServicio || p.tipoArt === 'Servicio' ? 'SERVICIO' : 'PRODUCTO');
-
-        setProductoForm({
-            codigoProd: p.codigoProd,
-            descripcion: p.descripcion,
-            idTasaIVA: p.idTasaIVA ?? '',
-            idCategoria: p.idCategoria ?? '',
-            idUnidad: unidadPrincipal.idUnidad || unidadPrincipal.IdUnidad || '',
-            nombreUnidad: unidadPrincipal.nombreUnidad || unidadPrincipal.NombreUnidad || '',
-            tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio',
-            stockMinimo: p.stockMinimo ?? 0,
-            codigoBarras: p.codigoBarras || '',
-            manejaImpuestoLicor: Boolean(p.manejaImpuestoLicor),
-            impuestoLicorPorcentaje: p.impuestoLicorPorcentaje || 0,
-            permiteDesglose: Boolean(p.permiteDesglose),
-            naturalezaItem: naturaleza,
-            controlaInventario: p.controlaInventario ?? (naturaleza === 'PRODUCTO'),
-            conceptoOperacionalId: p.conceptoOperacionalId ?? p.ConceptoOperacionalId ?? '',
-            costoServicioBase: Number(p.costoServicioBase ?? p.CostoServicioBase ?? 0),
-            porcentajeMargenDefecto: Number(p.porcentajeMargenDefecto ?? p.PorcentajeMargenDefecto ?? 0),
-            isNew: false,
-            unidades: listaUnidades.map(u => ({
-                idProductoUnidad: u.idProductoUnidad,
-                idUnidad: u.idUnidad || u.IdUnidad,
-                nombreUnidad: u.nombreUnidad || u.NombreUnidad || '',
-                CodigoBarras: u.CodigoBarras || u.codigoBarras || '',
-                cantidadEquivalente: u.cantidadEquivalente ?? 1,
-                precio1: u.precioMonedaBase ?? u.PrecioMonedaBase ?? 0,
-                precio2: u.precio2MonedaBase ?? u.Precio2MonedaBase ?? 0,
-                precio3: u.precio3MonedaBase ?? u.Precio3MonedaBase ?? 0
-            }))
-        });
-        setModalAbierto(true);
-    };
-
-    const agregarUnidadVenta = () => {
-        // Al agregar una nueva presentación, por defecto selecciona la primera unidad del catálogo si existe
-        const unidadDefault = unidadesMedida[0] || { idUnidad: '', nombreUnidad: '' };
-        const precioSugeridoComida = productoForm.naturalezaItem === 'COMIDA'
-            ? round2(Number(productoForm.costoServicioBase || 0) * (1 + Number(productoForm.porcentajeMargenDefecto || 0) / 100))
-            : 0;
-        setProductoForm({
-            ...productoForm,
-            unidades: [
-                ...productoForm.unidades,
-                {
-                    idUnidad: unidadDefault.idUnidad,
-                    nombreUnidad: unidadDefault.nombreUnidad,
-                    ProductoUnidadCodigoBarras: unidadDefault.CodigoBarras || '',
-                    cantidadEquivalente: 1,
-                    precio1: precioSugeridoComida,
-                    precio2: 0,
-                    precio3: 0
-                }
-            ]
-        });
-    };
-    // Corregido: Ahora acepta exactamente los parámetros que envías desde el onChange
-    const handleUnidadChange = (index, campo, valor) => {
-        const nuevasUnidades = [...productoForm.unidades];
-        let valorFinal = valor;
-
-        if (campo === 'cantidadEquivalente' || campo.startsWith('precio') || campo === 'idUnidad') {
-            valorFinal = valor === "" ? "" : parseFloat(valor);
-        } 
-        nuevasUnidades[index] = {
-            ...nuevasUnidades[index],
-            [campo]: valorFinal
+        next[f.unidad.idProductoUnidad] = {
+          precio1: listasAjuste.p1 ? Math.max(0, round2(cur.precio1 * factor)) : cur.precio1,
+          precio2: listasAjuste.p2 ? Math.max(0, round2(cur.precio2 * factor)) : cur.precio2,
+          precio3: listasAjuste.p3 ? Math.max(0, round2(cur.precio3 * factor)) : cur.precio3
         };
-        setProductoForm({ ...productoForm, unidades: nuevasUnidades });
-    };
+      });
+      return next;
+    });
+  };
 
-    // Elimina la presentación (fila de unidades) en la posición indicada
-    const eliminarUnidadVenta = (index) => {
-        if (!window.confirm('¿Eliminar esta presentación del producto?')) return;
-        setProductoForm(prev => ({
-            ...prev,
-            unidades: prev.unidades.filter((_, i) => i !== index)
-        }));
-    };
+  const recalcularPorMargenMasivo = () => {
+    if (!validarListasSeleccionadas()) return;
+    const destino = filasDestinoMasivo();
+    if (destino.length === 0) return;
 
-    const actualizarCostoMargenComida = (campo, valor) => {
-        const numVal = valor === '' ? 0 : parseFloat(valor) || 0;
-        setProductoForm(prev => {
-            const costo = campo === 'costoServicioBase' ? numVal : Number(prev.costoServicioBase || 0);
-            const margen = campo === 'porcentajeMargenDefecto' ? numVal : Number(prev.porcentajeMargenDefecto || 0);
-            const precioCalculado = round2(costo * (1 + margen / 100));
+    setPreciosEditados((prev) => {
+      const next = { ...prev };
+      destino.forEach((f) => {
+        const p = f.producto;
+        const costoBase = String(p.naturalezaItem || '').toUpperCase() === 'COMIDA'
+          ? Number(p.costoServicioBase || p.costoUnitarioBase || 0)
+          : Number(p.costoUnitarioBase || 0);
+        if (costoBase <= 0) return;
 
-            const nuevasUnidades = [...prev.unidades];
-            if (nuevasUnidades.length > 0) {
-                nuevasUnidades[0] = { ...nuevasUnidades[0], precio1: precioCalculado };
-            }
+        const margen = String(p.naturalezaItem || '').toUpperCase() === 'COMIDA'
+          ? Number(p.porcentajeMargenDefecto || f.margenCategoria || 0)
+          : f.margenCategoria;
+        const equiv = Number(f.unidad.cantidadEquivalente || 1);
+        const sugerido = round2(costoBase * equiv * (1 + margen / 100));
 
-            return {
-                ...prev,
-                [campo]: valor,
-                unidades: nuevasUnidades
-            };
-        });
-    };
-    const guardarCambios = async () => {
-        // Validación básica
-        if (!productoForm.idCategoria || productoForm.idCategoria === "0") {
-            alert("❌ Debe seleccionar una categoría válida");
-            return;
-        }
-        if (!productoForm.conceptoOperacionalId) {
-            alert("❌ Debe seleccionar un Concepto Operacional válido");
-            return;
-        }
-        if (!productoForm.unidades || productoForm.unidades.length === 0) {
-            alert("❌ Debe agregar al menos una presentación de venta y precio.");
-            return;
-        }
-        if (productoForm.unidades.some(u => !u.idUnidad)) {
-            alert("❌ Seleccione la unidad de medida en todas las presentaciones.");
-            return;
-        }
+        const cur = next[f.unidad.idProductoUnidad] || {
+          precio1: f.precio1Orig,
+          precio2: f.precio2Orig,
+          precio3: f.precio3Orig
+        };
+        next[f.unidad.idProductoUnidad] = {
+          precio1: listasAjuste.p1 ? sugerido : cur.precio1,
+          precio2: listasAjuste.p2 ? sugerido : cur.precio2,
+          precio3: listasAjuste.p3 ? sugerido : cur.precio3
+        };
+      });
+      return next;
+    });
+  };
 
-        try {
-            setGuardando(true);
+  const cambiosPendientes = useMemo(() => {
+    return filasPrecios.filter((f) => {
+      const ed = preciosEditados[f.unidad.idProductoUnidad];
+      if (!ed) return false;
+      return round2(ed.precio1) !== f.precio1Orig
+        || round2(ed.precio2) !== f.precio2Orig
+        || round2(ed.precio3) !== f.precio3Orig;
+    });
+  }, [filasPrecios, preciosEditados]);
 
-            // Preparamos el objeto EXACTAMENTE como lo espera el DTO del Backend
-            const payload = {
-                codigoProd: productoForm.codigoProd,
-                descripcion: productoForm.descripcion,
-                tipoArt: productoForm.tipoArt || "Bien",
-                idCategoria: parseInt(productoForm.idCategoria),
-                idTasaIVA: parseInt(productoForm.idTasaIVA),
-                stockMinimo: parseFloat(productoForm.stockMinimo || 0),
-                codigoBarras: productoForm.ProductoUnidadCodigoBarras || "",
-                manejaImpuestoLicor: !!productoForm.manejaImpuestoLicor,
-                impuestoLicorPorcentaje: parseFloat(productoForm.impuestoLicorPorcentaje || 0),
-                permiteDesglose: !!productoForm.permiteDesglose,
-                empresaId: Number(empresaActiva?.id ?? 1),
-                naturalezaItem: productoForm.naturalezaItem || 'PRODUCTO',
-                controlaInventario: (productoForm.naturalezaItem || 'PRODUCTO') === 'PRODUCTO',
-                conceptoOperacionalId: productoForm.conceptoOperacionalId ? parseInt(productoForm.conceptoOperacionalId) : null,
-                costoServicioBase: parseFloat(productoForm.costoServicioBase || 0),
-                porcentajeMargenDefecto: parseFloat(productoForm.porcentajeMargenDefecto || 0),
-                // Importante: El backend necesita el ID de la unidad para saber QUÉ fila actualizar
-                unidades: productoForm.unidades.map(u => ({
-                    idProductoUnidad: parseInt(u.idProductoUnidad || 0),
-                    idUnidad: parseInt(u.idUnidad), // <--- Vital para saber si es Caja, Bulto, etc.
-                    nombreUnidad: u.nombreUnidad || u.NombreUnidad, // <--- Para actualizar el nombre
-                    cantidadEquivalente: parseFloat(u.cantidadEquivalente || 1), // <--- Para cálculos 
-                    CodigoBarras: u.CodigoBarras || '',
-                    precio1: parseFloat(u.precio1 || 0),
-                    precio2: parseFloat(u.precio2 || 0),
-                    precio3: parseFloat(u.precio3 || 0)
-                }))
-            };
+  const guardarPreciosMasivo = async () => {
+    if (!puedeEditar || cambiosPendientes.length === 0) return;
+    if (!window.confirm(`¿Guardar los nuevos precios para ${cambiosPendientes.length} presentación(es)? Se sincronizará automáticamente su equivalente en Bs.`)) return;
 
-            const url = productoForm.isNew 
-                ? `${API_URL}/Productos` 
-                : `${API_URL}/Productos/ActualizarProductoCompleto`;
-        
-            const metodo = productoForm.isNew ? 'POST' : 'PUT';
-
-            const res = await fetch(url, {
-                method: metodo,
-                headers: getAuthHeaders(),
-                body: JSON.stringify(payload)
-            });
-
-            // Verificamos si la respuesta tiene contenido antes de intentar parsear JSON
-            const text = await res.text();
-            const data = text ? JSON.parse(text) : {};
-            console.log("Respuesta bruta del servidor:", text);
-
-            if (res.ok) {
-                alert("✅ " + (data.message || "Guardado exitosamente"));
-                setModalAbierto(false);
-                await cargarProductos(); // Refrescar la tabla
-            } else {
-                alert("❌ Error del servidor: " + (data.message || "Error desconocido"));
-            }
-
-        } catch (error) {
-            console.error("Error al guardar el producto:", error.message);
-            alert("❌ Falló la conexión o el servidor envió una respuesta inválida.");
-        } finally {
-            setGuardando(false);
-        }
-    };
-    const eliminarProducto = async (codigoProd) => {
-        if (!window.confirm(`¿Estás seguro de eliminar el producto ${codigoProd}? Esta acción no se puede deshacer.`)) return;
-
-        try {
-            setLoading(true);
-            const res = await fetch(`${API_URL}/Productos/${codigoProd}`, {
-                method: 'DELETE',
-                headers: getAuthHeaders(),
-            });
-
-            if (res.ok) {
-                alert("🗑️ Producto eliminado correctamente");
-                cargarProductos(); // Recargar la tabla
-            } else {
-                const data = await res.json();
-                alert("⚠️ No se pudo eliminar: " + (data.message || "El producto tiene movimientos asociados."));
-            }
-        } catch (error) {
-            console.error(error);
-            alert("Error de conexión");
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const productosFiltrados = productos.filter(p => {
-        const termino = busqueda.toLowerCase();
-        return (
-            p.descripcion.toLowerCase().includes(termino) || 
-            p.codigoProd.toLowerCase().includes(termino)
-        );
+    const payload = cambiosPendientes.map((f) => {
+      const ed = preciosEditados[f.unidad.idProductoUnidad];
+      return {
+        idProductoUnidad: f.unidad.idProductoUnidad,
+        precio1: round2(ed.precio1),
+        precio2: round2(ed.precio2),
+        precio3: round2(ed.precio3)
+      };
     });
 
-    const formatearStock = (p) => {
-        if (p.tipoArt === 'Servicio' || p.tipoArt === 'S') return 'N/A';
+    try {
+      setGuardandoMasivo(true);
+      const res = await fetch(`${API_URL}/Productos/ActualizarPreciosMasivo?empresaId=${empresaId}`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload)
+      });
+      const txt = await res.text();
+      let data = {};
+      try { data = txt ? JSON.parse(txt) : {}; } catch { data = { message: txt }; }
 
-        const unidad = p.unidadesDeVenta?.[0];
-        const factor = unidad?.cantidadEquivalente || 1;
-        const stockCalculado = p.stockActual / factor;
+      if (res.ok) {
+        alert(`✅ ${data.message || 'Precios actualizados correctamente.'}`);
+        setPreciosEditados({});
+        setSeleccionMasiva({});
+        await cargarProductos();
+      } else {
+        alert(`❌ ${data.message || 'No se pudieron actualizar los precios.'}`);
+      }
+    } catch {
+      alert('❌ Error de conexión al actualizar precios.');
+    } finally {
+      setGuardandoMasivo(false);
+    }
+  };
 
-        if (factor === 1000) {
-            return `${stockCalculado.toFixed(3)} Kg`;
-        }
+  const formatearStock = (p) => {
+    const nat = String(p.naturalezaItem || '').toUpperCase();
+    if (nat !== 'PRODUCTO' && (p.esServicio || p.tipoArt === 'Servicio')) return 'Servicio';
+    const unidad = extraerLista(p.unidadesDeVenta)[0];
+    const factor = unidad?.cantidadEquivalente || 1;
+    const stockCalculado = Number(p.stockActual || 0) / factor;
+    return Number.isInteger(stockCalculado) ? stockCalculado.toString() : stockCalculado.toFixed(2);
+  };
 
-        return Number.isInteger(stockCalculado) 
-            ? stockCalculado.toString() 
-            : stockCalculado.toFixed(2);
-    };
-
-    
-    const actualizarUnidadFila = (index, campo, valor) => {
-        setProductoForm(prev => {
-            const nuevas = [...prev.unidades];
-            nuevas[index] = { ...nuevas[index], [campo]: valor };
-            return { ...prev, unidades: nuevas };
-        });
-    };
-    const guardarCategoriaCatalogo = async () => {
-        if (!categoriaForm.nombreCategoria.trim()) return alert("⚠️ Escriba un nombre para la categoría.");
-
-        try {
-            setLoadingCategoria(true);
-            const metodo = categoriaForm.idCategoria === 0 ? 'POST' : 'PUT';
-            const url = categoriaForm.idCategoria === 0 
-                ? `${API_URL}/Categorias` 
-                : `${API_URL}/Categorias/${categoriaForm.idCategoria}`;
-
-            const res = await fetch(url, {
-                method: metodo,
-                headers: getAuthHeaders(),
-                body: JSON.stringify({ 
-                    idCategoria: categoriaForm.idCategoria,
-                    empresaId,
-                    nombre: categoriaForm.nombreCategoria.toUpperCase()
-                })
-            });
-
-            if (res.ok) {
-                await cargarCategorias(); // Recargar el dropdown principal
-                setCategoriaForm({ idCategoria: 0, nombreCategoria: '' }); // Limpiar form
-                alert("✅ Categoría guardada correctamente");
-            } else {
-                alert("❌ Error al guardar categoría");
-            }
-        } catch (error) {
-            console.error(error);
-            alert("Error de conexión");
-        } finally {
-            setLoadingCategoria(false);
-        }
-    };
-
-    const borrarCategoriaCatalogo = async (id) => {
-        if(!window.confirm("¿Seguro de eliminar esta categoría? Si tiene productos asociados, fallará.")) return;
-        try {
-            const res = await fetch(`${API_URL}/Categorias/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
-            if(res.ok) {
-                cargarCategorias();
-                alert("🗑️ Categoría eliminada");
-            } else {
-                alert("⚠️ No se puede eliminar (probablemente esté en uso).");
-            }
-        } catch(e) { console.error(e); }
-    };
-
-    const editarCategoriaCatalogo = (cat) => {
-        setCategoriaForm({
-            idCategoria: cat.idCategoria,
-            nombreCategoria: cat.nombreCategoria || cat.nombre
-        });
-    };
-
-    const cargarConceptosOperacionales = async () => {
-        try {
-            const empresaId = Number(empresaActiva?.id ?? 1);
-            const res = await fetch(`${API_URL}/conceptos-operacionales?empresaId=${empresaId}&tipo=VENTA`, { headers: getAuthHeaders() });
-            if (res.ok) setConceptosOperacionales(await res.json());
-        } catch (error) {
-            console.error('Error cargando conceptos operacionales', error);
-        }
-    };
-
+  if (perfilEmpresa === 'CONTABLE') {
     return (
-        <div className="modulo-container">
-            {/* CABECERA Y ACCIONES PRINCIPALES */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-                <h2>🍎 Gestión de Inventario</h2>
-                <div style={{ display: 'flex', gap: '10px' }}>
-                    <button onClick={cargarProductos} className="btn-secondary" style={{ padding: '8px 15px' }}>
-                        🔄 Refrescar
-                    </button>
-                    <button 
-                        onClick={() => {
-                            setProductoForm(crearFormVacio());
-                            setModalAbierto(true);
-                        }}
-                        className="btn-primary" 
-                        style={{ background: '#10b981', fontWeight: 'bold' }}
-                    >
-                        + Nuevo Producto
-                    </button>
-                </div>
+      <div style={{ padding: '24px', color: '#e2e8f0' }}>
+        <div style={{ ...cardStyle, border: '1px solid #f59e0b' }}>
+          <h3 style={{ margin: '0 0 6px 0', color: '#fbbf24' }}>📦 Catálogo de Productos, Servicios y Precios</h3>
+          <p style={{ margin: 0, color: '#cbd5e1', fontSize: '0.9rem' }}>
+            Este módulo de gestión comercial y control financiero pertenece al perfil operativo <b>ERP Clínica</b>. Las empresas <b>CONTABLE</b> registran sus ventas y compras por conceptos contables en los Libros Fiscales.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const totalProductos = productos.filter((p) => String(p.naturalezaItem || 'PRODUCTO').toUpperCase() === 'PRODUCTO').length;
+  const totalServicios = productos.length - totalProductos;
+  const totalBajoStock = productos.filter((p) =>
+    String(p.naturalezaItem || 'PRODUCTO').toUpperCase() === 'PRODUCTO'
+    && Number(p.stockActual || 0) <= Number(p.stockMinimo || 0)
+  ).length;
+
+  const conceptosFiltradosModal = conceptosOperacionales.filter((c) => {
+    const cta = String(c.cuentaContable || '');
+    return productoForm.naturalezaItem === 'HONORARIO'
+      ? (cta.startsWith('2.1') || cta.startsWith('21'))
+      : (cta.startsWith('4.1') || cta.startsWith('41'));
+  });
+  const conceptosAMostrar = conceptosFiltradosModal.length > 0 ? conceptosFiltradosModal : conceptosOperacionales;
+
+  const todasMarcadas = filasPrecios.length > 0 && filasPrecios.every((f) => seleccionMasiva[f.unidad.idProductoUnidad]);
+
+  return (
+    <div style={{ padding: '24px', color: '#e2e8f0', minHeight: '80vh' }}>
+      {/* Cabecera */}
+      <div style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+        <div>
+          <h2 style={{ margin: '0 0 4px 0', color: '#38bdf8', fontSize: '1.25rem' }}>
+            🏥 Catálogo de Productos, Servicios y Lista de Precios
+          </h2>
+          <span style={{ color: '#94a3b8', fontSize: '0.84rem' }}>
+            🏢 <b style={{ color: '#60a5fa' }}>{empresaActiva?.razonSocial || empresaActiva?.nombre || '—'}</b>
+            {' · '}Tasa BCV: <b style={{ color: '#fbbf24' }}>{tasaCambio > 0 ? `${fmt(tasaCambio)} Bs./$` : 'Sin tasa'}</b>
+            {!puedeEditar && <b style={{ color: '#fbbf24' }}> · Solo lectura ({rolEnEmpresaActiva || user?.rol})</b>}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setVista('catalogo')}
+            style={{
+              background: vista === 'catalogo' ? '#2563eb' : '#334155',
+              color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 14px', cursor: 'pointer', fontWeight: 'bold'
+            }}
+          >
+            📋 Catálogo ({productos.length})
+          </button>
+          {puedeEditar && (
+            <button
+              type="button"
+              onClick={() => setVista('precios')}
+              style={{
+                background: vista === 'precios' ? '#7c3aed' : '#334155',
+                color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 14px', cursor: 'pointer', fontWeight: 'bold'
+              }}
+            >
+              💲 Cambio Masivo de Precios
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={cargarProductos}
+            disabled={loading}
+            style={{
+              background: '#0f766e', color: '#fff', border: 'none', borderRadius: '8px',
+              padding: '9px 14px', cursor: loading ? 'wait' : 'pointer', fontWeight: 'bold'
+            }}
+          >
+            {loading ? '⏳…' : '🔄 Refrescar'}
+          </button>
+          {puedeEditar && (
+            <button
+              type="button"
+              onClick={abrirNuevo}
+              style={{
+                background: '#059669', color: '#fff', border: 'none', borderRadius: '8px',
+                padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold'
+              }}
+            >
+              ➕ Nuevo Ítem / Servicio
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* KPIs */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '18px' }}>
+        <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '12px 16px' }}>
+          <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Total Catálogo</div>
+          <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#38bdf8' }}>{productos.length}</div>
+        </div>
+        <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '12px 16px' }}>
+          <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Productos / Farmacia</div>
+          <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#34d399' }}>{totalProductos}</div>
+        </div>
+        <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '12px 16px' }}>
+          <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Servicios / Honorarios / Clínica</div>
+          <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#c084fc' }}>{totalServicios}</div>
+        </div>
+        <div style={{ background: '#0f172a', border: `1px solid ${totalBajoStock > 0 ? '#ef4444' : '#334155'}`, borderRadius: '10px', padding: '12px 16px' }}>
+          <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Stock Crítico</div>
+          <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: totalBajoStock > 0 ? '#f87171' : '#34d399' }}>
+            {totalBajoStock}
+          </div>
+        </div>
+      </div>
+
+      {/* Barra de filtros */}
+      <div style={{ ...cardStyle, display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '12px', alignItems: 'center' }}>
+        <input
+          type="text"
+          placeholder="🔍 Buscar por código, descripción o código de barras..."
+          value={busqueda}
+          onChange={(e) => setBusqueda(e.target.value)}
+          style={inputStyle}
+        />
+        <select value={filtroNaturaleza} onChange={(e) => setFiltroNaturaleza(e.target.value)} style={inputStyle}>
+          <option value="TODAS">Todas las naturalezas</option>
+          {NATURALEZAS.map((n) => (
+            <option key={n.valor} value={n.valor}>{n.etiqueta}</option>
+          ))}
+        </select>
+        <select value={filtroCategoria} onChange={(e) => setFiltroCategoria(e.target.value)} style={inputStyle}>
+          <option value="">Todas las categorías</option>
+          {categorias.map((c) => (
+            <option key={c.idCategoria} value={c.idCategoria}>{c.nombre} ({Number(c.porcentajeMargen || 0)}%)</option>
+          ))}
+        </select>
+      </div>
+
+      {/* VISTA 1: CATÁLOGO GENERAL */}
+      {vista === 'catalogo' && (
+        <div style={cardStyle}>
+          {loading ? (
+            <div style={{ textAlign: 'center', padding: '32px', color: '#94a3b8' }}>⏳ Cargando catálogo…</div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+                <thead>
+                  <tr style={{ background: '#0f172a' }}>
+                    <th style={thStyle}>Código</th>
+                    <th style={thStyle}>Descripción / Categoría</th>
+                    <th style={thStyle}>Naturaleza</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>IVA</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>Stock</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>Costo ($)</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>P1 ($)</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>P2 ($)</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>P3 ($)</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>Ref. Bs (P1)</th>
+                    {puedeEditar && <th style={{ ...thStyle, textAlign: 'center' }}>Acciones</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {productosFiltrados.length === 0 ? (
+                    <tr>
+                      <td colSpan={puedeEditar ? 11 : 10} style={{ ...tdStyle, textAlign: 'center', color: '#94a3b8', padding: '26px' }}>
+                        No se encontraron ítems coincidentes.
+                      </td>
+                    </tr>
+                  ) : productosFiltrados.map((p) => {
+                    const natKey = String(p.naturalezaItem || (p.esServicio ? 'SERVICIO' : 'PRODUCTO')).toUpperCase();
+                    const natInfo = NATURALEZAS.find((n) => n.valor === natKey) || NATURALEZAS[0];
+                    const unidadPrin = extraerLista(p.unidadesDeVenta)[0] || {};
+                    const p1 = Number(unidadPrin.precioMonedaBase ?? 0);
+                    const p2 = Number(unidadPrin.precio2MonedaBase ?? 0);
+                    const p3 = Number(unidadPrin.precio3MonedaBase ?? 0);
+                    const costo = Number(p.costoUnitarioBase ?? 0);
+                    const esBajo = natKey === 'PRODUCTO' && Number(p.stockActual || 0) <= Number(p.stockMinimo || 0);
+
+                    return (
+                      <tr key={p.codigoProd}>
+                        <td style={{ ...tdStyle, fontFamily: 'monospace' }}>
+                          <code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: '4px' }}>{p.codigoProd}</code>
+                        </td>
+                        <td style={tdStyle}>
+                          <b>{p.descripcion}</b>
+                          <span style={{ display: 'block', fontSize: '0.73rem', color: '#94a3b8' }}>
+                            {p.categoria?.nombre || 'Sin categoría'}
+                            {unidadPrin.nombreUnidad ? ` · ${unidadPrin.nombreUnidad}` : ''}
+                          </span>
+                        </td>
+                        <td style={tdStyle}>
+                          <span style={{
+                            background: '#0f172a',
+                            border: `1px solid ${natInfo.color}`,
+                            color: natInfo.color,
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            fontSize: '0.72rem',
+                            fontWeight: 'bold',
+                            whiteSpace: 'nowrap'
+                          }}>
+                            {natInfo.etiqueta}
+                          </span>
+                        </td>
+                        <td style={{ ...tdStyle, textAlign: 'right', color: '#cbd5e1' }}>
+                          {Number(p.tasaIVA?.porcentaje ?? 0)}%
+                        </td>
+                        <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold', color: esBajo ? '#f87171' : '#f8fafc' }}>
+                          {formatearStock(p)}
+                        </td>
+                        <td style={{ ...tdStyle, textAlign: 'right', color: '#94a3b8' }}>${fmt(costo)}</td>
+                        <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold', color: '#34d399' }}>${fmt(p1)}</td>
+                        <td style={{ ...tdStyle, textAlign: 'right', color: '#cbd5e1' }}>${fmt(p2)}</td>
+                        <td style={{ ...tdStyle, textAlign: 'right', color: '#cbd5e1' }}>${fmt(p3)}</td>
+                        <td style={{ ...tdStyle, textAlign: 'right', color: '#60a5fa', fontWeight: 'bold' }}>
+                          {tasaCambio > 0 ? fmt(p1 * tasaCambio) : '—'}
+                        </td>
+                        {puedeEditar && (
+                          <td style={{ ...tdStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>
+                            <button
+                              type="button"
+                              onClick={() => abrirEditar(p)}
+                              style={{ padding: '5px 10px', fontSize: '0.78rem', background: '#4f46e5', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', marginRight: '5px' }}
+                            >
+                              ✏️ Gestionar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => eliminarProducto(p.codigoProd)}
+                              title="Eliminar ítem"
+                              style={{ padding: '5px 9px', fontSize: '0.78rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer' }}
+                            >
+                              🗑️
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VISTA 2: EDITOR Y CAMBIO MASIVO DE PRECIOS */}
+      {vista === 'precios' && puedeEditar && (
+        <div style={cardStyle}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
+            <div>
+              <h3 style={{ margin: 0, color: '#c084fc' }}>💲 Editor Rápido y Cambio Masivo de Precios (USD → Bs.)</h3>
+              <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                Los montos en USD se redondean automáticamente a 2 decimales y el backend congela su equivalente en Bs. a tasa {fmt(tasaCambio || 1)}.
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              {cambiosPendientes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPreciosEditados({})}
+                  style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 12px', cursor: 'pointer', fontSize: '0.82rem' }}
+                >
+                  ↩️ Revertir ({cambiosPendientes.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={guardarPreciosMasivo}
+                disabled={guardandoMasivo || cambiosPendientes.length === 0}
+                style={{
+                  background: cambiosPendientes.length > 0 ? '#059669' : '#334155',
+                  color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px',
+                  cursor: cambiosPendientes.length > 0 && !guardandoMasivo ? 'pointer' : 'not-allowed',
+                  fontWeight: 'bold', opacity: cambiosPendientes.length > 0 ? 1 : 0.6
+                }}
+              >
+                {guardandoMasivo ? '⏳ Guardando…' : `💾 Guardar Cambios (${cambiosPendientes.length})`}
+              </button>
+            </div>
+          </div>
+
+          {/* Barra de herramientas masiva */}
+          <div style={{
+            background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '12px 14px',
+            marginBottom: '14px', display: 'flex', flexWrap: 'wrap', gap: '14px', alignItems: 'center'
+          }}>
+            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', fontSize: '0.82rem' }}>
+              <b style={{ color: '#93c5fd' }}>Listas a ajustar:</b>
+              <label style={{ display: 'flex', gap: '4px', alignItems: 'center', cursor: 'pointer' }}>
+                <input type="checkbox" checked={listasAjuste.p1} onChange={(e) => setListasAjuste({ ...listasAjuste, p1: e.target.checked })} />
+                Precio 1
+              </label>
+              <label style={{ display: 'flex', gap: '4px', alignItems: 'center', cursor: 'pointer' }}>
+                <input type="checkbox" checked={listasAjuste.p2} onChange={(e) => setListasAjuste({ ...listasAjuste, p2: e.target.checked })} />
+                Precio 2
+              </label>
+              <label style={{ display: 'flex', gap: '4px', alignItems: 'center', cursor: 'pointer' }}>
+                <input type="checkbox" checked={listasAjuste.p3} onChange={(e) => setListasAjuste({ ...listasAjuste, p3: e.target.checked })} />
+                Precio 3
+              </label>
+              <button
+                type="button"
+                onClick={() => setListasAjuste({ p1: true, p2: true, p3: true })}
+                style={{ background: '#1e293b', color: '#93c5fd', border: '1px solid #334155', borderRadius: '6px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.74rem' }}
+              >
+                Todas
+              </button>
             </div>
 
-            {/* BARRA DE BÚSQUEDA */}
-            <input 
-                type="text" 
-                placeholder="Buscar por nombre o código..." 
-                className="search-input"
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
-                style={{ marginBottom: '20px', width: '100%', padding: '12px' }}
-            />
-
-            {/* TABLA PRINCIPAL DE PRODUCTOS */}
-            {loading ? (
-                <div style={{ textAlign: 'center', padding: '40px' }}>
-                    <p>⏳ Cargando catálogo de productos...</p>
-                </div>
-            ) : (
-                <div className="table-responsive">
-                    <table className="tabla-general">
-                        <thead>
-                            <tr>
-                                <th>Código</th>
-                                <th>Descripción</th>
-                                <th style={{ textAlign: 'right' }}>Existencia</th>
-                                <th style={{ textAlign: 'center' }}>Acciones</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {productosFiltrados.length > 0 ? (
-                                productosFiltrados.map(p => (
-                                    <tr key={p.codigoProd}>
-                                        <td><code style={{ background: '#f1f5f9', padding: '2px 5px', borderRadius: '4px' }}>{p.codigoProd}</code></td>
-                                        <td>{p.descripcion}</td>
-                                        <td style={{ 
-                                            textAlign: 'right', 
-                                            fontWeight: 'bold', 
-                                            color: p.stockActual <= (p.stockMinimo || 0) ? '#ef4444' : '#1e293b' 
-                                        }}>
-                                            {formatearStock(p)}
-                                        </td>
-                                        <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                                            <button 
-                                                onClick={() => abrirEditar(p)} 
-                                                className="btn-primary" 
-                                                style={{ padding: '5px 12px', fontSize: '0.8rem', backgroundColor: '#6366f1', marginRight: '5px' }}
-                                            >
-                                                ✏️ Gestionar
-                                            </button>
-                                            <button 
-                                                onClick={() => eliminarProducto(p.codigoProd)} 
-                                                className="btn-danger" 
-                                                style={{ padding: '5px 12px', fontSize: '0.8rem', backgroundColor: '#ef4444', border: 'none', borderRadius: '4px', color: 'white', cursor: 'pointer' }}
-                                                title="Eliminar producto"
-                                            >
-                                                🗑️
-                                            </button>
-                                        </td>
-                                    </tr>
-                                    
-                                ))
-                            ) : (
-                                <tr>
-                                    <td colSpan="4" style={{ textAlign: 'center', color: '#94a3b8', padding: '20px' }}>
-                                        No se encontraron productos coincidentes.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            )}
-
-            {/* MODAL UNIFICADO (CREACIÓN / EDICIÓN) */}
-            {modalAbierto && (
-                <div className="modal-overlay">
-                    <div className="modulo-container" style={{ width: '850px', maxHeight: '95vh', overflowY: 'auto', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '15px' }}>
-                            <h3 style={{ margin: 0 }}>
-                                {productoForm.isNew ? "✨ Registro de Nuevo Producto" : `📦 Editando: ${productoForm.descripcion}`}
-                            </h3>
-                            <button onClick={() => setModalAbierto(false)} style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
-                        </div>
-                        
-                        {/* DATOS BÁSICOS */}
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '15px', marginBottom: '20px' }}>
-                            <div className="form-group">
-                                <label style={{ fontSize: '0.8rem', fontWeight: 'bold' }}>Código de Producto</label>
-                                <input 
-                                    disabled={!productoForm.isNew} 
-                                    value={productoForm.codigoProd} 
-                                    onChange={e => setProductoForm({...productoForm, codigoProd: e.target.value.toUpperCase()})}
-                                    className="form-input"
-                                    placeholder="Ej: PROD-001"
-                                />
-                            </div>
-                            <div className="form-group">
-                                <label style={{ fontSize: '0.8rem', fontWeight: 'bold' }}>Descripción Comercial</label>
-                                <input 
-                                    value={productoForm.descripcion} 
-                                    onChange={e => setProductoForm({...productoForm, descripcion: e.target.value})}
-                                    className="form-input"
-                                    placeholder="Nombre completo del producto..."
-                                />
-                            </div>
-                        </div>
-                        {/* CAMPOS ADICIONALES (CÓDIGO BARRAS Y OPCIONES) */}
-                        <div style={{ display: 'flex', gap: '15px', marginBottom: '15px', alignItems: 'flex-end' }}>
-                            <div style={{ flex: 1 }}>
-                                <label style={{ fontSize: '0.8rem', fontWeight: 'bold' }}>Código de Barras</label>
-                                <input 
-                                    value={productoForm.CodigoBarras} 
-                                    onChange={e => setProductoForm({...productoForm, CodigoBarras: e.target.value})}
-                                    className="form-input"
-                                    placeholder="Escanee o escriba..."
-                                />
-                            </div>
-    
-                            {/* CHECKBOXES DE CONFIGURACIÓN */}
-                            <div style={{ flex: 1, display: 'flex', gap: '20px', paddingBottom: '10px' }}>
-                                <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: '0.85rem' }}>
-                                    <input 
-                                        type="checkbox" 
-                                        checked={productoForm.permiteDesglose} 
-                                        onChange={e => setProductoForm({...productoForm, permiteDesglose: e.target.checked})}
-                                        style={{ marginRight: '5px' }}
-                                    />
-                                    Permite Desglose
-                                </label>
-
-                                <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: '0.85rem' }}>
-                                    <input 
-                                        type="checkbox" 
-                                        checked={productoForm.manejaImpuestoLicor} 
-                                        onChange={e => setProductoForm({...productoForm, manejaImpuestoLicor: e.target.checked})}
-                                        style={{ marginRight: '5px' }}
-                                    />
-                                    Impuesto Licor
-                                </label>
-                            </div>
-
-                            {/* CAMPO CONDICIONAL PARA % LICOR */}
-                            {productoForm.manejaImpuestoLicor && (
-                                <div style={{ flex: 0.5 }}>
-                                    <label style={{ fontSize: '0.8rem', fontWeight: 'bold' }}>% Licor</label>
-                                    <input 
-                                        type="number" 
-                                        value={productoForm.impuestoLicorPorcentaje} 
-                                        onChange={e => setProductoForm({...productoForm, impuestoLicorPorcentaje: parseFloat(e.target.value)})}
-                                        className="form-input"
-                                    />
-                                </div>
-                            )}
-                        </div>
-
-                        {/* CONFIGURACIÓN TÉCNICA */}
-                        <div style={{ 
-                            display: 'grid', 
-                            gridTemplateColumns: '1fr 1fr 1fr 1fr 1fr', // 5 columnas para un diseño compacto
-                            gap: '10px', 
-                            padding: '15px', 
-                            backgroundColor: '#f8fafc', 
-                            borderRadius: '8px', 
-                            border: '1px solid #e2e8f0',
-                            marginBottom: '20px' 
-                        }}>
-                            {/* CATEGORÍA */}
-                            <div className="form-group">
-                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Categoría</label>
-                                <div style={{ display: 'flex', alignItems: 'center' }}>
-                                    <select 
-                                        value={productoForm.idCategoria} 
-                                        onChange={e => setProductoForm({...productoForm, idCategoria: e.target.value})} 
-                                        className="form-input"
-                                        style={{ flex: 1 }}
-                                    >
-                                        <option value="">Seleccione...</option>
-                                        {categorias.map(cat => (
-                                            <option key={cat.idCategoria} value={cat.idCategoria}>
-                                                {cat.nombreCategoria || cat.nombre} 
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <button 
-                                        onClick={() => setModalCategoriasOpen(true)}
-                                        title="Gestionar lista de categorías"
-                                        style={{ marginLeft: '5px', cursor: 'pointer', border: '1px solid #ccc', background: '#f0f0f0', borderRadius: '4px', padding: '5px' }}
-                                    >
-                                        ⚙️
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* UNIDAD DE MEDIDA PRINCIPAL */}
-                            <div className="form-group">
-                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Unidad Principal</label>
-                                <div style={{ display: 'flex', alignItems: 'center' }}>
-                                    <select
-                                        value={productoForm.idUnidad || ""} 
-                                        onChange={(e) => {
-                                            const idSel = parseInt(e.target.value);
-                                            if (!idSel) return;
-
-                                            const unidadDB = unidadesMedida.find(u => (u.idUnidad || u.IdUnidad) === idSel);
-                                            const nuevoNombre = unidadDB ? (unidadDB.nombre || unidadDB.Nombre || unidadDB.nombreUnidad || "").toUpperCase() : '';
-
-                                            setProductoForm(prev => {
-                                                let nuevasUnidades = [...(prev.unidades || [])];
-
-                                                if (nuevasUnidades.length > 0) {
-                                                    nuevasUnidades[0] = {
-                                                        ...nuevasUnidades[0],
-                                                        idUnidad: idSel,
-                                                        nombreUnidad: nuevoNombre,
-                                                        cantidadEquivalente: 1
-                                                    };
-                                                }
-
-                                                return {
-                                                    ...prev,
-                                                    idUnidad: idSel,
-                                                    nombreUnidad: nuevoNombre,
-                                                    unidades: nuevasUnidades
-                                                };
-                                            });
-                                        }}
-                                        className="form-input"
-                                        style={{ flex: 1 }}
-                                    >
-                                        <option value="">Seleccione...</option>
-                                        {unidadesMedida.map(u => (
-                                            <option key={u.idUnidad || u.IdUnidad} value={u.idUnidad || u.IdUnidad}>
-                                                {u.nombre || u.Nombre || u.nombreUnidad}
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <button 
-                                        onClick={() => setModalUnidadesOpen(true)}
-                                        title="Gestionar lista de unidades"
-                                        style={{ marginLeft: '5px', cursor: 'pointer', border: '1px solid #ccc', background: '#f0f0f0', borderRadius: '4px', padding: '5px' }}
-                                    >
-                                        ⚙️
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* NATURALEZA CLÍNICA */}
-                            <div className="form-group">
-                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Naturaleza</label>
-                                <select
-                                    value={productoForm.naturalezaItem || 'PRODUCTO'}
-                                    onChange={e => {
-                                        const naturaleza = e.target.value;
-                                        setProductoForm(prev => ({
-                                            ...prev,
-                                            naturalezaItem: naturaleza,
-                                            controlaInventario: naturaleza === 'PRODUCTO',
-                                            tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio'
-                                        }));
-                                    }}
-                                    className="form-input"
-                                    style={{ width: '100%' }}
-                                >
-                                    <option value="PRODUCTO">Producto / Farmacia</option>
-                                    <option value="SERVICIO">Servicio</option>
-                                    <option value="HONORARIO">Honorario médico</option>
-                                    <option value="HOSPEDAJE">Hospitalización</option>
-                                    <option value="COMIDA">Alimentación tercerizada</option>
-                                </select>
-                            </div>
-
-                            {/* CONCEPTO OPERACIONAL */}
-                            <div className="form-group">
-                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Concepto ingreso/costo</label>
-                                <select
-                                    value={productoForm.conceptoOperacionalId || ''}
-                                    onChange={e => setProductoForm(prev => ({ ...prev, conceptoOperacionalId: e.target.value }))
-                                    }
-                                    className="form-input"
-                                    style={{ width: '100%' }}
-                                >
-                                    <option value="">Seleccione...</option>
-                                    {conceptosOperacionales
-                                        .filter(c => (productoForm.naturalezaItem === 'HONORARIO'
-                                            ? String(c.cuentaContable || '').startsWith('2.1')
-                                            : String(c.cuentaContable || '').startsWith('4.1')))
-                                        .map(c => <option key={c.id} value={c.id}>{c.nombre} ({c.cuentaContable})</option>)}
-                                </select>
-                            </div>
-
-                            {/* STOCK MÍNIMO */}
-                            <div className="form-group">
-                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Stock Mín</label>
-                                <input 
-                                    type="number" 
-                                    value={productoForm.stockMinimo} 
-                                    onChange={e => setProductoForm({...productoForm, stockMinimo: e.target.value})} 
-                                    className="form-input"
-                                    style={{ width: '100%' }}
-                                    disabled={productoForm.tipoArt === 'Servicio'}
-                                    placeholder="0"
-                                />
-                            </div>
-                        </div>
-
-{productoForm.naturalezaItem === 'COMIDA' && (
-    <div style={{
-        display: 'grid',
-        gridTemplateColumns: '1fr 1fr 1fr',
-        gap: '12px',
-        padding: '14px',
-        backgroundColor: '#fffbeb',
-        border: '1px solid #fde68a',
-        borderRadius: '8px',
-        marginBottom: '20px'
-    }}>
-        <div className="form-group">
-            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#92400e' }}>
-                Costo Servicio Tercero ($)
-            </label>
-            <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={productoForm.costoServicioBase}
-                onChange={e => actualizarCostoMargenComida('costoServicioBase', e.target.value)}
-                className="form-input"
-                style={{ width: '100%' }}
-                placeholder="0.00"
-            />
-        </div>
-
-        <div className="form-group">
-            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#92400e' }}>
-                % Margen por Defecto (0 = al costo)
-            </label>
-            <input
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input
                 type="number"
                 step="0.5"
-                min="0"
-                value={productoForm.porcentajeMargenDefecto}
-                onChange={e => actualizarCostoMargenComida('porcentajeMargenDefecto', e.target.value)}
-                className="form-input"
-                style={{ width: '100%' }}
-                placeholder="0"
-            />
-        </div>
+                placeholder="+10 / -5 %"
+                value={porcentajeMasivo}
+                onChange={(e) => setPorcentajeMasivo(e.target.value)}
+                style={{ ...inputStyle, width: '110px', padding: '6px 8px' }}
+              />
+              <button
+                type="button"
+                onClick={aplicarPorcentajeMasivo}
+                style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '7px', padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
+              >
+                📈 Aplicar %
+              </button>
+            </div>
 
-        <div className="form-group">
-            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#065f46' }}>
-                Precio Venta Sugerido ($)
-            </label>
-            <input
-                type="text"
-                readOnly
-                value={`$${round2(Number(productoForm.costoServicioBase || 0) * (1 + Number(productoForm.porcentajeMargenDefecto || 0) / 100)).toFixed(2)}`}
-                className="form-input"
-                style={{ width: '100%', backgroundColor: '#ecfdf5', fontWeight: 'bold', color: '#065f46' }}
-            />
+            <button
+              type="button"
+              onClick={recalcularPorMargenMasivo}
+              title="Calcula Costo × Equivalencia × (1 + % Margen de la Categoría)"
+              style={{ background: '#d97706', color: '#fff', border: 'none', borderRadius: '7px', padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
+            >
+              📐 Recalcular Costo + Margen Categoría
+            </button>
+
+            <span style={{ marginLeft: 'auto', fontSize: '0.76rem', color: '#94a3b8' }}>
+              Alcance: <b>{Object.values(seleccionMasiva).filter(Boolean).length || filasPrecios.length}</b> presentación(es)
+            </span>
+          </div>
+
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.83rem' }}>
+              <thead>
+                <tr style={{ background: '#0f172a' }}>
+                  <th style={thStyle}>
+                    <input
+                      type="checkbox"
+                      checked={todasMarcadas}
+                      onChange={(e) => {
+                        const next = {};
+                        if (e.target.checked) filasPrecios.forEach((f) => { next[f.unidad.idProductoUnidad] = true; });
+                        setSeleccionMasiva(next);
+                      }}
+                    />
+                  </th>
+                  <th style={thStyle}>Ítem / Presentación</th>
+                  <th style={thStyle}>Categoría</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Costo ($)</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Margen Cat.</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Precio 1 ($)</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Precio 2 ($)</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Precio 3 ($)</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Ref. Bs (P1)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filasPrecios.length === 0 ? (
+                  <tr>
+                    <td colSpan="9" style={{ ...tdStyle, textAlign: 'center', color: '#94a3b8', padding: '24px' }}>
+                      No hay presentaciones para mostrar con los filtros actuales.
+                    </td>
+                  </tr>
+                ) : filasPrecios.map((f) => {
+                  const idU = f.unidad.idProductoUnidad;
+                  const val = obtenerPrecioFila(f);
+                  const modificado = val.precio1 !== f.precio1Orig || val.precio2 !== f.precio2Orig || val.precio3 !== f.precio3Orig;
+                  const costoEq = Number(f.producto.costoUnitarioBase || 0) * Number(f.unidad.cantidadEquivalente || 1);
+
+                  return (
+                    <tr key={idU} style={{ background: modificado ? '#172554' : 'transparent' }}>
+                      <td style={tdStyle}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(seleccionMasiva[idU])}
+                          onChange={(e) => setSeleccionMasiva({ ...seleccionMasiva, [idU]: e.target.checked })}
+                        />
+                      </td>
+                      <td style={tdStyle}>
+                        <b>{f.producto.descripcion}</b>
+                        <span style={{ display: 'block', fontSize: '0.73rem', color: '#94a3b8' }}>
+                          <code>{f.producto.codigoProd}</code> · {f.unidad.nombreUnidad} (x{f.unidad.cantidadEquivalente})
+                        </span>
+                      </td>
+                      <td style={tdStyle}>{f.categoriaNombre}</td>
+                      <td style={{ ...tdStyle, textAlign: 'right', color: '#94a3b8' }}>${fmt(costoEq)}</td>
+                      <td style={{ ...tdStyle, textAlign: 'right', color: '#34d399' }}>{f.margenCategoria.toFixed(1)}%</td>
+                      <td style={{ ...tdStyle, textAlign: 'right' }}>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={val.precio1}
+                          onChange={(e) => cambiarPrecioCelda(f, 'precio1', e.target.value)}
+                          style={{ ...inputStyle, width: '88px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio1 !== f.precio1Orig ? '#38bdf8' : '#475569' }}
+                        />
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'right' }}>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={val.precio2}
+                          onChange={(e) => cambiarPrecioCelda(f, 'precio2', e.target.value)}
+                          style={{ ...inputStyle, width: '88px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio2 !== f.precio2Orig ? '#38bdf8' : '#475569' }}
+                        />
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'right' }}>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={val.precio3}
+                          onChange={(e) => cambiarPrecioCelda(f, 'precio3', e.target.value)}
+                          style={{ ...inputStyle, width: '88px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio3 !== f.precio3Orig ? '#38bdf8' : '#475569' }}
+                        />
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'right', color: '#60a5fa', fontWeight: 'bold' }}>
+                        {tasaCambio > 0 ? fmt(val.precio1 * tasaCambio) : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
+      )}
+
+      {/* MODAL UNIFICADO DE PRODUCTO / SERVICIO */}
+      {modalAbierto && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)',
+          display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000, padding: '16px'
+        }}>
+          <div style={{ ...cardStyle, width: '100%', maxWidth: '940px', maxHeight: '92vh', overflowY: 'auto', marginBottom: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid #334155', paddingBottom: '10px' }}>
+              <h3 style={{ margin: 0, color: '#38bdf8' }}>
+                {productoForm.isNew ? '✨ Nuevo Producto o Servicio' : `📦 Editando: ${productoForm.descripcion}`}
+              </h3>
+              <button type="button" onClick={() => setModalAbierto(false)} style={{ border: 'none', background: '#334155', color: '#fff', borderRadius: '6px', padding: '4px 10px', cursor: 'pointer' }}>✕</button>
+            </div>
+
+            {/* Datos básicos */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 1fr', gap: '12px', marginBottom: '14px' }}>
+              <div>
+                <label style={labelStyle}>Código *</label>
+                <input
+                  disabled={!productoForm.isNew}
+                  value={productoForm.codigoProd}
+                  onChange={(e) => setProductoForm({ ...productoForm, codigoProd: e.target.value.toUpperCase() })}
+                  style={inputStyle}
+                  placeholder="Ej. MED-001"
+                />
+              </div>
+              <div>
+                <label style={labelStyle}>Descripción Comercial *</label>
+                <input
+                  value={productoForm.descripcion}
+                  onChange={(e) => setProductoForm({ ...productoForm, descripcion: e.target.value })}
+                  style={inputStyle}
+                  placeholder="Nombre completo del producto o servicio clínico..."
+                />
+              </div>
+              <div>
+                <label style={labelStyle}>Código de Barras</label>
+                <input
+                  value={productoForm.codigoBarras}
+                  onChange={(e) => setProductoForm({ ...productoForm, codigoBarras: e.target.value })}
+                  style={inputStyle}
+                  placeholder="Escanee o escriba..."
+                />
+              </div>
+            </div>
+
+            {/* Configuración financiera y clínica */}
+            <div style={{
+              display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px',
+              padding: '14px', background: '#0f172a', borderRadius: '10px', border: '1px solid #334155', marginBottom: '14px'
+            }}>
+              <div>
+                <label style={labelStyle}>Categoría *</label>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <select
+                    value={productoForm.idCategoria}
+                    onChange={(e) => setProductoForm({ ...productoForm, idCategoria: e.target.value })}
+                    style={{ ...inputStyle, flex: 1 }}
+                  >
+                    <option value="">Seleccione…</option>
+                    {categorias.map((cat) => (
+                      <option key={cat.idCategoria} value={cat.idCategoria}>
+                        {cat.nombre} ({Number(cat.porcentajeMargen || 0)}%)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setModalCategoriasOpen(true)}
+                    title="Gestionar categorías"
+                    style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '6px', padding: '0 9px', cursor: 'pointer' }}
+                  >
+                    ⚙️
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label style={labelStyle}>Tasa IVA *</label>
+                <select
+                  value={productoForm.idTasaIVA}
+                  onChange={(e) => setProductoForm({ ...productoForm, idTasaIVA: e.target.value })}
+                  style={inputStyle}
+                >
+                  <option value="">Seleccione…</option>
+                  {tasasIva.map((t) => (
+                    <option key={t.idTasaIVA} value={t.idTasaIVA}>
+                      {t.nombre || t.descripcion || `${t.porcentaje}%`} ({t.porcentaje}%)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={labelStyle}>Naturaleza Clínica *</label>
+                <select
+                  value={productoForm.naturalezaItem}
+                  onChange={(e) => {
+                    const naturaleza = e.target.value;
+                    setProductoForm((prev) => ({
+                      ...prev,
+                      naturalezaItem: naturaleza,
+                      controlaInventario: naturaleza === 'PRODUCTO',
+                      tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio'
+                    }));
+                  }}
+                  style={inputStyle}
+                >
+                  {NATURALEZAS.map((n) => (
+                    <option key={n.valor} value={n.valor}>{n.etiqueta}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={labelStyle}>Concepto Contable (VENTA) *</label>
+                <select
+                  value={productoForm.conceptoOperacionalId}
+                  onChange={(e) => setProductoForm({ ...productoForm, conceptoOperacionalId: e.target.value })}
+                  style={inputStyle}
+                >
+                  <option value="">Seleccione…</option>
+                  {conceptosAMostrar.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nombreConcepto || c.nombre} ({c.cuentaContable})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={labelStyle}>Costo Base ($)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={productoForm.costoUnitarioBase}
+                  onChange={(e) => setProductoForm({ ...productoForm, costoUnitarioBase: e.target.value })}
+                  style={inputStyle}
+                />
+              </div>
+
+              <div>
+                <label style={labelStyle}>Stock Mínimo</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={productoForm.stockMinimo}
+                  onChange={(e) => setProductoForm({ ...productoForm, stockMinimo: e.target.value })}
+                  disabled={productoForm.naturalezaItem !== 'PRODUCTO'}
+                  style={inputStyle}
+                />
+              </div>
+            </div>
+
+            {productoForm.naturalezaItem === 'COMIDA' && (
+              <div style={{
+                display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px',
+                padding: '12px', background: '#2d1e0f', border: '1px solid #d97706', borderRadius: '8px', marginBottom: '14px'
+              }}>
+                <div>
+                  <label style={{ ...labelStyle, color: '#fcd34d' }}>Costo Servicio Tercero ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={productoForm.costoServicioBase}
+                    onChange={(e) => actualizarCostoMargenComida('costoServicioBase', e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ ...labelStyle, color: '#fcd34d' }}>% Margen Defecto</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    value={productoForm.porcentajeMargenDefecto}
+                    onChange={(e) => actualizarCostoMargenComida('porcentajeMargenDefecto', e.target.value)}
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label style={{ ...labelStyle, color: '#6ee7b7' }}>Precio Sugerido ($)</label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={`$${fmt(round2(Number(productoForm.costoServicioBase || 0) * (1 + Number(productoForm.porcentajeMargenDefecto || 0) / 100)))}`}
+                    style={{ ...inputStyle, color: '#6ee7b7', fontWeight: 'bold' }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Opciones extra */}
+            <div style={{ display: 'flex', gap: '20px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '16px', fontSize: '0.84rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={productoForm.permiteDesglose}
+                  onChange={(e) => setProductoForm({ ...productoForm, permiteDesglose: e.target.checked })}
+                />
+                Permite desglose por unidad menor
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={productoForm.manejaImpuestoLicor}
+                  onChange={(e) => setProductoForm({ ...productoForm, manejaImpuestoLicor: e.target.checked })}
+                />
+                Impuesto especial / licor
+              </label>
+              {productoForm.manejaImpuestoLicor && (
+                <input
+                  type="number"
+                  step="0.01"
+                  value={productoForm.impuestoLicorPorcentaje}
+                  onChange={(e) => setProductoForm({ ...productoForm, impuestoLicorPorcentaje: parseFloat(e.target.value) || 0 })}
+                  placeholder="% Imp."
+                  style={{ ...inputStyle, width: '90px' }}
+                />
+              )}
+            </div>
+
+            {/* Presentaciones y Precios */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+              <h4 style={{ margin: 0, color: '#34d399' }}>💰 Presentaciones de Venta y Precios ($)</h4>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setModalUnidadesOpen(true)}
+                  style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 10px', cursor: 'pointer', fontSize: '0.78rem' }}
+                >
+                  ⚙️ Unidades
+                </button>
+                <button
+                  type="button"
+                  onClick={aplicarMargenCategoriaAUnidades}
+                  style={{ background: '#d97706', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 10px', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 'bold' }}
+                >
+                  📐 Sugerir P1 por Margen
+                </button>
+                <button
+                  type="button"
+                  onClick={agregarUnidadVenta}
+                  style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 'bold' }}
+                >
+                  + Presentación
+                </button>
+              </div>
+            </div>
+
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ background: '#0f172a' }}>
+                    <th style={thStyle}>Presentación</th>
+                    <th style={thStyle}>Equiv.</th>
+                    <th style={thStyle}>Cód. Barras Unidad</th>
+                    <th style={thStyle}>Precio 1 ($)</th>
+                    <th style={thStyle}>Precio 2 ($)</th>
+                    <th style={thStyle}>Precio 3 ($)</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>Ref. Bs (P1)</th>
+                    <th style={thStyle}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {productoForm.unidades.map((u, idx) => (
+                    <tr key={idx}>
+                      <td style={tdStyle}>
+                        <select
+                          value={u.idUnidad || ''}
+                          onChange={(e) => {
+                            const idSel = parseInt(e.target.value, 10);
+                            const info = unidadesMedida.find((um) => (um.idUnidad || um.IdUnidad) === idSel);
+                            setProductoForm((prev) => {
+                              const nuevas = [...prev.unidades];
+                              nuevas[idx] = {
+                                ...nuevas[idx],
+                                idUnidad: idSel || '',
+                                nombreUnidad: info ? (info.nombreUnidad || info.nombre || '').toUpperCase() : ''
+                              };
+                              return { ...prev, unidades: nuevas };
+                            });
+                          }}
+                          style={{ ...inputStyle, minWidth: '120px' }}
+                        >
+                          <option value="">Seleccione…</option>
+                          {unidadesMedida.map((um) => (
+                            <option key={um.idUnidad || um.IdUnidad} value={um.idUnidad || um.IdUnidad}>
+                              {um.nombreUnidad || um.nombre}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td style={tdStyle}>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.0001"
+                          value={u.cantidadEquivalente}
+                          onChange={(e) => handleUnidadChange(idx, 'cantidadEquivalente', e.target.value)}
+                          style={{ ...inputStyle, width: '72px' }}
+                        />
+                      </td>
+                      <td style={tdStyle}>
+                        <input
+                          type="text"
+                          value={u.CodigoBarras || ''}
+                          onChange={(e) => handleUnidadChange(idx, 'CodigoBarras', e.target.value)}
+                          disabled={productoForm.naturalezaItem !== 'PRODUCTO'}
+                          placeholder="Opcional..."
+                          style={{ ...inputStyle, width: '115px' }}
+                        />
+                      </td>
+                      <td style={tdStyle}>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={u.precio1}
+                          onChange={(e) => handleUnidadChange(idx, 'precio1', e.target.value)}
+                          style={{ ...inputStyle, width: '82px' }}
+                        />
+                      </td>
+                      <td style={tdStyle}>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={u.precio2}
+                          onChange={(e) => handleUnidadChange(idx, 'precio2', e.target.value)}
+                          style={{ ...inputStyle, width: '82px' }}
+                        />
+                      </td>
+                      <td style={tdStyle}>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={u.precio3}
+                          onChange={(e) => handleUnidadChange(idx, 'precio3', e.target.value)}
+                          style={{ ...inputStyle, width: '82px' }}
+                        />
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'right', color: '#60a5fa', fontWeight: 'bold' }}>
+                        {tasaCambio > 0 ? `${fmt(Number(u.precio1 || 0) * tasaCambio)} Bs` : '—'}
+                      </td>
+                      <td style={tdStyle}>
+                        <button
+                          type="button"
+                          onClick={() => eliminarUnidadVenta(idx)}
+                          style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '5px', padding: '4px 8px', cursor: 'pointer' }}
+                        >
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display: 'flex', gap: '12px', marginTop: '20px', borderTop: '1px solid #334155', paddingTop: '14px' }}>
+              <button
+                type="button"
+                onClick={() => setModalAbierto(false)}
+                style={{ flex: 1, background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={guardarCambios}
+                disabled={guardando || !productoForm.codigoProd.trim() || !productoForm.descripcion.trim()}
+                style={{ flex: 2, background: '#059669', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: guardando ? 'wait' : 'pointer', fontWeight: 'bold' }}
+              >
+                {guardando ? '⏳ Guardando…' : '💾 Guardar Producto / Servicio'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL SECUNDARIO: UNIDADES DE MEDIDA */}
+      {modalUnidadesOpen && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1200, padding: '16px' }}>
+          <div style={{ ...cardStyle, width: '100%', maxWidth: '480px', marginBottom: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
+              <h3 style={{ margin: 0, color: '#38bdf8' }}>⚙️ Catálogo de Unidades</h3>
+              <button type="button" onClick={() => setModalUnidadesOpen(false)} style={{ border: 'none', background: '#334155', color: '#fff', borderRadius: '6px', padding: '4px 9px', cursor: 'pointer' }}>✕</button>
+            </div>
+
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
+              <input
+                placeholder="Ej: CAJA, AMPOLLA, FRASCO, UNIDAD"
+                value={unidadForm.nombreUnidad}
+                onChange={(e) => setUnidadForm({ ...unidadForm, nombreUnidad: e.target.value })}
+                style={{ ...inputStyle, flex: 1 }}
+              />
+              <button
+                type="button"
+                onClick={guardarUnidadCatalogo}
+                disabled={loadingUnidad}
+                style={{ background: unidadForm.idUnidad === 0 ? '#059669' : '#d97706', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 14px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                {loadingUnidad ? '…' : (unidadForm.idUnidad === 0 ? 'Agregar' : 'Actualizar')}
+              </button>
+              {unidadForm.idUnidad !== 0 && (
+                <button type="button" onClick={() => setUnidadForm({ idUnidad: 0, nombreUnidad: '' })} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 10px', cursor: 'pointer' }}>✕</button>
+              )}
+            </div>
+
+            <div style={{ maxHeight: '280px', overflowY: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+                <thead>
+                  <tr style={{ background: '#0f172a' }}>
+                    <th style={thStyle}>ID</th>
+                    <th style={thStyle}>Unidad</th>
+                    <th style={{ ...thStyle, textAlign: 'center' }}>Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {unidadesMedida.map((u) => (
+                    <tr key={u.idUnidad || u.IdUnidad}>
+                      <td style={tdStyle}>{u.idUnidad || u.IdUnidad}</td>
+                      <td style={tdStyle}>{u.nombreUnidad || u.Nombre || u.NombreUnidad}</td>
+                      <td style={{ ...tdStyle, textAlign: 'center' }}>
+                        <button type="button" onClick={() => editarUnidadCatalogo(u)} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer', marginRight: '5px' }}>✏️</button>
+                        <button type="button" onClick={() => borrarUnidadCatalogo(u.idUnidad || u.IdUnidad)} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer' }}>🗑️</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL SECUNDARIO: CATEGORÍAS */}
+      {modalCategoriasOpen && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1200, padding: '16px' }}>
+          <div style={{ ...cardStyle, width: '100%', maxWidth: '520px', maxHeight: '85vh', overflowY: 'auto', marginBottom: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
+              <h3 style={{ margin: 0, color: '#38bdf8' }}>📂 Categorías Rápidas</h3>
+              <button type="button" onClick={() => setModalCategoriasOpen(false)} style={{ border: 'none', background: '#334155', color: '#fff', borderRadius: '6px', padding: '4px 9px', cursor: 'pointer' }}>✕</button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr auto', gap: '8px', marginBottom: '14px', alignItems: 'end' }}>
+              <div>
+                <label style={labelStyle}>Nombre</label>
+                <input
+                  value={categoriaForm.nombreCategoria}
+                  onChange={(e) => setCategoriaForm({ ...categoriaForm, nombreCategoria: e.target.value })}
+                  placeholder="Nueva categoría..."
+                  style={inputStyle}
+                />
+              </div>
+              <div>
+                <label style={labelStyle}>% Margen</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={categoriaForm.porcentajeMargen}
+                  onChange={(e) => setCategoriaForm({ ...categoriaForm, porcentajeMargen: e.target.value })}
+                  style={inputStyle}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={guardarCategoriaCatalogo}
+                disabled={loadingCategoria}
+                style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 12px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                {loadingCategoria ? '…' : (categoriaForm.idCategoria === 0 ? '➕' : '💾')}
+              </button>
+            </div>
+
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+              <thead>
+                <tr style={{ background: '#0f172a' }}>
+                  <th style={thStyle}>Categoría</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Margen %</th>
+                  <th style={{ ...thStyle, textAlign: 'center' }}>Acción</th>
+                </tr>
+              </thead>
+              <tbody>
+                {categorias.map((cat) => (
+                  <tr key={cat.idCategoria}>
+                    <td style={tdStyle}>{cat.nombreCategoria || cat.nombre}</td>
+                    <td style={{ ...tdStyle, textAlign: 'right', color: '#34d399' }}>{Number(cat.porcentajeMargen || 0).toFixed(2)}%</td>
+                    <td style={{ ...tdStyle, textAlign: 'center' }}>
+                      <button type="button" onClick={() => editarCategoriaCatalogo(cat)} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer', marginRight: '5px' }}>✏️</button>
+                      <button type="button" onClick={() => borrarCategoriaCatalogo(cat.idCategoria)} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer' }}>🗑️</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
-)}
-                        <hr style={{ margin: '25px 0', border: '0', borderTop: '1px solid #e2e8f0' }} />
-
-                        {/* SECCIÓN DE PRECIOS */}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
-                            <h4 style={{ margin: 0 }}>💰 Unidades de Venta y Precios ($)</h4>
-                            <button onClick={agregarUnidadVenta} className="btn-secondary" style={{ fontSize: '0.75rem', padding: '5px 10px' }}>
-                                + Agregar Presentación
-                            </button>
-                        </div>
-
-                        <table className="tabla-edicion-precios">
-                            <thead>
-                                <tr>
-                                    <th>Presentación</th>
-                                    <th>Equivalencia</th>
-                                    <th>Codigo de Barras Unidad</th>
-                                    <th>Precio 1 ($)</th>
-                                    <th>Precio 2 ($)</th>
-                                    <th>Precio 3 ($)</th>
-                                    <th style={{ textAlign: 'right' }}>Ref. Bs (P1)</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {productoForm.unidades.map((u, idx) => ( // <--- Aquí definiste "idx"
-                                    <tr key={idx}>
-                                        <td>
-                                            <select
-                                                value={u.idUnidad || ""}
-                                                onChange={(e) => {
-                                                    const idSel = parseInt(e.target.value);
-                                                    const unidadInfo = unidadesMedida.find(um => (um.idUnidad || um.IdUnidad) === idSel);
-        
-                                                    if (unidadInfo) {
-                                                        // Actualizamos todo el objeto de la fila de un solo golpe
-                                                        setProductoForm(prev => {
-                                                            const nuevas = [...prev.unidades];
-                                                            nuevas[idx] = { 
-                                                                ...nuevas[idx], 
-                                                                idUnidad: idSel,
-                                                                nombreUnidad: (unidadInfo.nombreUnidad || unidadInfo.nombre || "").toUpperCase(),
-                                                                // AUTO-COMPLETAR con el valor de tu tabla SQL
-                                                                cantidadEquivalente: unidadInfo.cantidadEquivalente || unidadInfo.CantidadEquivalente || 1
-                                                            };
-                                                            return { ...prev, unidades: nuevas };
-                                                        });
-                                                    }
-                                                }}
-                                                className="form-control"
-                                            >
-                                                <option value="">-- Seleccione --</option>
-                                                {unidadesMedida.map(um => (
-                                                    <option key={um.idUnidad || um.IdUnidad} value={um.idUnidad || um.IdUnidad}>
-                                                        {um.nombre || um.nombreUnidad || um.NombreUnidad}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        </td>
-
-                                                {/* Cantidad equivalente con etiqueta de la unidad base */}
-                                                <td>
-                                                   <input 
-                                                       type="number" 
-                                                       value={u.cantidadEquivalente} 
-                                                       onChange={(e) => actualizarUnidadFila(idx, 'cantidadEquivalente', e.target.value)}
-                                                       
-                                                   />
-                                               </td>
-                                        <td>
-                                            <div className="form-group">
-                                                {/* Corregí el label para que coincida con el dato real */}
-                                                <label style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>Cód. Barras</label>
-        
-                                                <input 
-                                                    type="text" 
-                                                    value={u.CodigoBarras || ''} 
-                                                    onChange={(e) => {
-                                                        const val = e.target.value;
-                                                        setProductoForm(prev => {
-                                                            const nuevas = [...prev.unidades];
-                                                            nuevas[idx] = { ...nuevas[idx], CodigoBarras: val };
-                                                            return { ...prev, unidades: nuevas };
-                                                        });
-                                                    }}
-                                                    className="form-input"
-                                                    style={{ width: '100%' }}
-                                                    disabled={productoForm.tipoArt === 'Servicio'}
-                                                    placeholder="Escanear..."
-                                                />
-                                            </div>
-                                        </td>
-
-                                        {/* Inputs de precios */}
-                                        <td>
-                                            <input type="number" value={u.precio1} onChange={e => handleUnidadChange(idx, 'precio1', e.target.value)} className="input-precio-editable" />
-                                        </td>
-                                        <td>
-                                            <input type="number" value={u.precio2} onChange={e => handleUnidadChange(idx, 'precio2', e.target.value)} className="input-precio-editable" />
-                                        </td>
-                                        <td>
-                                            <input type="number" value={u.precio3} onChange={e => handleUnidadChange(idx, 'precio3', e.target.value)} className="input-precio-editable" />
-                                        </td>
-
-                                        {/* Cálculo en Bolívares */}
-                                        <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#2563eb', fontSize: '0.85rem' }}>
-                                            {(u.precio1 * tasa).toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs
-                                        </td>
-                                        {/* 👇 AQUÍ ESTÁ EL NUEVO BOTÓN PARA ELIMINAR LA FILA 👇 */}
-                                            <td style={{ textAlign: 'center' }}>
-                                                <button 
-                                                    onClick={() => eliminarUnidadVenta(idx)}
-                                                    style={{ 
-                                                        background: '#ef4444', 
-                                                        color: 'white', 
-                                                        border: 'none', 
-                                                        padding: '5px 10px', 
-                                                        borderRadius: '4px', 
-                                                        cursor: 'pointer',
-                                                        fontWeight: 'bold'
-                                                    }}
-                                                    title="Eliminar esta presentación"
-                                                >
-                                                ✕
-                                            </button>
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-
-                        {/* PIE DEL MODAL */}
-                        <div style={{ display: 'flex', gap: '15px', marginTop: '30px', borderTop: '1px solid #e2e8f0', paddingTop: '20px' }}>
-                            <button onClick={() => setModalAbierto(false)} className="btn-secondary" style={{ flex: 1 }}>
-                                Cancelar
-                            </button>
-                            <button 
-                                onClick={guardarCambios} 
-                                disabled={guardando || !productoForm.codigoProd || !productoForm.descripcion} 
-                                className="btn-primary" 
-                                style={{ flex: 2, background: '#10b981', fontSize: '1rem' }}
-                            >
-                                {guardando ? "⏳ Procesando..." : "💾 Guardar Información"}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
-            {/* ========================================================= */}
-            {/* 🆕 MODAL SECUNDARIO: CRUD DE UNIDADES (CATÁLOGO) */}
-            {/* ========================================================= */}
-            {modalUnidadesOpen && (
-                <div className="modal-overlay" style={{ zIndex: 2000 }}>
-                    <div className="modulo-container" style={{ width: '500px', boxShadow: '0 0 15px rgba(0,0,0,0.5)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '15px', borderBottom: '1px solid #eee', paddingBottom: '10px' }}>
-                            <h3 style={{ margin: 0 }}>⚙️ Catálogo de Unidades</h3>
-                            <button onClick={() => setModalUnidadesOpen(false)} style={{border:'none', background:'none', fontSize:'1.2rem', cursor:'pointer'}}>✕</button>
-                        </div>
-
-                        {/* FORMULARIO PEQUEÑO */}
-                        <div style={{ display: 'flex', gap: '10px', marginBottom: '15px' }}>
-                            <input 
-                                className="form-input" 
-                                placeholder="Nombre (Ej: LITRO)" 
-                                value={unidadForm.nombreUnidad}
-                                onChange={e => setUnidadForm({...unidadForm, nombreUnidad: e.target.value})}
-                                style={{ flex: 1 }}
-                            />
-                            <button 
-                                onClick={guardarUnidadCatalogo} 
-                                className="btn-primary" 
-                                disabled={loadingUnidad}
-                                style={{ background: unidadForm.idUnidad === 0 ? '#10b981' : '#f59e0b' }}
-                            >
-                                {loadingUnidad ? "..." : (unidadForm.idUnidad === 0 ? "Agregar" : "Actualizar")}
-                            </button>
-                            
-                            {unidadForm.idUnidad !== 0 && (
-                                <button onClick={() => setUnidadForm({idUnidad:0, nombreUnidad:''})} className="btn-secondary" title="Cancelar edición">✖</button>
-                            )}
-                        </div>
-
-                        {/* LISTA DE UNIDADES EXISTENTES */}
-                        <div style={{ maxHeight: '300px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '4px' }}>
-                            <table className="tabla-general" style={{ marginBottom: 0 }}>
-                                <thead>
-                                    <tr>
-                                        <th>ID</th>
-                                        <th>Nombre</th>
-                                        <th style={{textAlign:'center'}}>Acción</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {unidadesMedida.map(u => (
-                                        <tr key={u.idUnidad || u.IdUnidad}>
-                                            <td style={{width:'50px'}}>{u.idUnidad || u.IdUnidad}</td>
-                                            <td>{u.nombreUnidad || u.Nombre || u.NombreUnidad}</td>
-                                            <td style={{textAlign:'center', width:'100px'}}>
-                                                <button 
-                                                    onClick={() => editarUnidadCatalogo(u)}
-                                                    style={{border:'none', background:'transparent', cursor:'pointer', marginRight:'10px'}}
-                                                    title="Editar"
-                                                >✏️</button>
-                                                <button 
-                                                    onClick={() => borrarUnidadCatalogo(u.idUnidad || u.IdUnidad)}
-                                                    style={{border:'none', background:'transparent', cursor:'pointer', color:'red'}}
-                                                    title="Eliminar"
-                                                >🗑️</button>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            )}
-            {/* MODAL DE GESTIÓN DE CATEGORÍAS */}
-            {modalCategoriasOpen && (
-                <div className="modal-overlay" style={{ zIndex: 1100 }}> {/* Z-index mayor para que quede encima */}
-                    <div className="modulo-container" style={{ width: '500px', maxHeight: '80vh', overflowY: 'auto' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '15px' }}>
-                            <h3>📂 Gestión de Categorías</h3>
-                            <button onClick={() => setModalCategoriasOpen(false)} style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
-                        </div>
-
-                        {/* FORMULARIO PEQUEÑO */}
-                        <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', alignItems: 'flex-end' }}>
-                            <div style={{ flex: 1 }}>
-                                <label style={{ fontSize: '0.8rem' }}>Nombre Categoría</label>
-                                <input 
-                                    type="text" 
-                                    className="form-input"
-                                    value={categoriaForm.nombreCategoria}
-                                    onChange={e => setCategoriaForm({...categoriaForm, nombreCategoria: e.target.value})}
-                                    placeholder="Nueva categoría..."
-                                />
-                            </div>
-                            <button 
-                                onClick={guardarCategoriaCatalogo} 
-                                className="btn-primary" 
-                                disabled={loadingCategoria}
-                            >
-                                {loadingCategoria ? '...' : (categoriaForm.idCategoria === 0 ? '➕ Crear' : '💾 Actualizar')}
-                            </button>
-                            {categoriaForm.idCategoria !== 0 && (
-                                <button 
-                                    onClick={() => setCategoriaForm({ idCategoria: 0, nombreCategoria: '' })} 
-                                    className="btn-secondary"
-                                >
-                                    Cancelar
-                                </button>
-                            )}
-                        </div>
-
-                        {/* LISTA EXISTENTE */}
-                        <table className="tabla-general" style={{ fontSize: '0.85rem' }}>
-                            <thead>
-                                <tr>
-                                    <th>Nombre</th>
-                                    <th style={{ width: '80px', textAlign: 'center' }}>Acciones</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {categorias.map(cat => (
-                                    <tr key={cat.idCategoria}>
-                                        <td>{cat.nombreCategoria || cat.nombre}</td>
-                                        <td style={{ textAlign: 'center' }}>
-                                            <button 
-                                                onClick={() => editarCategoriaCatalogo(cat)}
-                                                style={{ border: 'none', background: 'none', cursor: 'pointer', marginRight: '5px' }}
-                                                title="Editar"
-                                            >
-                                                ✏️
-                                            </button>
-                                            <button 
-                                                onClick={() => borrarCategoriaCatalogo(cat.idCategoria)}
-                                                style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'red' }}
-                                                title="Eliminar"
-                                            >
-                                                🗑️
-                                            </button>
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            )}
-        </div>
-    );
+  );
 };
 
 export default Productos;

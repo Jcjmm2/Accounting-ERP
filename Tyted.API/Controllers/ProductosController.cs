@@ -65,37 +65,86 @@ namespace Tyted.API.Controllers
 
         // POST: api/Productos
         [HttpPost]
-        public async Task<ActionResult<Producto>> PostProducto(Producto producto)
+        public async Task<ActionResult<Producto>> PostProducto([FromBody] ActualizarProductoCompletoDto dto)
         {
-            // SEGURIDAD: Si el JSON no coincide con el Modelo, producto será null
-            if (producto == null)
+            if (dto == null || string.IsNullOrWhiteSpace(dto.CodigoProd) || string.IsNullOrWhiteSpace(dto.Descripcion))
             {
-                return BadRequest("El formato del producto no es válido o faltan campos obligatorios.");
+                return BadRequest(new { message = "Código y descripción del producto/servicio son obligatorios." });
             }
 
-            var naturaleza = (producto.NaturalezaItem ?? "PRODUCTO").Trim().ToUpperInvariant();
-            if (!new[] { "PRODUCTO", "SERVICIO", "HONORARIO", "HOSPEDAJE", "COMIDA" }.Contains(naturaleza))
-                return BadRequest("NaturalezaItem no válida.");
+            if (dto.EmpresaId <= 0)
+                return BadRequest(new { message = "EmpresaId es obligatorio." });
 
-            producto.NaturalezaItem = naturaleza;
-            producto.ControlaInventario = naturaleza == "PRODUCTO";
-            producto.EsServicio = naturaleza != "PRODUCTO";
-            if (producto.EmpresaId <= 0)
-                return BadRequest("EmpresaId es obligatorio.");
-            if (!producto.ConceptoOperacionalId.HasValue)
-                return BadRequest("ConceptoOperacionalId es obligatorio.");
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "AlmacenCompras");
 
-            await _access.ValidarAccesoYRolAsync(User, producto.EmpresaId, "AdminEmpresa", "AlmacenCompras");
+            var codigoNorm = dto.CodigoProd.Trim().ToUpperInvariant();
+            if (await _context.Productos.AnyAsync(p => p.CodigoProd == codigoNorm && p.EmpresaId == dto.EmpresaId))
+                return Conflict(new { message = $"Ya existe un ítem con el código {codigoNorm} en esta empresa." });
+
+            var naturaleza = NormalizarNaturaleza(dto.NaturalezaItem ?? dto.TipoArt);
+            if (naturaleza == null)
+                return BadRequest(new { message = "NaturalezaItem no válida." });
+
+            if (!dto.ConceptoOperacionalId.HasValue || dto.ConceptoOperacionalId.Value <= 0)
+                return BadRequest(new { message = "ConceptoOperacionalId es obligatorio." });
+
             if (!await _context.Categorias.AnyAsync(c =>
-                    c.IdCategoria == producto.IdCategoria && c.EmpresaId == producto.EmpresaId))
-                return BadRequest("La categoría no pertenece a la empresa activa.");
-            if (!await _context.ConceptosOperacionales.AnyAsync(c =>
-                    c.Id == producto.ConceptoOperacionalId && c.EmpresaId == producto.EmpresaId))
-                return BadRequest("El concepto operacional no pertenece a la empresa activa.");
+                    c.IdCategoria == dto.IdCategoria && c.EmpresaId == dto.EmpresaId))
+                return BadRequest(new { message = "La categoría no pertenece a la empresa activa." });
 
-            // Si tu línea 51 era algo como _context.Productos.Add(producto), 
-            // ahora no fallará porque verificamos el nulo antes.
+            if (!await _context.ConceptosOperacionales.AnyAsync(c =>
+                    c.Id == dto.ConceptoOperacionalId.Value && c.EmpresaId == dto.EmpresaId))
+                return BadRequest(new { message = "El concepto operacional no pertenece a la empresa activa." });
+
+            var tasaIvaId = dto.IdTasaIVA;
+            if (tasaIvaId <= 0 || !await _context.TasasIVA.AnyAsync(t => t.IdTasaIVA == tasaIvaId))
+            {
+                tasaIvaId = await _context.TasasIVA.Select(t => t.IdTasaIVA).FirstOrDefaultAsync();
+                if (tasaIvaId <= 0)
+                    return BadRequest(new { message = "Debe seleccionar una Tasa de IVA válida." });
+            }
+
+            var codigoProv = dto.CodigoProv.GetValueOrDefault();
+            if (codigoProv <= 0)
+            {
+                codigoProv = await _context.Proveedores
+                    .Where(p => p.EmpresaId == dto.EmpresaId)
+                    .Select(p => p.CodigoProv)
+                    .FirstOrDefaultAsync();
+                if (codigoProv <= 0) codigoProv = 1;
+            }
+
+            var costoBase = Math.Round(Math.Max(0m, dto.CostoUnitarioBase ?? 0m), 4);
+            var producto = new Producto
+            {
+                CodigoProd = codigoNorm,
+                Descripcion = dto.Descripcion.Trim(),
+                IdCategoria = dto.IdCategoria,
+                IdTasaIVA = tasaIvaId,
+                CodigoProv = codigoProv,
+                TipoArt = naturaleza == "PRODUCTO" ? "Bien" : "Servicio",
+                CostoUnitarioBase = costoBase,
+                StockActual = 0m,
+                StockMinimo = dto.StockMinimo,
+                CodigoBarras = dto.CodigoBarras,
+                ManejaImpuestoLicor = dto.ManejaImpuestoLicor ?? false,
+                ImpuestoLicorPorcentaje = dto.ImpuestoLicorPorcentaje ?? 0m,
+                PermiteDesglose = dto.PermiteDesglose,
+                EmpresaId = dto.EmpresaId,
+                NaturalezaItem = naturaleza,
+                ControlaInventario = naturaleza == "PRODUCTO",
+                EsServicio = naturaleza != "PRODUCTO",
+                ConceptoOperacionalId = dto.ConceptoOperacionalId,
+                CostoServicioBase = dto.CostoServicioBase,
+                PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto
+            };
+
             _context.Productos.Add(producto);
+            var tasaActual = await ObtenerTasaVigenteAsync(dto.EmpresaId);
+            var errorUnidad = SincronizarUnidadesProducto(producto, dto.Unidades, tasaActual, esCreacion: true);
+            if (errorUnidad != null)
+                return BadRequest(new { message = errorUnidad });
+
             await _context.SaveChangesAsync();
 
             return CreatedAtAction("GetProducto", new { id = producto.CodigoProd, empresaId = producto.EmpresaId }, producto);
@@ -144,12 +193,16 @@ namespace Tyted.API.Controllers
         }
 
         [HttpDelete("{id}")]
-        public async Task<IActionResult> DeleteProducto(string id)
+        public async Task<IActionResult> DeleteProducto(string id, [FromQuery] int? empresaId = null)
         {
             // 1. Buscar el producto con sus unidades
-            var producto = await _context.Productos
+            var query = _context.Productos
                 .Include(p => p.UnidadesDeVenta)
-                .FirstOrDefaultAsync(p => p.CodigoProd == id);
+                .Where(p => p.CodigoProd == id);
+            if (empresaId.HasValue && empresaId.Value > 0)
+                query = query.Where(p => p.EmpresaId == empresaId.Value);
+
+            var producto = await query.FirstOrDefaultAsync();
 
             if (producto == null) return NotFound(new { message = "El producto no existe." });
             await _access.ValidarAccesoYRolAsync(User, producto.EmpresaId, "AdminEmpresa", "AlmacenCompras");
@@ -272,16 +325,15 @@ namespace Tyted.API.Controllers
 
                     if (unidad != null)
                     {
-                        // A. Actualización de Precios en Dólares (Moneda Base)
-                        // Quitamos la validación de "item.Precio1 == 0" para permitir el primer llenado desde la web
-                        unidad.PrecioMonedaBase = item.Precio1;
-                        unidad.Precio2MonedaBase = item.Precio2;
-                        unidad.Precio3MonedaBase = item.Precio3;
+                        // A. Actualización de Precios en Dólares (Moneda Base @ 2 decimales)
+                        unidad.PrecioMonedaBase = Math.Round(item.Precio1, 2);
+                        unidad.Precio2MonedaBase = Math.Round(item.Precio2, 2);
+                        unidad.Precio3MonedaBase = Math.Round(item.Precio3, 2);
 
                         // B. Sincronización con Bolívares (Moneda Extranjera @ 2 decimales)
-                        unidad.PrecioMonedaExt = Math.Round(item.Precio1 * valorTasa, 2);
-                        unidad.Precio2MonedaExt = Math.Round(item.Precio2 * valorTasa, 2);
-                        unidad.Precio3MonedaExt = Math.Round(item.Precio3 * valorTasa, 2);
+                        unidad.PrecioMonedaExt = Math.Round((unidad.PrecioMonedaBase ?? 0m) * valorTasa, 2);
+                        unidad.Precio2MonedaExt = Math.Round((unidad.Precio2MonedaBase ?? 0m) * valorTasa, 2);
+                        unidad.Precio3MonedaExt = Math.Round((unidad.Precio3MonedaBase ?? 0m) * valorTasa, 2);
 
                         // C. Sincronizar con el Costo del Producto Maestro (Importante para reportes de utilidad)
                         var maestro = unidad.Producto;
@@ -432,20 +484,21 @@ namespace Tyted.API.Controllers
                 // 2. Actualización de campos maestros
                 producto.Descripcion = dto.Descripcion ?? producto.Descripcion;
                 producto.IdCategoria = dto.IdCategoria;
-                producto.IdTasaIVA = dto.IdTasaIVA;
+                if (dto.IdTasaIVA > 0)
+                    producto.IdTasaIVA = dto.IdTasaIVA;
                 producto.TipoArt = dto.TipoArt ?? "Bien";
                 producto.StockMinimo = dto.StockMinimo;
                 producto.CodigoBarras = dto.CodigoBarras;
+                if (dto.CostoUnitarioBase.HasValue && dto.CostoUnitarioBase.Value >= 0m)
+                    producto.CostoUnitarioBase = Math.Round(dto.CostoUnitarioBase.Value, 4);
                 if (dto.ManejaImpuestoLicor.HasValue)
                     producto.ManejaImpuestoLicor = dto.ManejaImpuestoLicor;
                 if (dto.ImpuestoLicorPorcentaje.HasValue)
                     producto.ImpuestoLicorPorcentaje = dto.ImpuestoLicorPorcentaje;
                 producto.PermiteDesglose = dto.PermiteDesglose;
 
-                var naturaleza = (dto.NaturalezaItem ?? dto.TipoArt ?? "PRODUCTO").Trim().ToUpperInvariant();
-                if (naturaleza == "BIEN") naturaleza = "PRODUCTO";
-                if (naturaleza == "SERVICIO") naturaleza = "SERVICIO";
-                if (!new[] { "PRODUCTO", "SERVICIO", "HONORARIO", "HOSPEDAJE", "COMIDA" }.Contains(naturaleza))
+                var naturaleza = NormalizarNaturaleza(dto.NaturalezaItem ?? dto.TipoArt);
+                if (naturaleza == null)
                     return BadRequest(new { message = "NaturalezaItem no válida." });
 
                 if (!await _context.Categorias.AnyAsync(c =>
@@ -465,75 +518,12 @@ namespace Tyted.API.Controllers
                 _context.Entry(producto).State = EntityState.Modified;
 
                 // 3. Tasa para precios
-                var tasaActual = await _context.TasaDeCambio
-                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
-                        && (t.EmpresaId == producto.EmpresaId || t.EmpresaId == null))
-                    .OrderByDescending(t => t.EmpresaId == producto.EmpresaId)
-                    .ThenByDescending(t => t.FechaVigencia)
-                    .Select(t => (decimal?)t.Tasa)
-                    .FirstOrDefaultAsync() ?? 1.0m;
+                var tasaActual = await ObtenerTasaVigenteAsync(producto.EmpresaId);
 
                 // 4. Unidades (Agregar, actualizar y eliminar)
-                if (dto.Unidades != null)
-                {
-                    // Obtener los Ids de las unidades recibidas
-                    var idsDto = dto.Unidades.Select(u => u.IdProductoUnidad).ToList();
-                    // Unidades actuales en BD
-                    var unidadesActuales = producto.UnidadesDeVenta.ToList();
-
-                    // Eliminar unidades que ya no están en el DTO
-                    var unidadesAEliminar = unidadesActuales.Where(u => !idsDto.Contains(u.IdProductoUnidad)).ToList();
-                    if (unidadesAEliminar.Any())
-                    {
-                        _context.ProductosUnidad.RemoveRange(unidadesAEliminar);
-                    }
-
-                    foreach (var uDto in dto.Unidades)
-                    {
-                        var unidad = producto.UnidadesDeVenta.FirstOrDefault(u => u.IdProductoUnidad == uDto.IdProductoUnidad);
-                        if (uDto.IdUnidad <= 0) 
-                        {
-                            // Si viene 0, intentamos recuperarlo por el nombre o lanzamos error
-                            return BadRequest(new { message = $"Error: La unidad '{uDto.NombreUnidad}' no tiene un tipo de unidad (IdUnidad) válido seleccionado." });
-                        }
-                        
-                        if (unidad != null)
-                        {
-                            // Actualizar existente
-                            unidad.PrecioMonedaBase = uDto.Precio1;
-                            unidad.Precio2MonedaBase = uDto.Precio2;
-                            unidad.Precio3MonedaBase = uDto.Precio3;
-                            unidad.PrecioMonedaExt = Math.Round(uDto.Precio1 * tasaActual, 2);
-                            unidad.Precio2MonedaExt = Math.Round((uDto.Precio2 ?? 0) * tasaActual, 2);
-                            unidad.Precio3MonedaExt = Math.Round((uDto.Precio3 ?? 0) * tasaActual, 2);
-                            unidad.IdUnidad = uDto.IdUnidad; 
-                            unidad.NombreUnidad = uDto.NombreUnidad;
-                            unidad.CodigoBarras = uDto.CodigoBarras; // Ajusta si el frontend lo envía
-                            unidad.CantidadEquivalente = uDto.CantidadEquivalente;
-                            _context.Entry(unidad).State = EntityState.Modified;
-                        }
-                        else
-                        {
-                            // Agregar nueva unidad
-                            var nuevaUnidad = new ProductosUnidad
-                            {
-                                CodigoProd = producto.CodigoProd,
-                                // El frontend debe enviar idUnidad y nombreUnidad, si no, deberás ajustarlo
-                                IdUnidad = uDto.IdUnidad, // Ajusta si el frontend lo envía
-                                NombreUnidad = uDto.NombreUnidad,
-                                CantidadEquivalente = uDto.CantidadEquivalente,
-                                CodigoBarras = uDto.CodigoBarras, // Ajusta si el frontend lo envía
-                                PrecioMonedaBase = uDto.Precio1,
-                                Precio2MonedaBase = uDto.Precio2,
-                                Precio3MonedaBase = uDto.Precio3,
-                                PrecioMonedaExt = Math.Round(uDto.Precio1 * tasaActual, 2),
-                                Precio2MonedaExt = Math.Round((uDto.Precio2 ?? 0) * tasaActual, 2),
-                                Precio3MonedaExt = Math.Round((uDto.Precio3 ?? 0) * tasaActual, 2)
-                            };
-                            _context.ProductosUnidad.Add(nuevaUnidad);
-                        }
-                    }
-                }
+                var errorUnidad = SincronizarUnidadesProducto(producto, dto.Unidades, tasaActual, esCreacion: false);
+                if (errorUnidad != null)
+                    return BadRequest(new { message = errorUnidad });
 
                 await _context.SaveChangesAsync();
                 return Ok(new { message = "✅ Producto actualizado correctamente." });
@@ -545,14 +535,109 @@ namespace Tyted.API.Controllers
             }
         }
 
+        private static string? NormalizarNaturaleza(string? raw)
+        {
+            var naturaleza = (raw ?? "PRODUCTO").Trim().ToUpperInvariant();
+            if (naturaleza == "BIEN") naturaleza = "PRODUCTO";
+            return new[] { "PRODUCTO", "SERVICIO", "HONORARIO", "HOSPEDAJE", "COMIDA" }.Contains(naturaleza)
+                ? naturaleza
+                : null;
+        }
+
+        private async Task<decimal> ObtenerTasaVigenteAsync(int empresaId)
+        {
+            return await _context.TasaDeCambio
+                .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                    && (t.EmpresaId == empresaId || t.EmpresaId == null))
+                .OrderByDescending(t => t.EmpresaId == empresaId)
+                .ThenByDescending(t => t.FechaVigencia)
+                .Select(t => (decimal?)t.Tasa)
+                .FirstOrDefaultAsync() ?? 1.0m;
+        }
+
+        private string? SincronizarUnidadesProducto(
+            Producto producto,
+            List<UnidadPrecioDto>? unidadesDto,
+            decimal tasaActual,
+            bool esCreacion)
+        {
+            if (unidadesDto == null) return null;
+
+            if (!esCreacion)
+            {
+                var idsDto = unidadesDto.Select(u => u.IdProductoUnidad).ToList();
+                var unidadesAEliminar = producto.UnidadesDeVenta
+                    .Where(u => !idsDto.Contains(u.IdProductoUnidad))
+                    .ToList();
+                if (unidadesAEliminar.Any())
+                    _context.ProductosUnidad.RemoveRange(unidadesAEliminar);
+            }
+
+            foreach (var uDto in unidadesDto)
+            {
+                if (uDto.IdUnidad <= 0)
+                    return $"Error: La unidad '{uDto.NombreUnidad}' no tiene un tipo de unidad (IdUnidad) válido seleccionado.";
+
+                var p1 = Math.Round(uDto.Precio1, 2);
+                var p2 = uDto.Precio2.HasValue ? Math.Round(uDto.Precio2.Value, 2) : (decimal?)null;
+                var p3 = uDto.Precio3.HasValue ? Math.Round(uDto.Precio3.Value, 2) : (decimal?)null;
+                var costoExt = Math.Round(producto.CostoUnitarioBase * tasaActual, 4);
+
+                var unidad = !esCreacion && uDto.IdProductoUnidad > 0
+                    ? producto.UnidadesDeVenta.FirstOrDefault(u => u.IdProductoUnidad == uDto.IdProductoUnidad)
+                    : null;
+
+                if (unidad != null)
+                {
+                    unidad.PrecioMonedaBase = p1;
+                    unidad.Precio2MonedaBase = p2;
+                    unidad.Precio3MonedaBase = p3;
+                    unidad.PrecioMonedaExt = Math.Round(p1 * tasaActual, 2);
+                    unidad.Precio2MonedaExt = Math.Round((p2 ?? 0m) * tasaActual, 2);
+                    unidad.Precio3MonedaExt = Math.Round((p3 ?? 0m) * tasaActual, 2);
+                    unidad.CostoUnitarioMonedaBase = producto.CostoUnitarioBase;
+                    unidad.CostoUnitarioMonedaExt = costoExt;
+                    unidad.IdUnidad = uDto.IdUnidad;
+                    unidad.NombreUnidad = uDto.NombreUnidad;
+                    unidad.CodigoBarras = uDto.CodigoBarras;
+                    unidad.CantidadEquivalente = uDto.CantidadEquivalente;
+                    _context.Entry(unidad).State = EntityState.Modified;
+                }
+                else
+                {
+                    var nuevaUnidad = new ProductosUnidad
+                    {
+                        CodigoProd = producto.CodigoProd,
+                        IdUnidad = uDto.IdUnidad,
+                        NombreUnidad = uDto.NombreUnidad,
+                        CantidadEquivalente = uDto.CantidadEquivalente > 0 ? uDto.CantidadEquivalente : 1m,
+                        CodigoBarras = uDto.CodigoBarras,
+                        CostoUnitarioMonedaBase = producto.CostoUnitarioBase,
+                        CostoUnitarioMonedaExt = costoExt,
+                        PrecioMonedaBase = p1,
+                        Precio2MonedaBase = p2,
+                        Precio3MonedaBase = p3,
+                        PrecioMonedaExt = Math.Round(p1 * tasaActual, 2),
+                        Precio2MonedaExt = Math.Round((p2 ?? 0m) * tasaActual, 2),
+                        Precio3MonedaExt = Math.Round((p3 ?? 0m) * tasaActual, 2)
+                    };
+                    _context.ProductosUnidad.Add(nuevaUnidad);
+                }
+            }
+
+            return null;
+        }
+
         // DTO Ampliado para coincidir con el frontend
         public class ActualizarProductoCompletoDto
         {
             public string CodigoProd { get; set; }
-            public string Descripcion { get; set; } // <--- FALTABA ESTO
-            public string TipoArt { get; set; }      // <--- FALTABA ESTO
-            public int IdCategoria { get; set; }    // <--- FALTABA ESTO
+            public string Descripcion { get; set; }
+            public string TipoArt { get; set; }
+            public int IdCategoria { get; set; }
             public int IdTasaIVA { get; set; }
+            public int? CodigoProv { get; set; }
+            public decimal? CostoUnitarioBase { get; set; }
             public decimal StockMinimo { get; set; }
             public string CodigoBarras { get; set; }
             public bool? ManejaImpuestoLicor { get; set; }
