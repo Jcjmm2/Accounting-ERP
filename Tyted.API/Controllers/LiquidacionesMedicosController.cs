@@ -93,19 +93,22 @@ namespace Tyted.API.Controllers
                 medicosDict.TryGetValue(d.MedicoId!.Value, out var med);
 
                 string estatusCobro = "Contado";
-                if (v.EsVentaCashea)
+                var tieneCxc = cxcDict.TryGetValue(v.VentaId, out var cxc);
+                if (v.EsVentaCashea || string.Equals(v.FinanciadorTipo, "CASHEA", StringComparison.OrdinalIgnoreCase))
                 {
                     if (ordenesCasheaDict.TryGetValue(v.VentaId, out var ord))
                         estatusCobro = string.Equals(ord.Estado, "LIQUIDADA", StringComparison.OrdinalIgnoreCase)
                             ? "Cashea Liquidada"
-                            : "40% Inicial / 60% Cashea Pendiente";
+                            : "Cashea Pendiente";
+                    else if (tieneCxc && cxc!.SaldoPendienteUSD <= 0.005m)
+                        estatusCobro = "Cashea Liquidada";
                     else
                         estatusCobro = "Cashea Pendiente";
                 }
-                else if (v.EsCredito)
+                else if (v.EsCredito || v.EsVentaMixta || tieneCxc)
                 {
-                    if (cxcDict.TryGetValue(v.VentaId, out var cxc))
-                        estatusCobro = string.Equals(cxc.Estado, "Pagada", StringComparison.OrdinalIgnoreCase)
+                    if (tieneCxc)
+                        estatusCobro = (string.Equals(cxc!.Estado, "Pagada", StringComparison.OrdinalIgnoreCase) || cxc.SaldoPendienteUSD <= 0.005m)
                             ? "CxC Cobrada"
                             : "CxC Pendiente";
                     else

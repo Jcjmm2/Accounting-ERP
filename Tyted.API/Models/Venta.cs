@@ -110,6 +110,12 @@ namespace Tyted.API.Models
         [NotMapped]
         public List<AplicacionAnticipoVentaDto>? AplicacionesAnticipo { get; set; }
 
+        [NotMapped]
+        public decimal SaldoPendienteCxCUSD { get; set; }
+
+        [NotMapped]
+        public string? EstadoCobro { get; set; }
+
         // --- PAGO MIXTO + CESIÓN CASHEA ---
         public bool EsVentaCashea { get; set; } = false;
         public int? PlanCasheaId { get; set; }
