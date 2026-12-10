@@ -1337,12 +1337,45 @@ export default function FacturacionClinica() {
         <body>${htmlHojas}</body>
       </html>`;
 
-    const w = window.open('', '_blank');
-    if (!w) { alert('El navegador bloqueó la impresión. Permita los popups.'); return; }
-    w.document.write(html);
-    w.document.close();
-    w.focus();
-    w.print();
+    // Elimina cualquier iframe de impresión anterior si quedó en el DOM
+    const idFrame = 'tyted-print-frame';
+    const framePrevio = document.getElementById(idFrame);
+    if (framePrevio) framePrevio.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = idFrame;
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const frameWin = iframe.contentWindow;
+    const frameDoc = frameWin?.document;
+    if (!frameWin || !frameDoc) {
+      iframe.remove();
+      alert('No se pudo inicializar el motor de impresión en el navegador.');
+      return;
+    }
+
+    const limpiarFrame = () => {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    };
+
+    frameDoc.open();
+    frameDoc.write(html);
+    frameDoc.close();
+
+    frameWin.onafterprint = limpiarFrame;
+
+    // Breve espera para asegurar que los estilos CSS y fuentes estén aplicados antes de imprimir
+    setTimeout(() => {
+      frameWin.focus();
+      frameWin.print();
+    }, 150);
   };
 
   // ATAJOS DE TECLADO
