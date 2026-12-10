@@ -148,6 +148,7 @@ builder.Services.AddScoped<BancosService>();
 builder.Services.AddScoped<CasheaService>();
 // Captura automática de tasas oficiales del BCV (leer en backend, no en el navegador)
 builder.Services.AddScoped<BcvTasaService>();
+builder.Services.AddScoped<HistoriaClinicaService>();
 builder.Services.AddHostedService<BcvTasaBackgroundService>();
 
 // =========================================================================

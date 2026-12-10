@@ -150,6 +150,8 @@ const PESTANAS = [
 export default function FacturacionClinica() {
   const { tasa, API_URL, empresaActiva, user } = useContext(ConfigContext);
   const empresaId = Number(empresaActiva?.id ?? 0);
+  const esClinica = String(empresaActiva?.tipoPerfil || 'ERP_CLINICA').toUpperCase() === 'ERP_CLINICA';
+  const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(empresaActiva?.rolEnEmpresa || user?.rol || '') || user?.rol === 'AdministradorSistema';
 
   const token = localStorage.getItem('token') || sessionStorage.getItem('token');
   const headers = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token });
@@ -183,8 +185,25 @@ export default function FacturacionClinica() {
 
   // --- alta de paciente (módulo clínico) ---
   const [modalPaciente, setModalPaciente] = useState(false);
-  const [pacienteNuevo, setPacienteNuevo] = useState({ nombre: '', rif: '', numeroHistoriaClinica: '' });
+  const [pacienteNuevo, setPacienteNuevo] = useState({ nombre: '', rif: '', numeroHistoriaClinica: '', historiaClinicaId: '' });
   const [guardandoPaciente, setGuardandoPaciente] = useState(false);
+
+  // --- corrección de cédula / fusión de historia clínica (clave de supervisor) ---
+  const [modalCorregirHc, setModalCorregirHc] = useState(false);
+  const [historiasDisponibles, setHistoriasDisponibles] = useState([]);
+  const [busqHistoria, setBusqHistoria] = useState('');
+  const [formHcFusion, setFormHcFusion] = useState({
+    clienteOrigenId: '',
+    nuevaCedula: '',
+    nuevoNombre: '',
+    historiaClinicaDestinoId: '',
+    motivo: '',
+    usernameSupervisor: '',
+    claveSupervisor: ''
+  });
+  const [guardandoHc, setGuardandoHc] = useState(false);
+  const [auditoriasHc, setAuditoriasHc] = useState([]);
+  const [mostrarAuditoriaHc, setMostrarAuditoriaHc] = useState(false);
 
   // --- alta de médico (honorarios por cuenta de terceros, LIVA Art. 10) ---
   const [modalMedico, setModalMedico] = useState(false);
@@ -585,15 +604,19 @@ export default function FacturacionClinica() {
     const nombre = pacienteNuevo.nombre.trim();
     const rif = pacienteNuevo.rif.trim().toUpperCase();
     const hc = pacienteNuevo.numeroHistoriaClinica.trim();
-    if (!nombre || (!rif && !hc)) { alert('Indique el nombre y el RIF (V-/E-/P-) o el N° de Historia Clínica del paciente.'); return; }
+    if (!nombre || (!rif && !hc && !pacienteNuevo.historiaClinicaId)) {
+      alert('Indique el nombre y la Cédula/RIF (V-/E-/P-) del paciente.');
+      return;
+    }
     setGuardandoPaciente(true);
     try {
       const r = await fetch(API_URL + '/Clientes', {
         method: 'POST', headers: headers(),
         body: JSON.stringify({
-          nombre, rif, empresaId,
+          nombre, rif: rif || null, empresaId,
           esPaciente: true,
-          numeroHistoriaClinica: hc || null
+          numeroHistoriaClinica: hc || null,
+          historiaClinicaId: pacienteNuevo.historiaClinicaId ? Number(pacienteNuevo.historiaClinicaId) : null
         })
       });
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
@@ -602,9 +625,99 @@ export default function FacturacionClinica() {
       if (rif) setClientes((prev) => [...prev, nuevo]);
       seleccionarPaciente(nuevo.id);
       setModalPaciente(false);
-      setPacienteNuevo({ nombre: '', rif: '', numeroHistoriaClinica: '' });
+      setPacienteNuevo({ nombre: '', rif: '', numeroHistoriaClinica: '', historiaClinicaId: '' });
     } catch { alert('Error de conexión al crear el paciente.'); }
     finally { setGuardandoPaciente(false); }
+  };
+
+  const cargarHistoriasClinicas = async (term = '') => {
+    if (!esClinica || !empresaId) return;
+    try {
+      const r = await fetch(`${API_URL}/HistoriasClinicas/buscar?empresaId=${empresaId}&termino=${encodeURIComponent(term)}`, { headers: headers() });
+      if (r.ok) {
+        const d = await r.json();
+        setHistoriasDisponibles(Array.isArray(d) ? d : (d?.$values || []));
+      }
+    } catch { /* sin historias */ }
+  };
+
+  const abrirModalCorregirHc = () => {
+    const origenId = Number(pacienteId || (!esJuridico(clienteFiscal?.rif) ? clienteFiscal?.id : 0) || 0);
+    const pac = pacientes.find((x) => Number(x.id) === origenId) || clientes.find((x) => Number(x.id) === origenId) || null;
+    setFormHcFusion({
+      clienteOrigenId: pac ? String(pac.id) : '',
+      nuevaCedula: pac?.rif || '',
+      nuevoNombre: pac?.nombre || '',
+      historiaClinicaDestinoId: pac?.historiaClinicaId ? String(pac.historiaClinicaId) : '',
+      motivo: '',
+      usernameSupervisor: '',
+      claveSupervisor: ''
+    });
+    setBusqHistoria('');
+    cargarHistoriasClinicas('');
+    setModalCorregirHc(true);
+  };
+
+  const ejecutarCorregirOFusionarHc = async () => {
+    const origenId = Number(formHcFusion.clienteOrigenId);
+    if (!origenId) { alert('Seleccione el paciente/cliente a corregir.'); return; }
+    if (!esSupervisor && !formHcFusion.claveSupervisor.trim()) {
+      alert('Se requiere clave de supervisor (AdminEmpresa / AdministradorSistema) para autorizar la modificación.');
+      return;
+    }
+    setGuardandoHc(true);
+    try {
+      const r = await fetch(`${API_URL}/HistoriasClinicas/corregir-o-fusionar`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({
+          empresaId,
+          clienteOrigenId: origenId,
+          nuevaCedula: formHcFusion.nuevaCedula.trim() || null,
+          nuevoNombre: formHcFusion.nuevoNombre.trim() || null,
+          historiaClinicaDestinoId: formHcFusion.historiaClinicaDestinoId ? Number(formHcFusion.historiaClinicaDestinoId) : null,
+          motivo: formHcFusion.motivo.trim() || null,
+          usernameSupervisor: formHcFusion.usernameSupervisor.trim() || null,
+          claveSupervisor: formHcFusion.claveSupervisor || null
+        })
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) { alert('❌ ' + (d?.message || 'Error al corregir/fusionar historia clínica.')); return; }
+
+      alert('✅ ' + (d?.message || 'Historia clínica actualizada.'));
+      const [cliRes, pacRes] = await Promise.all([
+        fetch(API_URL + '/Clientes?empresaId=' + empresaId, { headers: headers() }),
+        fetch(API_URL + '/Clientes?empresaId=' + empresaId + '&soloPacientes=true', { headers: headers() })
+      ]);
+      const cliLista = cliRes.ok ? await cliRes.json() : [];
+      const pacLista = pacRes.ok ? await pacRes.json() : [];
+      setClientes(Array.isArray(cliLista) ? cliLista : (cliLista?.$values || []));
+      setPacientes(Array.isArray(pacLista) ? pacLista : (pacLista?.$values || []));
+
+      if (d?.titular) {
+        const tit = d.titular;
+        setPacienteId(tit.id);
+        setPaciente(tit.nombre || '');
+        setCedulaHistoria(tit.numeroHistoriaClinica || tit.rif || '');
+        if (!esJuridico(tit.rif)) setClienteFiscal(tit);
+      }
+      setModalCorregirHc(false);
+    } catch {
+      alert('Error de conexión.');
+    } finally {
+      setGuardandoHc(false);
+    }
+  };
+
+  const verAuditoriaHc = async () => {
+    try {
+      const r = await fetch(`${API_URL}/HistoriasClinicas/auditoria?empresaId=${empresaId}`, { headers: headers() });
+      if (r.ok) {
+        const d = await r.json();
+        setAuditoriasHc(Array.isArray(d) ? d : (d?.$values || []));
+        setMostrarAuditoriaHc(true);
+      }
+    } catch { alert('Error consultando histórico.'); }
   };
 
   // ALTA DE MÉDICO (beneficiario del honorario por cuenta de terceros).
@@ -1243,9 +1356,19 @@ export default function FacturacionClinica() {
               <option value="">— Buscar paciente —</option>
               {pacientes.filter((p) => !esJuridico(p.rif)).map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.rif || 'S/RIF'}){p.numeroHistoriaClinica ? ' · HC ' + p.numeroHistoriaClinica : ''}</option>)}
             </select>
-            <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+            <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
               <button onClick={pacienteIgualPagador} style={{ ...bEstilo(C.azul), fontSize: '0.7rem', padding: '5px 8px' }}>👤 Paciente = Pagador</button>
-              <button onClick={() => setModalPaciente(true)} style={{ ...bEstilo(C.verde), fontSize: '0.7rem', padding: '5px 8px' }}>➕ Nuevo Paciente</button>
+              <button onClick={() => { setModalPaciente(true); cargarHistoriasClinicas(''); }} style={{ ...bEstilo(C.verde), fontSize: '0.7rem', padding: '5px 8px' }}>➕ Nuevo Paciente</button>
+              {esClinica && (
+                <>
+                  <button onClick={abrirModalCorregirHc} style={{ ...bEstilo(C.ambar), fontSize: '0.7rem', padding: '5px 8px' }} title="Corregir error de cédula o fusionar con Historia existente (requiere supervisor)">
+                    🔗 Corregir Cédula / HC
+                  </button>
+                  <button onClick={verAuditoriaHc} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', fontSize: '0.7rem', padding: '5px 8px', cursor: 'pointer' }}>
+                    📜 Auditoría HC
+                  </button>
+                </>
+              )}
             </div>
           </div>
           <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Cédula / Historia</label><input value={cedulaHistoria} onChange={(e) => setCedulaHistoria(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="V-0000000 / HC-0001" /></div>
@@ -1612,18 +1735,179 @@ export default function FacturacionClinica() {
       {/* MODAL ALTA PACIENTE */}
       {modalPaciente && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
-          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '360px' }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '390px' }}>
             <h3 style={{ margin: '0 0 12px 0', color: C.verde }}>➕ Nuevo Paciente</h3>
-            <label style={{ fontSize: '0.72rem', color: C.mute }}>Nombre completo</label>
-            <input value={pacienteNuevo.nombre} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, nombre: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="Nombre del paciente" />
-            <label style={{ fontSize: '0.72rem', color: C.mute }}>RIF (V-/E-/P-)</label>
-            <input value={pacienteNuevo.rif} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, rif: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="V-00000000-0" />
-            <label style={{ fontSize: '0.72rem', color: C.mute }}>N° Historia Clínica</label>
-            <input value={pacienteNuevo.numeroHistoriaClinica} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, numeroHistoriaClinica: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="HC-0001 (opcional)" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Nombre completo *</label>
+            <input value={pacienteNuevo.nombre} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, nombre: e.target.value.toUpperCase() })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="Nombre del paciente" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Cédula / RIF (V-/E-/P-) *</label>
+            <input value={pacienteNuevo.rif} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, rif: e.target.value.toUpperCase() })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="V-00000000-0" />
+            {esClinica && (
+              <>
+                <div style={{ background: '#0f2922', border: '1px solid ' + C.verde, borderRadius: '6px', padding: '7px 9px', fontSize: '0.72rem', color: C.verde, marginBottom: '10px' }}>
+                  🏥 Si deja la historia en blanco, el ERP asignará automáticamente el correlativo (ej. <b>HC-000001</b>) amarrado a esta cédula.
+                </div>
+                <label style={{ fontSize: '0.72rem', color: C.mute }}>O vincular a Historia Clínica existente (opcional)</label>
+                <select
+                  value={pacienteNuevo.historiaClinicaId}
+                  onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, historiaClinicaId: e.target.value })}
+                  style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }}
+                >
+                  <option value="">— Asignar nueva Historia automática —</option>
+                  {historiasDisponibles.map((h) => (
+                    <option key={h.id} value={h.id}>{h.numeroHistoria} · {h.nombrePaciente} ({h.cedulaPrincipal || 'S/C'})</option>
+                  ))}
+                </select>
+              </>
+            )}
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>N° Historia Manual (solo si no es automático)</label>
+            <input value={pacienteNuevo.numeroHistoriaClinica} onChange={(e) => setPacienteNuevo({ ...pacienteNuevo, numeroHistoriaClinica: e.target.value.toUpperCase() })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="Automático HC-000001" />
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button onClick={() => setModalPaciente(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
               <button onClick={altaPaciente} disabled={guardandoPaciente} style={{ background: C.verde, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoPaciente ? 'Guardando…' : 'Guardar'}</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CORREGIR CÉDULA / FUSIONAR HISTORIA CLÍNICA (CLAVE DE SUPERVISOR) */}
+      {modalCorregirHc && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 220 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.ambar, borderRadius: '12px', padding: '20px', width: '440px', maxHeight: '90vh', overflowY: 'auto' }}>
+            <h3 style={{ margin: '0 0 10px 0', color: C.ambar }}>🔗 Corregir Cédula / Fusionar Historia</h3>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Paciente / Cliente a corregir *</label>
+            <select
+              value={formHcFusion.clienteOrigenId}
+              onChange={(e) => {
+                const cid = e.target.value;
+                const p = pacientes.find((x) => Number(x.id) === Number(cid)) || clientes.find((x) => Number(x.id) === Number(cid));
+                setFormHcFusion((prev) => ({
+                  ...prev,
+                  clienteOrigenId: cid,
+                  nuevaCedula: p?.rif || '',
+                  nuevoNombre: p?.nombre || '',
+                  historiaClinicaDestinoId: p?.historiaClinicaId ? String(p.historiaClinicaId) : ''
+                }));
+              }}
+              style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }}
+            >
+              <option value="">— Seleccione paciente/cliente —</option>
+              {pacientes.filter((p) => !esJuridico(p.rif)).map((p) => (
+                <option key={p.id} value={p.id}>{p.nombre} ({p.rif || 'S/C'}) · {p.numeroHistoriaClinica || 'S/HC'}</option>
+              ))}
+            </select>
+
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Nueva Cédula / RIF corregida</label>
+            <input
+              value={formHcFusion.nuevaCedula}
+              onChange={(e) => setFormHcFusion((prev) => ({ ...prev, nuevaCedula: e.target.value.toUpperCase() }))}
+              placeholder="V-00000000-0"
+              style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }}
+            />
+
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Nombre completo</label>
+            <input
+              value={formHcFusion.nuevoNombre}
+              onChange={(e) => setFormHcFusion((prev) => ({ ...prev, nuevoNombre: e.target.value.toUpperCase() }))}
+              style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }}
+            />
+
+            <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', marginBottom: '10px' }}>
+              <label style={{ fontSize: '0.72rem', color: C.verde, fontWeight: 'bold', display: 'block', marginBottom: '4px' }}>
+                Vincular / Fusionar con Historia Clínica existente (opcional)
+              </label>
+              <input
+                value={busqHistoria}
+                onChange={(e) => { setBusqHistoria(e.target.value); cargarHistoriasClinicas(e.target.value); }}
+                placeholder="Buscar por HC-, cédula o nombre..."
+                style={{ ...inputEstilo, width: '100%', marginBottom: '6px', fontSize: '0.78rem' }}
+              />
+              <select
+                value={formHcFusion.historiaClinicaDestinoId}
+                onChange={(e) => setFormHcFusion((prev) => ({ ...prev, historiaClinicaDestinoId: e.target.value }))}
+                style={{ ...inputEstilo, width: '100%', fontSize: '0.78rem' }}
+              >
+                <option value="">— Mantener su historia actual (solo corregir cédula) —</option>
+                {historiasDisponibles.map((h) => (
+                  <option key={h.id} value={h.id}>{h.numeroHistoria} · {h.nombrePaciente} ({h.cedulaPrincipal || 'S/C'})</option>
+                ))}
+              </select>
+              <div style={{ fontSize: '0.68rem', color: C.mute, marginTop: '4px' }}>
+                Al fusionar con otra historia se unifican facturas, anticipos y CxC conservando bitácora antes/después.
+              </div>
+            </div>
+
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Motivo (auditoría)</label>
+            <input
+              value={formHcFusion.motivo}
+              onChange={(e) => setFormHcFusion((prev) => ({ ...prev, motivo: e.target.value }))}
+              placeholder="Ej: Error de tipeo en dígito de cédula"
+              style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }}
+            />
+
+            <div style={{ background: '#2d2006', border: '1px solid ' + C.ambar, borderRadius: '8px', padding: '10px', marginBottom: '14px' }}>
+              <div style={{ fontSize: '0.74rem', fontWeight: 'bold', color: C.ambar, marginBottom: '6px' }}>
+                🔐 Autorización de Supervisor (AdminEmpresa / AdministradorSistema)
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <input
+                  value={formHcFusion.usernameSupervisor}
+                  onChange={(e) => setFormHcFusion((prev) => ({ ...prev, usernameSupervisor: e.target.value }))}
+                  placeholder="Usuario supervisor (opc.)"
+                  style={{ ...inputEstilo, width: '100%', fontSize: '0.78rem' }}
+                />
+                <input
+                  type="password"
+                  value={formHcFusion.claveSupervisor}
+                  onChange={(e) => setFormHcFusion((prev) => ({ ...prev, claveSupervisor: e.target.value }))}
+                  placeholder={esSupervisor ? 'Clave (opcional Admin)' : 'Clave supervisor *'}
+                  style={{ ...inputEstilo, width: '100%', fontSize: '0.78rem' }}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button onClick={() => setModalCorregirHc(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
+              <button onClick={ejecutarCorregirOFusionarHc} disabled={guardandoHc} style={{ ...bEstilo(C.ambar), padding: '8px 16px' }}>
+                {guardandoHc ? 'Aplicando…' : '💾 Confirmar Cambio'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL AUDITORÍA HISTORIA CLÍNICA */}
+      {mostrarAuditoriaHc && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 220 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '760px', maxWidth: '95vw', maxHeight: '85vh', overflowY: 'auto' }}>
+            <h3 style={{ margin: '0 0 10px 0', color: C.azul }}>📜 Histórico y Auditoría de Historias Clínicas</h3>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
+              <thead>
+                <tr style={{ color: C.mute, textAlign: 'left', borderBottom: '1px solid ' + C.border }}>
+                  <th style={{ padding: '6px' }}>Fecha</th>
+                  <th style={{ padding: '6px' }}>Evento</th>
+                  <th style={{ padding: '6px' }}>Historia (Antes → Después)</th>
+                  <th style={{ padding: '6px' }}>Cédula (Antes → Después)</th>
+                  <th style={{ padding: '6px' }}>Supervisor</th>
+                  <th style={{ padding: '6px' }}>Detalle</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditoriasHc.map((a) => (
+                  <tr key={a.id} style={{ borderTop: '1px solid ' + C.border }}>
+                    <td style={{ padding: '6px' }}>{new Date(a.fecha).toLocaleString('es-VE')}</td>
+                    <td style={{ padding: '6px', fontWeight: 'bold', color: C.verde }}>{a.tipoEvento}</td>
+                    <td style={{ padding: '6px' }}>{a.historiaAnterior || '—'} → <b>{a.historiaNueva || '—'}</b></td>
+                    <td style={{ padding: '6px' }}>{a.cedulaAnterior || '—'} → <b>{a.cedulaNueva || '—'}</b></td>
+                    <td style={{ padding: '6px', color: C.ambar }}>{a.supervisorAutorizador || a.usuarioSolicitante}</td>
+                    <td style={{ padding: '6px', color: C.mute }}>{a.motivo}{a.registrosReasignados ? ` (${a.registrosReasignados})` : ''}</td>
+                  </tr>
+                ))}
+                {auditoriasHc.length === 0 && (
+                  <tr><td colSpan="6" style={{ textAlign: 'center', padding: '16px', color: C.dim }}>Sin eventos de auditoría aún.</td></tr>
+                )}
+              </tbody>
+            </table>
+            <button onClick={() => setMostrarAuditoriaHc(false)} style={{ width: '100%', marginTop: '12px', background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer' }}>Cerrar</button>
           </div>
         </div>
       )}
