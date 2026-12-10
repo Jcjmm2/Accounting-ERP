@@ -527,6 +527,9 @@ namespace Tyted.API.Migrations
                     b.Property<DateTime?>("FechaNacimiento")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<int?>("HistoriaClinicaId")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("LimiteCreditoUSD")
                         .HasColumnType("decimal(18, 4)");
 
@@ -552,6 +555,10 @@ namespace Tyted.API.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("EmpresaId");
+
+                    b.HasIndex("HistoriaClinicaId");
+
+                    b.HasIndex("EmpresaId", "NumeroHistoriaClinica");
 
                     b.HasIndex("EmpresaId", "Rif")
                         .IsUnique();
@@ -1410,6 +1417,137 @@ namespace Tyted.API.Migrations
                     b.HasIndex("GastoId");
 
                     b.ToTable("GastosDetalles");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.HistoriaClinica", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Activa")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("CedulaPrincipal")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("CorrelativoNumerico")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("FechaActualizacion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("FechaCreacion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("FechaNacimiento")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("NombrePaciente")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("NumeroHistoria")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("Telefono")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId", "CedulaPrincipal");
+
+                    b.HasIndex("EmpresaId", "NumeroHistoria")
+                        .IsUnique();
+
+                    b.ToTable("HistoriasClinicas");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.HistoriaClinicaAuditoria", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("CedulaAnterior")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("CedulaNueva")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int?>("ClienteDestinoId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ClienteOrigenId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("Fecha")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("HistoriaAnterior")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<int?>("HistoriaClinicaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("HistoriaNueva")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("Motivo")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("NombreAnterior")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("NombreNuevo")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("RegistrosReasignados")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("SupervisorAutorizador")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("TipoEvento")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("UsuarioSolicitante")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HistoriaClinicaId");
+
+                    b.HasIndex("EmpresaId", "HistoriaClinicaId", "Fecha");
+
+                    b.ToTable("HistoriasClinicasAuditoria");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.InventarioMovimiento", b =>
@@ -3567,6 +3705,15 @@ namespace Tyted.API.Migrations
                     b.Navigation("AsientoContable");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.Cliente", b =>
+                {
+                    b.HasOne("Tyted.API.Models.HistoriaClinica", "HistoriaClinica")
+                        .WithMany()
+                        .HasForeignKey("HistoriaClinicaId");
+
+                    b.Navigation("HistoriaClinica");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.Compra", b =>
                 {
                     b.HasOne("Tyted.API.Models.Proveedor", "Proveedor")
@@ -3734,6 +3881,15 @@ namespace Tyted.API.Migrations
                         .IsRequired();
 
                     b.Navigation("Gasto");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.HistoriaClinicaAuditoria", b =>
+                {
+                    b.HasOne("Tyted.API.Models.HistoriaClinica", "HistoriaClinica")
+                        .WithMany()
+                        .HasForeignKey("HistoriaClinicaId");
+
+                    b.Navigation("HistoriaClinica");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.InventarioMovimiento", b =>

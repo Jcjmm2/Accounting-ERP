@@ -25,6 +25,11 @@ namespace Tyted.API.Models
         [StringLength(50)]
         public string? NumeroHistoriaClinica { get; set; }
 
+        public int? HistoriaClinicaId { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.ForeignKey(nameof(HistoriaClinicaId))]
+        public HistoriaClinica? HistoriaClinica { get; set; }
+
         public DateTime? FechaNacimiento { get; set; }
 
         // Configuración para el POS

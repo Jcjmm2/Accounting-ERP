@@ -14,11 +14,13 @@ namespace Tyted.API.Controllers
     {
         private readonly TytedContext _context;
         private readonly EmpresaAccessService _access;
+        private readonly HistoriaClinicaService _historias;
 
-        public ClientesController(TytedContext context, EmpresaAccessService access)
+        public ClientesController(TytedContext context, EmpresaAccessService access, HistoriaClinicaService? historias = null)
         {
             _context = context;
             _access = access;
+            _historias = historias ?? new HistoriaClinicaService(context, access);
         }
 
         [HttpGet("buscar/{termino}")]
@@ -35,9 +37,13 @@ namespace Tyted.API.Controllers
 
             IQueryable<Cliente> query = _context.Clientes.Where(c => c.EmpresaId == empresaId);
 
+            var term = termino.Trim();
             var clientes = await query
-                .Where(c => c.Rif.Contains(termino) || c.Nombre.Contains(termino))
-                .Take(5)
+                .Where(c => (c.Rif != null && c.Rif.Contains(term))
+                    || c.Nombre.Contains(term)
+                    || (c.NumeroHistoriaClinica != null && c.NumeroHistoriaClinica.Contains(term)))
+                .OrderBy(c => c.Nombre)
+                .Take(15)
                 .ToListAsync();
             return Ok(clientes);
         }
@@ -66,9 +72,24 @@ namespace Tyted.API.Controllers
                 await _context.Clientes.AnyAsync(c => c.Rif == cliente.Rif && c.EmpresaId == cliente.EmpresaId))
                 return BadRequest("El RIF ya está registrado para esta empresa.");
 
-            _context.Clientes.Add(cliente);
-            await _context.SaveChangesAsync();
-            return Ok(cliente);
+            using var tx = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                _context.Clientes.Add(cliente);
+                await _context.SaveChangesAsync();
+
+                var usuarioActual = User?.Identity?.Name ?? "Sistema";
+                await _historias.AsignarHistoriaAlCrearClienteAsync(cliente, usuarioActual);
+                await _context.SaveChangesAsync();
+
+                await tx.CommitAsync();
+                return Ok(cliente);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await tx.RollbackAsync();
+                return BadRequest(new { message = ex.Message });
+            }
         }
         [HttpPut("{id}")]
         public async Task<IActionResult> Actualizar(int id, [FromBody] Cliente cliente)

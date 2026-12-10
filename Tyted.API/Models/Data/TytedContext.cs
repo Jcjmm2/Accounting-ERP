@@ -63,6 +63,10 @@ namespace Tyted.API.Data
         public DbSet<AnticipoPaciente> AnticiposPacientes { get; set; } = default!;
         public DbSet<VentaAnticipoAplicado> VentasAnticiposAplicados { get; set; } = default!;
 
+        // --- SECTOR SALUD: HISTORIAS CLÍNICAS Y AUDITORÍA ---
+        public DbSet<HistoriaClinica> HistoriasClinicas { get; set; } = default!;
+        public DbSet<HistoriaClinicaAuditoria> HistoriasClinicasAuditoria { get; set; } = default!;
+
         // --- VENTAS: PEDIDOS ---
         public DbSet<Pedido> Pedidos { get; set; } = default!;
         public DbSet<PedidoDetalle> PedidosDetalle { get; set; } = default!;
@@ -193,6 +197,19 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<Cliente>()
                 .HasIndex(c => new { c.EmpresaId, c.Rif })
                 .IsUnique();
+            modelBuilder.Entity<Cliente>()
+                .HasIndex(c => new { c.EmpresaId, c.NumeroHistoriaClinica });
+
+            modelBuilder.Entity<HistoriaClinica>(entity =>
+            {
+                entity.HasIndex(h => new { h.EmpresaId, h.NumeroHistoria }).IsUnique();
+                entity.HasIndex(h => new { h.EmpresaId, h.CedulaPrincipal });
+            });
+
+            modelBuilder.Entity<HistoriaClinicaAuditoria>(entity =>
+            {
+                entity.HasIndex(a => new { a.EmpresaId, a.HistoriaClinicaId, a.Fecha });
+            });
 
             modelBuilder.Entity<CuentaContable>()
                 .HasIndex(c => new { c.EmpresaId, c.CodigoCuenta })
