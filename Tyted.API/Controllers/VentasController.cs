@@ -147,6 +147,37 @@ namespace Tyted.API.Controllers
             if (venta.Detalles == null || !venta.Detalles.Any())
                 return BadRequest("La venta debe contener al menos un detalle.");
 
+            if (!venta.EsCredito && venta.Pagos != null && venta.Pagos.Any())
+            {
+                var cuentaBancariaIdsPago = venta.Pagos
+                    .Where(p => p.CuentaBancariaId.HasValue && p.CuentaBancariaId.Value > 0)
+                    .Select(p => p.CuentaBancariaId!.Value)
+                    .Distinct()
+                    .ToList();
+                if (cuentaBancariaIdsPago.Count > 0)
+                {
+                    var cuentasValidasBanco = await _context.CuentasBancarias
+                        .AsNoTracking()
+                        .Where(b => b.EmpresaId == venta.EmpresaId && cuentaBancariaIdsPago.Contains(b.Id))
+                        .Select(b => b.Id)
+                        .ToListAsync();
+                    if (cuentasValidasBanco.Count != cuentaBancariaIdsPago.Count)
+                        return BadRequest("Una o más cuentas bancarias seleccionadas en los pagos no pertenecen a esta empresa.");
+                }
+
+                foreach (var pago in venta.Pagos)
+                {
+                    var metodoNorm = (pago.MetodoPago ?? "").Trim().ToUpperInvariant();
+                    if (metodoNorm == "TRANSFERENCIA")
+                    {
+                        if (!pago.CuentaBancariaId.HasValue || pago.CuentaBancariaId.Value <= 0)
+                            return BadRequest("Cada pago por Transferencia requiere seleccionar el Banco Destino.");
+                        if (string.IsNullOrWhiteSpace(pago.Referencia))
+                            return BadRequest("Cada pago por Transferencia requiere ingresar el N° de Referencia.");
+                    }
+                }
+            }
+
             if (!string.IsNullOrWhiteSpace(venta.NumeroControl))
             {
                 var controlNorm = venta.NumeroControl.Trim();
@@ -477,24 +508,42 @@ namespace Tyted.API.Controllers
 
             var ventasVigentes = ventasTurno.Where(v => !v.IsAnulada).ToList();
             var ventasContado = ventasVigentes.Where(v => !v.EsCredito).ToList();
-            var ventasCredito = ventasVigentes.Where(v => v.EsCredito).ToList();
+            var ventasCredito = ventasVigentes.Where(v => v.EsCredito || v.EsVentaMixta || v.EsVentaCashea).ToList();
+
+            var anticiposTurno = sesionActiva == null
+                ? new List<AnticipoPaciente>()
+                : await _context.AnticiposPacientes
+                    .AsNoTracking()
+                    .Where(a => a.EmpresaId == arqueo.EmpresaId
+                        && a.CajaSesionId == sesionActiva.Id
+                        && a.Estado != "ANULADO")
+                    .ToListAsync();
 
             var pagosContado = ventasContado.SelectMany(v => v.Pagos).ToList();
-            decimal sysUSD = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_USD")).Sum(p => p.MontoMonedaBase);
-            decimal sysVES = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_VES")).Sum(p => p.MontoMonedaExt);
-            decimal sysPM = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PAGO_MOVIL")).Sum(p => p.MontoMonedaExt);
+            decimal sysUSD = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_USD")).Sum(p => p.MontoMonedaBase)
+                + anticiposTurno.Where(a => a.MetodoPago == "EFECTIVO_USD").Sum(a => a.MontoUSD);
+            decimal sysVES = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_VES")).Sum(p => p.MontoMonedaExt)
+                + anticiposTurno.Where(a => a.MetodoPago == "EFECTIVO_VES").Sum(a => a.MontoVES);
+            decimal sysPM = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PAGO_MOVIL")).Sum(p => p.MontoMonedaExt)
+                + anticiposTurno.Where(a => a.MetodoPago == "PAGO_MOVIL").Sum(a => a.MontoVES);
+            decimal sysTransferencia = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("TRANSFERENCIA")).Sum(p => p.MontoMonedaExt)
+                + anticiposTurno.Where(a => a.MetodoPago == "TRANSFERENCIA").Sum(a => a.MontoVES);
             decimal sysBDV = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BDV")).Sum(p => p.MontoMonedaExt);
             decimal sysBancamiga = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BANCAMIGA")).Sum(p => p.MontoMonedaExt);
             decimal sysMetal = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("METAL")).Sum(p => p.MontoMonedaBase);
-            decimal sysPuntoVenta = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_VENTA")).Sum(p => p.MontoMonedaExt);
+            decimal sysPuntoVenta = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_VENTA")).Sum(p => p.MontoMonedaExt)
+                + anticiposTurno.Where(a => a.MetodoPago == "PUNTO_VENTA").Sum(a => a.MontoVES);
             // Zelle se captura y reconcilia en USD (MontoMonedaBase) + su equivalente histórico en Bs.
-            decimal sysZelleUSD = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("ZELLE")).Sum(p => p.MontoMonedaBase);
-            decimal sysZelleVES = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("ZELLE")).Sum(p => p.MontoMonedaExt);
+            decimal sysZelleUSD = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("ZELLE")).Sum(p => p.MontoMonedaBase)
+                + anticiposTurno.Where(a => a.MetodoPago == "ZELLE").Sum(a => a.MontoUSD);
+            decimal sysZelleVES = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("ZELLE")).Sum(p => p.MontoMonedaExt)
+                + anticiposTurno.Where(a => a.MetodoPago == "ZELLE").Sum(a => a.MontoVES);
 
             // Diferencias individuales (Declarado - Sistema)
             decimal difUSD = arqueo.EfectivoUSDDeclarado - sysUSD;
             decimal difVES = arqueo.EfectivoVESDeclarado - sysVES;
             decimal difPM = arqueo.PagoMovilDeclarado - sysPM;
+            decimal difTransferencia = arqueo.TransferenciaDeclarado - sysTransferencia;
             decimal difBDV = arqueo.BDVDeclarado - sysBDV;
             decimal difBancamiga = arqueo.BancamigaDeclarado - sysBancamiga;
             decimal difMetal = arqueo.MetalDeclarado - sysMetal;
@@ -504,14 +553,26 @@ namespace Tyted.API.Controllers
             bool estaCuadrado = Math.Abs(difUSD) < 0.01m &&
                                 Math.Abs(difVES) < 0.01m &&
                                 Math.Abs(difPM) < 0.01m &&
+                                Math.Abs(difTransferencia) < 0.01m &&
                                 Math.Abs(difBDV) < 0.01m &&
                                 Math.Abs(difBancamiga) < 0.01m &&
                                 Math.Abs(difMetal) < 0.01m &&
                                 Math.Abs(difPuntoVenta) < 0.01m &&
                                 Math.Abs(difZelle) < 0.01m;
 
-            var totalCreditoUSD = ventasCredito.Sum(v => v.TotalMonedaBase);
-            var totalCreditoVES = ventasCredito.Sum(v => v.TotalMonedaExt);
+            var totalCreditoUSD = Math.Round(
+                ventasVigentes.Where(v => v.EsCredito).Sum(v => v.TotalMonedaBase)
+                + ventasVigentes.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD)
+                + ventasVigentes.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
+                    .Sum(v => Math.Max(0m, v.TotalMonedaBase - v.MontoInicialPagadoUSD - v.TotalAplicadoAnticiposUSD)), 2);
+            var totalCreditoVES = Math.Round(
+                ventasVigentes.Where(v => v.EsCredito).Sum(v => v.TotalMonedaExt)
+                + ventasVigentes.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD * v.TasaDeCambio)
+                + ventasVigentes.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
+                    .Sum(v => Math.Max(0m, v.TotalMonedaExt - Math.Round(v.MontoInicialPagadoUSD * v.TasaDeCambio, 2) - v.TotalAplicadoAnticiposVES)), 2);
+
+            var anticiposAplicadosUSD = Math.Round(ventasVigentes.Sum(v => v.TotalAplicadoAnticiposUSD), 2);
+            var anticiposAplicadosVES = Math.Round(ventasVigentes.Sum(v => v.TotalAplicadoAnticiposVES), 2);
 
             var controlesUsados = ventasTurno
                 .Where(v => !string.IsNullOrWhiteSpace(v.NumeroControl))
@@ -576,6 +637,7 @@ namespace Tyted.API.Controllers
                 DiferenciaUSD = difUSD,
                 DiferenciaVES = difVES,
                 DiferenciaPM = difPM,
+                DiferenciaTransferencia = difTransferencia,
                 DiferenciaBDV = difBDV,
                 DiferenciaBancamiga = difBancamiga,
                 DiferenciaMetal = difMetal,
@@ -594,6 +656,7 @@ namespace Tyted.API.Controllers
                     PuntoBDV = sysBDV,
                     PuntoBancamiga = sysBancamiga,
                     PagoMovil = sysPM,
+                    Transferencia = sysTransferencia,
                     Zelle = sysZelleUSD,
                     ZelleVES = sysZelleVES,
                     Metal = sysMetal
@@ -606,8 +669,17 @@ namespace Tyted.API.Controllers
                     PuntoBDV = arqueo.BDVDeclarado,
                     PuntoBancamiga = arqueo.BancamigaDeclarado,
                     PagoMovil = arqueo.PagoMovilDeclarado,
+                    Transferencia = arqueo.TransferenciaDeclarado,
                     Zelle = arqueo.ZelleDeclarado,
                     Metal = arqueo.MetalDeclarado
+                },
+                Anticipos = new
+                {
+                    RecibidosCantidad = anticiposTurno.Count,
+                    RecibidosUSD = Math.Round(anticiposTurno.Sum(a => a.MontoUSD), 2),
+                    RecibidosVES = Math.Round(anticiposTurno.Sum(a => a.MontoVES), 2),
+                    AplicadosUSD = anticiposAplicadosUSD,
+                    AplicadosVES = anticiposAplicadosVES
                 },
                 Credito = new
                 {

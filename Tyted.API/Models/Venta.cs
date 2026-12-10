@@ -96,6 +96,20 @@ namespace Tyted.API.Models
         public DateTime? FechaVencimiento { get; set; } // Solo si es crédito
         public int? PedidoId { get; set; } // Para vincular la venta con un pedido previo
 
+        // --- VENTAS MIXTAS Y APLICACIÓN DE ANTICIPOS ---
+        public bool EsVentaMixta { get; set; } = false;
+        [StringLength(40)]
+        public string? FinanciadorTipo { get; set; }
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal MontoInicialPagadoUSD { get; set; }
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal TotalAplicadoAnticiposUSD { get; set; }
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal TotalAplicadoAnticiposVES { get; set; }
+
+        [NotMapped]
+        public List<AplicacionAnticipoVentaDto>? AplicacionesAnticipo { get; set; }
+
         // --- PAGO MIXTO + CESIÓN CASHEA ---
         public bool EsVentaCashea { get; set; } = false;
         public int? PlanCasheaId { get; set; }

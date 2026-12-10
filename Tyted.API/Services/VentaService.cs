@@ -152,9 +152,9 @@ namespace Tyted.API.Services
                 }
 
                 // --- TOTALES DE CABECERA ---
-                venta.SubtotalMonedaBase = venta.Detalles.Sum(d => d.SubtotalLineaMonedaBase);
+                venta.SubtotalMonedaBase = Math.Round(venta.Detalles.Sum(d => d.SubtotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
                 venta.TotalMonedaBase = Math.Round(venta.Detalles.Sum(d => d.TotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
-                venta.IvaMonedaBase = venta.TotalMonedaBase - venta.SubtotalMonedaBase;
+                venta.IvaMonedaBase = Math.Max(0m, Math.Round(venta.TotalMonedaBase - venta.SubtotalMonedaBase, 2, MidpointRounding.AwayFromZero));
 
                 var baseGravadaBs = Math.Round(
                     venta.Detalles.Where(d => d.TasaIVA > 0).Sum(d => d.SubtotalLineaMonedaExt),
@@ -186,12 +186,81 @@ namespace Tyted.API.Services
                 venta.ContieneTerceros = venta.ContieneTerceros || venta.Detalles.Any(d => d.EsCuentaDeTerceros);
                 if (venta.ContieneTerceros)
                     venta.FormatoEmision = "FORMA_LIBRE";
+                // Aplicaciones de anticipos previos (pre-facturación)
+                var anticiposAAplicar = new List<(AnticipoPaciente Anticipo, decimal Usd, decimal Ves)>();
+                decimal totalAnticiposUsd = 0m;
+                decimal totalAnticiposVes = 0m;
+
+                if (venta.Pagos != null && venta.Pagos.Count > 0)
+                {
+                    var pagosReales = venta.Pagos
+                        .Where(p => !string.Equals(p.MetodoPago?.Trim(), "APLICACION_ANTICIPO", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    venta.Pagos.Clear();
+                    foreach (var p in pagosReales)
+                        venta.Pagos.Add(p);
+                }
+
+                if (venta.AplicacionesAnticipo != null && venta.AplicacionesAnticipo.Count > 0)
+                {
+                    foreach (var app in venta.AplicacionesAnticipo)
+                    {
+                        if (app.AnticipoPacienteId <= 0 || app.MontoUSD <= 0.005m)
+                            continue;
+
+                        var ant = await _context.AnticiposPacientes
+                            .FirstOrDefaultAsync(a => a.Id == app.AnticipoPacienteId && a.EmpresaId == venta.EmpresaId);
+                        if (ant == null)
+                            throw new InvalidOperationException($"El anticipo #{app.AnticipoPacienteId} no existe en esta empresa.");
+                        if (ant.Estado == "ANULADO" || ant.Estado == "DEVUELTO" || ant.Estado == "APLICADO_TOTAL" || ant.SaldoDisponibleUSD <= 0.005m)
+                            throw new InvalidOperationException($"El anticipo #{ant.Id} no tiene saldo disponible.");
+
+                        var usarUsd = Math.Round(app.MontoUSD, 2, MidpointRounding.AwayFromZero);
+                        if (usarUsd > ant.SaldoDisponibleUSD + 0.01m)
+                            throw new InvalidOperationException($"El monto a aplicar ({usarUsd:0.00} USD) supera el saldo disponible del anticipo #{ant.Id} ({ant.SaldoDisponibleUSD:0.00} USD).");
+                        if (usarUsd > ant.SaldoDisponibleUSD)
+                            usarUsd = ant.SaldoDisponibleUSD;
+
+                        decimal usarVes;
+                        if (app.MontoVES > 0m)
+                        {
+                            usarVes = Math.Min(ant.SaldoDisponibleVES, Math.Round(app.MontoVES, 2, MidpointRounding.AwayFromZero));
+                        }
+                        else if (Math.Abs(usarUsd - ant.SaldoDisponibleUSD) <= 0.005m)
+                        {
+                            usarVes = ant.SaldoDisponibleVES;
+                        }
+                        else
+                        {
+                            usarVes = ant.SaldoDisponibleUSD > 0m
+                                ? Math.Min(ant.SaldoDisponibleVES, Math.Round(ant.SaldoDisponibleVES * (usarUsd / ant.SaldoDisponibleUSD), 2, MidpointRounding.AwayFromZero))
+                                : Math.Round(usarUsd * (ant.TasaDeCambio > 0m ? ant.TasaDeCambio : venta.TasaDeCambio), 2, MidpointRounding.AwayFromZero);
+                        }
+
+                        ant.SaldoDisponibleUSD = Math.Max(0m, Math.Round(ant.SaldoDisponibleUSD - usarUsd, 2, MidpointRounding.AwayFromZero));
+                        ant.SaldoDisponibleVES = Math.Max(0m, Math.Round(ant.SaldoDisponibleVES - usarVes, 2, MidpointRounding.AwayFromZero));
+                        ant.Estado = ant.SaldoDisponibleUSD <= 0.005m ? "APLICADO_TOTAL" : "APLICADO_PARCIAL";
+
+                        totalAnticiposUsd += usarUsd;
+                        totalAnticiposVes += usarVes;
+                        anticiposAAplicar.Add((ant, usarUsd, usarVes));
+                    }
+
+                    if (totalAnticiposUsd > venta.TotalMonedaBase + 0.02m)
+                        throw new InvalidOperationException($"El total aplicado de anticipos ({totalAnticiposUsd:0.00} USD) supera el total de la factura ({venta.TotalMonedaBase:0.00} USD).");
+                }
+
+                venta.TotalAplicadoAnticiposUSD = Math.Round(totalAnticiposUsd, 2, MidpointRounding.AwayFromZero);
+                venta.TotalAplicadoAnticiposVES = Math.Round(totalAnticiposVes, 2, MidpointRounding.AwayFromZero);
+
                 // Validación Cashea (Pago Mixto: Tramo A en Caja + Tramo B Subrogado a Cashea)
                 PlanCashea? planCashea = null;
                 CasheaConfigEmpresa? configCashea = null;
                 if (venta.EsVentaCashea)
                 {
                     venta.EsCredito = false;
+                    venta.EsVentaMixta = true;
+                    venta.FinanciadorTipo = "CASHEA";
                     configCashea = await _context.CasheaConfigsEmpresa
                         .AsNoTracking()
                         .FirstOrDefaultAsync(c => c.EmpresaId == venta.EmpresaId && c.Activa);
@@ -223,9 +292,22 @@ namespace Tyted.API.Services
                     if (Math.Abs(sumaTramos - venta.TotalMonedaBase) > 0.02m)
                         throw new InvalidOperationException($"Los tramos Cashea ({sumaTramos:0.00}) deben sumar el total de la factura ({venta.TotalMonedaBase:0.00} USD).");
 
-                    var pagadoTramoA = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
+                    var pagadoCajaDirecto = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
+                    var pagadoTramoA = Math.Round(pagadoCajaDirecto + venta.TotalAplicadoAnticiposUSD, 2);
                     if (pagadoTramoA + 0.01m < venta.MontoInicialCasheaUSD)
-                        throw new InvalidOperationException($"El pago en caja ({pagadoTramoA:0.00} USD) es menor a la cuota inicial Cashea ({venta.MontoInicialCasheaUSD:0.00} USD).");
+                        throw new InvalidOperationException($"El pago en caja/anticipos ({pagadoTramoA:0.00} USD) es menor a la cuota inicial Cashea ({venta.MontoInicialCasheaUSD:0.00} USD).");
+                    venta.MontoInicialPagadoUSD = pagadoCajaDirecto;
+                }
+                else if (venta.EsVentaMixta)
+                {
+                    venta.EsCredito = false;
+                    var pagadoCajaDirecto = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
+                    var saldoMixtoUsd = Math.Round(venta.TotalMonedaBase - pagadoCajaDirecto - venta.TotalAplicadoAnticiposUSD, 2);
+                    if (saldoMixtoUsd <= 0.01m)
+                        throw new InvalidOperationException("En una venta mixta debe quedar un saldo financiado mayor a cero para enviar a CxC.");
+                    venta.MontoInicialPagadoUSD = pagadoCajaDirecto;
+                    if (string.IsNullOrWhiteSpace(venta.FinanciadorTipo))
+                        venta.FinanciadorTipo = "PACIENTE";
                 }
 
                 // Si la venta pertenece a una sesión de caja y no trae CuentaCajaId explícita,
@@ -338,24 +420,33 @@ namespace Tyted.API.Services
                     }
                 } 
 
-                // 5. LÓGICA DE CUENTAS POR COBRAR (CXC)
-                if (venta.EsCredito)
+                // 5. LÓGICA DE CUENTAS POR COBRAR (CXC — Crédito Total o Mixto no-Cashea)
+                if (venta.EsCredito || (venta.EsVentaMixta && !venta.EsVentaCashea))
                 {
                     var esClienteEventual = string.Equals(clienteVenta.Rif?.Trim(), "V-00000000-0", StringComparison.OrdinalIgnoreCase)
                         || (clienteVenta.Nombre?.Contains("EVENTUAL", StringComparison.OrdinalIgnoreCase) == true);
                     if (esClienteEventual)
                     {
-                        throw new InvalidOperationException("No se permiten ventas a crédito para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");
+                        throw new InvalidOperationException("No se permiten ventas a crédito o mixtas con saldo CxC para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");
                     }
+
+                    var pagadoDirecto = venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m;
+                    var saldoFinanciado = Math.Max(0m, Math.Round(venta.TotalMonedaBase - pagadoDirecto - venta.TotalAplicadoAnticiposUSD, 2));
+                    var tasaCxc = venta.TasaDeCambio > 0m ? venta.TasaDeCambio : 1m;
+                    var tipoCarteraMixta = (venta.EsVentaMixta && !string.IsNullOrWhiteSpace(venta.FinanciadorTipo))
+                        ? venta.FinanciadorTipo.Trim().ToUpperInvariant()
+                        : "PACIENTE";
 
                     var cxc = new CuentaPorCobrar
                     {
                         VentaId = venta.VentaId,
                         EmpresaId = venta.EmpresaId,
-                        TipoCartera = "PACIENTE",
+                        TipoCartera = tipoCarteraMixta,
                         TasaOrigenBCV = venta.TasaDeCambio,
-                        MontoTotalUSD = venta.TotalMonedaBase,
-                        SaldoPendienteUSD = venta.TotalMonedaBase - (venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0),
+                        TasaUltimaRevaluacionBCV = venta.TasaDeCambio,
+                        SaldoRevaluadoBs = Math.Round(saldoFinanciado * tasaCxc, 2),
+                        MontoTotalUSD = venta.EsVentaMixta ? saldoFinanciado : venta.TotalMonedaBase,
+                        SaldoPendienteUSD = saldoFinanciado,
                         FechaEmision = venta.FechaVenta,
                         FechaVencimiento = venta.FechaVencimiento ?? DateHelper.GetVenezuelaTime().AddDays(15),
                         Estado = "Pendiente"
@@ -1055,6 +1146,28 @@ namespace Tyted.API.Services
                     .ToListAsync();
                 foreach (var mb in movsBancos)
                     mb.EstadoConciliacion = "ANULADO";
+
+                // 6B. RESTAURAR ANTICIPOS APLICADOS A ESTA FACTURA
+                var appsAnticipo = await _context.VentasAnticiposAplicados
+                    .Include(va => va.AnticipoPaciente)
+                    .Where(va => va.VentaId == IdVenta && va.EmpresaId == venta.EmpresaId)
+                    .ToListAsync();
+                foreach (var app in appsAnticipo)
+                {
+                    if (app.AnticipoPaciente != null && app.AnticipoPaciente.Estado != "ANULADO")
+                    {
+                        app.AnticipoPaciente.SaldoDisponibleUSD = Math.Min(
+                            app.AnticipoPaciente.MontoUSD,
+                            Math.Round(app.AnticipoPaciente.SaldoDisponibleUSD + app.MontoAplicadoUSD, 2, MidpointRounding.AwayFromZero));
+                        app.AnticipoPaciente.SaldoDisponibleVES = Math.Min(
+                            app.AnticipoPaciente.MontoVES,
+                            Math.Round(app.AnticipoPaciente.SaldoDisponibleVES + app.MontoAplicadoVES, 2, MidpointRounding.AwayFromZero));
+                        app.AnticipoPaciente.Estado = app.AnticipoPaciente.SaldoDisponibleUSD >= app.AnticipoPaciente.MontoUSD - 0.01m
+                            ? "DISPONIBLE"
+                            : "APLICADO_PARCIAL";
+                    }
+                    _context.VentasAnticiposAplicados.Remove(app);
+                }
 
                 // 7. REVERSIÓN CONTABLE AUTOMÁTICA (M3)
                 if (venta.AsientoContableId.HasValue)

@@ -56,6 +56,12 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18, 4)")]
         public decimal MontoBs { get; set; }
 
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal ComisionBancariaBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal RetencionIslrPosBs { get; set; }
+
         /// <summary>PENDIENTE | CONCILIADO | ANULADO</summary>
         [Required, StringLength(20)]
         public string EstadoConciliacion { get; set; } = "PENDIENTE";

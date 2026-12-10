@@ -30,6 +30,7 @@ const CAMPOS_ARQUEO = [
   { campo: 'efectivoUSD', label: 'Efectivo USD ($)', moneda: 'USD' },
   { campo: 'efectivoVES', label: 'Efectivo Bolívares (Bs.)', moneda: 'Bs' },
   { campo: 'puntoVenta', label: 'Punto de Venta — Cierre de Lote (Bs.)', moneda: 'Bs' },
+  { campo: 'transferencia', label: 'Transferencias Bancarias (Bs.)', moneda: 'Bs' },
   { campo: 'pagoMovil', label: 'Pago Móvil (Bs.)', moneda: 'Bs' },
   { campo: 'zelle', label: 'Zelle (USD $)', moneda: 'USD', mostrarEquivalenteBs: true }
 ];
@@ -38,8 +39,20 @@ const ESTADO_DECLARADO_INICIAL = {
   efectivoUSD: '',
   efectivoVES: '',
   puntoVenta: '',
+  transferencia: '',
   pagoMovil: '',
   zelle: ''
+};
+
+const ANTICIPO_INICIAL = {
+  pacienteId: '',
+  departamento: 'ADMISION',
+  metodoPago: 'EFECTIVO_USD',
+  cuentaBancariaId: '',
+  referencia: '',
+  montoUSD: '',
+  montoVES: '',
+  observacion: ''
 };
 
 export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange }) {
@@ -53,6 +66,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
 
   const pestanasDisponibles = [
     { id: 'apertura', label: '🔑 Apertura' },
+    { id: 'anticipos', label: '💰 Anticipos Pacientes' },
     { id: 'movimientos', label: '💸 Caja Chica' },
     ...(esMaquinaFiscal
       ? [
@@ -91,6 +105,11 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
   const [movimientos, setMovimientos] = useState([]);
   const [nuevoMov, setNuevoMov] = useState({ tipo: 'EGRESO', montoUSD: '', montoVES: '', concepto: '' });
 
+  // Anticipos pre-facturación
+  const [pacientesLista, setPacientesLista] = useState([]);
+  const [anticiposLista, setAnticiposLista] = useState([]);
+  const [formAnticipo, setFormAnticipo] = useState(ANTICIPO_INICIAL);
+
   // Si la empresa no usa Máquina Fiscal y la pestaña activa era Corte X/Z, regresa a Arqueo
   useEffect(() => {
     if (!esMaquinaFiscal && (pestana === 'reporte' || pestana === 'reportez')) {
@@ -110,11 +129,13 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         fetch(`${API_URL}/Ventas/movimientos-caja${qsEmpresa}`, { headers: headers() }),
         fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaId}`, { headers: headers() }),
         fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { headers: headers() }).catch(() => null),
+        fetch(`${API_URL}/Clientes?empresaId=${empresaId}`, { headers: headers() }).catch(() => null),
+        fetch(`${API_URL}/Anticipos?empresaId=${empresaId}`, { headers: headers() }).catch(() => null),
         esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-diario${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null),
         esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-z${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null)
       ];
 
-      const [estadoRes, movsRes, ctasRes, bancosRes, reporteRes, reporteZRes] = await Promise.all(peticiones);
+      const [estadoRes, movsRes, ctasRes, bancosRes, clientesRes, anticiposRes, reporteRes, reporteZRes] = await Promise.all(peticiones);
 
       const abierta = estadoRes?.ok ? Boolean(await estadoRes.json()) : false;
       setCajaAbierta(abierta);
@@ -136,6 +157,15 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         const dB = await bancosRes.json();
         const listaB = Array.isArray(dB) ? dB : (dB?.$values || []);
         setCuentasBancarias(listaB.filter((b) => b.activa !== false));
+      }
+      if (clientesRes?.ok) {
+        const dC = await clientesRes.json();
+        const listaC = Array.isArray(dC) ? dC : (dC?.$values || []);
+        setPacientesLista(listaC.filter((c) => !String(c.rif || '').toUpperCase().includes('00000000')));
+      }
+      if (anticiposRes?.ok) {
+        const dA = await anticiposRes.json();
+        setAnticiposLista(Array.isArray(dA) ? dA : (dA?.$values || []));
       }
       if (reporteRes?.ok) {
         const d = await reporteRes.json();
@@ -205,6 +235,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         efectivoUSDDeclarado: num(declarado.efectivoUSD),
         efectivoVESDeclarado: num(declarado.efectivoVES),
         puntoVentaDeclarado: num(declarado.puntoVenta),
+        transferenciaDeclarado: num(declarado.transferencia),
         pagoMovilDeclarado: num(declarado.pagoMovil),
         zelleDeclarado: num(declarado.zelle),
         cuentaContableId: cuentaCierreId ? Number(cuentaCierreId) : null,
@@ -221,17 +252,19 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
       const grupos = Array.isArray(dataCuadre?.gruposCaja) ? dataCuadre.gruposCaja : (dataCuadre?.gruposCaja?.$values || []);
       setLotesLiquidacion(grupos.map((g, idx) => {
         const metodo = String(g.metodoPago || '').toUpperCase();
-        const esElectronico = metodo === 'PUNTO_VENTA' || metodo === 'PAGO_MOVIL' || metodo === 'ZELLE';
         const esUsd = g.moneda === 'USD' || metodo === 'EFECTIVO_USD' || metodo === 'ZELLE';
         const montoDefault = esUsd ? num(g.totalUSD) : num(g.totalVES);
+        const esCanal1a1 = metodo === 'TRANSFERENCIA' || metodo === 'PAGO_MOVIL' || metodo === 'ZELLE';
         return {
           key: `${metodo}-${g.cuentaBancariaSugeridaId || 'open'}-${idx}`,
           ...g,
-          enviarABanco: esElectronico && Boolean(g.cuentaBancariaSugeridaId),
+          enviarABanco: metodo === 'PUNTO_VENTA' && Boolean(g.cuentaBancariaSugeridaId),
+          liquidarComoIndividuales: esCanal1a1,
           cuentaBancariaDestinoId: g.cuentaBancariaSugeridaId ? String(g.cuentaBancariaSugeridaId) : '',
           referenciaLote: '',
           montoLiquidarCuenta: String(montoDefault),
-          comisionBancariaBs: ''
+          comisionBancariaBs: '',
+          retencionIslrPosBs: ''
         };
       }));
       setGrupoExpandido(null);
@@ -268,7 +301,9 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         cuentaBancariaDestinoId: Number(l.cuentaBancariaDestinoId),
         referenciaLote: l.referenciaLote.trim() || null,
         montoLiquidarCuenta: num(l.montoLiquidarCuenta),
-        comisionBancariaBs: num(l.comisionBancariaBs)
+        comisionBancariaBs: num(l.comisionBancariaBs),
+        retencionIslrPosBs: num(l.retencionIslrPosBs),
+        liquidarComoIndividuales: Boolean(l.liquidarComoIndividuales)
       }))
     };
     const r = await fetch(`${API_URL}/Bancos/liquidar-caja`, {
@@ -302,6 +337,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         efectivoUSDDeclarado: num(declarado.efectivoUSD),
         efectivoVESDeclarado: num(declarado.efectivoVES),
         puntoVentaDeclarado: num(declarado.puntoVenta),
+        transferenciaDeclarado: num(declarado.transferencia),
         pagoMovilDeclarado: num(declarado.pagoMovil),
         zelleDeclarado: num(declarado.zelle),
         observaciones: observaciones || `Cierre de turno — ${formatoEmision}`,
@@ -322,6 +358,71 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         : '✅ Caja cerrada exitosamente.');
     } catch {
       alert('Error de conexión al cerrar la caja.');
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const registrarAnticipo = async () => {
+    const pid = Number(formAnticipo.pacienteId);
+    if (!pid) { alert('Seleccione el paciente.'); return; }
+    const metodo = formAnticipo.metodoPago;
+    const requiereBanco = metodo === 'TRANSFERENCIA' || metodo === 'PAGO_MOVIL' || metodo === 'ZELLE';
+    if (requiereBanco && (!formAnticipo.cuentaBancariaId || !formAnticipo.referencia.trim())) {
+      alert(`Para ${metodo} debe indicar el Banco Destino y el N° de Referencia.`);
+      return;
+    }
+    const esUsd = metodo === 'EFECTIVO_USD' || metodo === 'ZELLE';
+    const tasaVal = num(tasa) > 0 ? num(tasa) : 1;
+    const montoUsd = esUsd ? num(formAnticipo.montoUSD) : (num(formAnticipo.montoVES) / tasaVal);
+    const montoVes = esUsd ? (num(formAnticipo.montoUSD) * tasaVal) : num(formAnticipo.montoVES);
+    if (montoUsd <= 0 && montoVes <= 0) {
+      alert('Indique un monto mayor a 0.');
+      return;
+    }
+    setCargando(true);
+    try {
+      const r = await fetch(`${API_URL}/Anticipos`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({
+          empresaId,
+          pacienteId: pid,
+          departamento: formAnticipo.departamento,
+          metodoPago: metodo,
+          cuentaBancariaId: formAnticipo.cuentaBancariaId ? Number(formAnticipo.cuentaBancariaId) : null,
+          referencia: formAnticipo.referencia.trim() || null,
+          montoUSD: Math.round(montoUsd * 100) / 100,
+          montoVES: Math.round(montoVes * 100) / 100,
+          tasaDeCambio: tasaVal,
+          observacion: formAnticipo.observacion.trim() || null
+        })
+      });
+      const data = await r.json().catch(() => null);
+      if (!r.ok) { alert('❌ ' + (data?.message || 'Error al registrar anticipo.')); return; }
+      alert('✅ Anticipo registrado correctamente.');
+      setFormAnticipo(ANTICIPO_INICIAL);
+      cargarDatos();
+    } catch {
+      alert('Error de conexión al registrar anticipo.');
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const anularAnticipo = async (id) => {
+    if (!window.confirm('¿Anular este anticipo y revertir su asiento?')) return;
+    setCargando(true);
+    try {
+      const r = await fetch(`${API_URL}/Anticipos/${id}/anular?empresaId=${empresaId}`, {
+        method: 'POST',
+        headers: headers()
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) { alert('❌ ' + (d?.message || 'No se pudo anular el anticipo.')); return; }
+      cargarDatos();
+    } catch {
+      alert('Error de conexión al anular anticipo.');
     } finally {
       setCargando(false);
     }
@@ -372,6 +473,13 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
       declarado: fmtBs(declarado.puntoVenta) + ' Bs',
       dif: num(resultadoCuadre.diferenciaPuntoVenta),
       difTxt: fmtBs(resultadoCuadre.diferenciaPuntoVenta) + ' Bs'
+    },
+    {
+      label: 'Transferencias (Bs.)',
+      sistema: fmtBs(resultadoCuadre.sistema?.transferencia) + ' Bs',
+      declarado: fmtBs(declarado.transferencia) + ' Bs',
+      dif: num(resultadoCuadre.diferenciaTransferencia),
+      difTxt: fmtBs(resultadoCuadre.diferenciaTransferencia) + ' Bs'
     },
     {
       label: 'Pago Móvil (Bs.)',
@@ -448,6 +556,153 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
               <button onClick={abrirCaja} disabled={cargando} style={{ ...bEstilo(C.verde), width: '100%' }}>
                 {cargando ? 'ABRIENDO…' : '🔑 INICIAR OPERACIONES'}
               </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {pestana === 'anticipos' && (
+        <div>
+          <div style={{ fontSize: '0.8rem', fontWeight: 'bold', color: C.verde, marginBottom: '8px' }}>
+            💰 Registro de Anticipo / Depósito Previo de Paciente (Tasa BCV: {fmtBs(num(tasa))})
+          </div>
+          <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'grid', gap: '8px', marginBottom: '12px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 150px', gap: '8px' }}>
+              <select
+                value={formAnticipo.pacienteId}
+                onChange={(e) => setFormAnticipo((p) => ({ ...p, pacienteId: e.target.value }))}
+                style={{ ...inputEstilo, width: '100%' }}
+              >
+                <option value="">— Seleccione Paciente * —</option>
+                {pacientesLista.map((c) => (
+                  <option key={c.id} value={c.id}>{c.nombre} ({c.rif})</option>
+                ))}
+              </select>
+              <select
+                value={formAnticipo.departamento}
+                onChange={(e) => setFormAnticipo((p) => ({ ...p, departamento: e.target.value }))}
+                style={{ ...inputEstilo, width: '100%' }}
+              >
+                <option value="ADMISION">Admisión</option>
+                <option value="QUIROFANO">Quirófano</option>
+                <option value="EMERGENCIA">Emergencia</option>
+                <option value="HOSPITALIZACION">Hospitalización</option>
+              </select>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <select
+                value={formAnticipo.metodoPago}
+                onChange={(e) => setFormAnticipo((p) => ({ ...p, metodoPago: e.target.value, cuentaBancariaId: '', referencia: '' }))}
+                style={{ ...inputEstilo, width: '100%' }}
+              >
+                <option value="EFECTIVO_USD">Efectivo USD ($)</option>
+                <option value="EFECTIVO_VES">Efectivo Bs.</option>
+                <option value="TRANSFERENCIA">Transferencia Bancaria (Bs.)</option>
+                <option value="PAGO_MOVIL">Pago Móvil (Bs.)</option>
+                <option value="ZELLE">Zelle (USD $)</option>
+                <option value="PUNTO_VENTA">Punto de Venta (Bs.)</option>
+              </select>
+
+              {(formAnticipo.metodoPago === 'EFECTIVO_USD' || formAnticipo.metodoPago === 'ZELLE') ? (
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={formAnticipo.montoUSD}
+                  onChange={(e) => setFormAnticipo((p) => ({ ...p, montoUSD: e.target.value }))}
+                  placeholder="Monto USD ($) *"
+                  style={{ ...inputEstilo, width: '100%', textAlign: 'right' }}
+                />
+              ) : (
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={formAnticipo.montoVES}
+                  onChange={(e) => setFormAnticipo((p) => ({ ...p, montoVES: e.target.value }))}
+                  placeholder="Monto Bolívares (Bs.) *"
+                  style={{ ...inputEstilo, width: '100%', textAlign: 'right' }}
+                />
+              )}
+            </div>
+
+            {(formAnticipo.metodoPago === 'TRANSFERENCIA' || formAnticipo.metodoPago === 'PAGO_MOVIL' || formAnticipo.metodoPago === 'ZELLE' || formAnticipo.metodoPago === 'PUNTO_VENTA') && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px', gap: '8px' }}>
+                <select
+                  value={formAnticipo.cuentaBancariaId}
+                  onChange={(e) => setFormAnticipo((p) => ({ ...p, cuentaBancariaId: e.target.value }))}
+                  style={{ ...inputEstilo, width: '100%' }}
+                >
+                  <option value="">— Seleccione Banco Destino * —</option>
+                  {cuentasBancarias.map((b) => (
+                    <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>
+                  ))}
+                </select>
+                <input
+                  value={formAnticipo.referencia}
+                  onChange={(e) => setFormAnticipo((p) => ({ ...p, referencia: e.target.value }))}
+                  placeholder="N° Referencia *"
+                  style={{ ...inputEstilo, width: '100%' }}
+                />
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.73rem', color: C.azul }}>
+              <span>
+                Equivalente congelado:{' '}
+                {(formAnticipo.metodoPago === 'EFECTIVO_USD' || formAnticipo.metodoPago === 'ZELLE')
+                  ? `≈ ${fmtBs(num(formAnticipo.montoUSD) * (num(tasa) > 0 ? num(tasa) : 1))} Bs.`
+                  : `≈ $${fmt2(num(tasa) > 0 ? num(formAnticipo.montoVES) / num(tasa) : 0)} USD`}
+              </span>
+            </div>
+
+            <input
+              value={formAnticipo.observacion}
+              onChange={(e) => setFormAnticipo((p) => ({ ...p, observacion: e.target.value }))}
+              placeholder="Observación (ej: Depósito pre-operatorio)"
+              style={{ ...inputEstilo, width: '100%' }}
+            />
+            <button onClick={registrarAnticipo} disabled={cargando} style={{ ...bEstilo(C.verde), width: '100%' }}>
+              {cargando ? 'GUARDANDO…' : '💾 REGISTRAR ANTICIPO'}
+            </button>
+          </div>
+
+          <div style={{ fontSize: '0.76rem', fontWeight: 'bold', color: C.mute, marginBottom: '6px' }}>
+            Anticipos recientes ({anticiposLista.length})
+          </div>
+          {anticiposLista.length === 0 ? (
+            <div style={{ fontSize: '0.75rem', color: C.dim }}>Sin anticipos registrados en esta empresa.</div>
+          ) : (
+            <div style={{ maxHeight: '220px', overflowY: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.74rem' }}>
+                <thead>
+                  <tr style={{ color: C.mute, textAlign: 'left' }}>
+                    <th style={{ padding: '4px' }}>Paciente</th>
+                    <th style={{ padding: '4px' }}>Canal / Ref</th>
+                    <th style={{ padding: '4px', textAlign: 'right' }}>Saldo Disp.</th>
+                    <th style={{ padding: '4px' }}>Estado</th>
+                    <th style={{ padding: '4px' }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {anticiposLista.slice(0, 20).map((a) => (
+                    <tr key={a.id} style={{ borderTop: '1px solid ' + C.border }}>
+                      <td style={{ padding: '4px' }}><b>ANT-{a.id}</b> · {a.pacienteNombre}</td>
+                      <td style={{ padding: '4px', color: C.mute }}>{a.metodoPago}{a.referencia ? ` · ${a.referencia}` : ''}</td>
+                      <td style={{ padding: '4px', textAlign: 'right', color: C.verde }}>${fmt2(a.saldoDisponibleUSD)} / {fmtBs(a.saldoDisponibleVES)} Bs</td>
+                      <td style={{ padding: '4px' }}>{a.estado}</td>
+                      <td style={{ padding: '4px', textAlign: 'right' }}>
+                        {a.estado === 'DISPONIBLE' && (
+                          <button onClick={() => anularAnticipo(a.id)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer', fontSize: '0.7rem' }}>
+                            Anular
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
@@ -647,6 +902,19 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
                     </div>
                   </div>
 
+                  {resultadoCuadre.anticipos && (
+                    <div style={{ background: C.panel2, border: '1px solid ' + C.verde, borderRadius: '8px', padding: '8px 12px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', fontSize: '0.76rem' }}>
+                      <span>
+                        💰 <b>Anticipos Recibidos en Turno ({num(resultadoCuadre.anticipos.recibidosCantidad)}):</b>{' '}
+                        ${fmt2(resultadoCuadre.anticipos.recibidosUSD)} USD ({fmtBs(resultadoCuadre.anticipos.recibidosVES)} Bs.)
+                      </span>
+                      <span>
+                        ⚡ <b>Anticipos Aplicados a Facturas:</b>{' '}
+                        ${fmt2(resultadoCuadre.anticipos.aplicadosUSD)} USD ({fmtBs(resultadoCuadre.anticipos.aplicadosVES)} Bs.)
+                      </span>
+                    </div>
+                  )}
+
                   {/* 3. Control de Correlativos del Turno (Forma Libre / Digital) */}
                   <div style={{ background: C.panel2, border: '1px solid ' + C.azul, borderRadius: '8px', padding: '10px 12px' }}>
                     <div style={{ fontSize: '0.78rem', fontWeight: 'bold', color: C.azul, marginBottom: '6px' }}>
@@ -756,6 +1024,22 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
                                     placeholder="Comisión Bs. (opc.)"
                                     style={{ ...inputEstilo, padding: '5px', fontSize: '0.72rem', textAlign: 'right' }}
                                   />
+                                  {l.metodoPago === 'PUNTO_VENTA' && (
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      value={l.retencionIslrPosBs}
+                                      onChange={(e) => actualizarLote(l.key, { retencionIslrPosBs: e.target.value })}
+                                      placeholder="Ret. ISLR POS (Bs.)"
+                                      style={{ ...inputEstilo, padding: '5px', fontSize: '0.72rem', textAlign: 'right' }}
+                                    />
+                                  )}
+                                </div>
+                              )}
+                              {l.enviarABanco && (l.metodoPago === 'PUNTO_VENTA' || num(l.comisionBancariaBs) > 0 || num(l.retencionIslrPosBs) > 0) && (
+                                <div style={{ fontSize: '0.7rem', color: C.verde, marginTop: '4px', textAlign: 'right' }}>
+                                  Neto acreditado al banco: <b>{fmtBs(Math.max(0, num(l.montoLiquidarCuenta) - num(l.comisionBancariaBs) - num(l.retencionIslrPosBs)))} Bs.</b>
                                 </div>
                               )}
 
