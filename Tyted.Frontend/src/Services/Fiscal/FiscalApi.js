@@ -51,6 +51,47 @@ export const fiscalApi = {
     return response.data;
   },
 
+  // Libro de Ventas unificado SENIAT (Ventas + Resúmenes Z + Retenciones IVA recibidas)
+  getLibroVentas: async ({ fechaInicio, fechaFin, empresaId } = {}) => {
+    const response = await api.get('/Ventas/libro-ventas', {
+      params: { fechaInicio, fechaFin, empresaId }
+    });
+    return response.data;
+  },
+
+  // Retenciones de IVA recibidas de clientes (Libro de Ventas SENIAT)
+  getRetencionesIvaRecibidas: async ({ fechaInicio, fechaFin, empresaId } = {}) => {
+    const params = { empresaId };
+    if (fechaInicio) params.fechaInicio = fechaInicio;
+    if (fechaFin) params.fechaFin = fechaFin;
+    const response = await api.get('/RetencionesIvaRecibidas', { params });
+    return response.data;
+  },
+
+  getFacturasClienteRetencion: async ({ empresaId, clienteId }) => {
+    const response = await api.get('/RetencionesIvaRecibidas/facturas-cliente', {
+      params: { empresaId, clienteId }
+    });
+    return response.data;
+  },
+
+  crearRetencionIvaRecibida: async (payload) => {
+    const response = await api.post('/RetencionesIvaRecibidas', payload);
+    return response.data;
+  },
+
+  contabilizarRetencionIvaRecibida: async (id, cuentaContrapartidaClave = null) => {
+    const response = await api.post(`/RetencionesIvaRecibidas/${id}/contabilizar`, {
+      cuentaContrapartidaClave
+    });
+    return response.data;
+  },
+
+  anularRetencionIvaRecibida: async (id, motivo = '') => {
+    const response = await api.put(`/RetencionesIvaRecibidas/${id}/anular`, { motivo });
+    return response.data;
+  },
+
   // Libro de Compras: mismos filtros que el de ventas
   getCompras: async ({ fechaInicio, fechaFin, empresaId } = {}) => {
     const params = {};

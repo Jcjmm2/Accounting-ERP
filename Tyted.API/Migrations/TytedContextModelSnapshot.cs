@@ -3123,6 +3123,131 @@ namespace Tyted.API.Migrations
                     b.ToTable("RetencionesIvaEmitidas");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.RetencionIvaRecibida", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("AbonoCxcId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("AsientoContableId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("AsientoReversoId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ClienteId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CuentaContrapartidaClave")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("FechaAnulacion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("FechaComprobante")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("FechaRecepcion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("FechaRegistro")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<decimal>("MontoTotalRetenidoBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("MotivoAnulacion")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("NumeroComprobante")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Observacion")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<int>("PorcentajeRetencion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TipoTransaccion")
+                        .IsRequired()
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)");
+
+                    b.Property<string>("Usuario")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClienteId");
+
+                    b.HasIndex("EmpresaId", "NumeroComprobante")
+                        .IsUnique()
+                        .HasFilter("\"Estado\" = 'Vigente'");
+
+                    b.HasIndex("EmpresaId", "FechaRecepcion", "Estado");
+
+                    b.ToTable("RetencionesIvaRecibidas");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.RetencionIvaRecibidaDetalle", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("BaseImponibleBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<DateTime>("FechaFacturaAfectada")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<decimal>("IvaFacturaBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("IvaRetenidoBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("NumeroFacturaAfectada")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<int>("RetencionIvaRecibidaId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("VentaId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RetencionIvaRecibidaId");
+
+                    b.HasIndex("VentaId");
+
+                    b.ToTable("RetencionesIvaRecibidasDetalles");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.TasaDeCambio", b =>
                 {
                     b.Property<int>("IdTasa")
@@ -4179,6 +4304,35 @@ namespace Tyted.API.Migrations
                     b.Navigation("Compra");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.RetencionIvaRecibida", b =>
+                {
+                    b.HasOne("Tyted.API.Models.Cliente", "Cliente")
+                        .WithMany()
+                        .HasForeignKey("ClienteId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Cliente");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.RetencionIvaRecibidaDetalle", b =>
+                {
+                    b.HasOne("Tyted.API.Models.RetencionIvaRecibida", "Retencion")
+                        .WithMany("Detalles")
+                        .HasForeignKey("RetencionIvaRecibidaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Tyted.API.Models.Venta", "Venta")
+                        .WithMany()
+                        .HasForeignKey("VentaId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Retencion");
+
+                    b.Navigation("Venta");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.UsuarioEmpresa", b =>
                 {
                     b.HasOne("Tyted.API.Models.Empresa", "Empresa")
@@ -4339,6 +4493,11 @@ namespace Tyted.API.Migrations
                 });
 
             modelBuilder.Entity("Tyted.API.Models.ResumenVentaFiscal", b =>
+                {
+                    b.Navigation("Detalles");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.RetencionIvaRecibida", b =>
                 {
                     b.Navigation("Detalles");
                 });

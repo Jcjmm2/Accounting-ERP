@@ -42,41 +42,42 @@ const esContribuyenteCliente = (cliente) => {
 // 23 columnas del formato SENIAT: base e IVA segregadas por tipo de sujeto y
 // los resúmenes Z reportados con N° Z y rango de facturas (Desde / Hasta).
 // ---------------------------------------------------------------------------
-export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos }) => {
-  // Columnas planas para la vista web y el PDF (misma data que el Excel).
+export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos, retencionesRecibidas = [] }) => {
+  // Columnas planas para la vista web y el PDF (24 columnas SENIAT).
   const columnas = [
     'Nº Ope', 'Fecha', 'Nº R.I.F.', 'Razón Social', 'N° Fact.',
     'N° Control', 'N° Z', 'Desde', 'Hasta', 'N° N/D', 'N° N/C',
-    'Tipo', 'Afectada', 'Comp. Ret.', 'Total Venta', 'Ventas Exentas',
+    'Tipo', 'Afectada', 'Comp. Ret.', 'Fecha Comp.', 'Total Venta', 'Ventas Exentas',
     'Base (Contr)', '%', 'IVA (Contr)', 'Base (No Contr)', '%', 'IVA (No Contr)', 'IVA Ret'
   ];
 
   // Índices de columnas con montos (derecha / formato numérico en Excel).
-  const indicesMonto = [14, 15, 16, 18, 19, 21, 22];
+  const indicesMonto = [15, 16, 17, 19, 20, 22, 23];
 
   // Cabeceras de 2 niveles exclusivas de la exportación Excel (SENIAT).
   const excelHeaders = [
     [
       'Nº Ope.', 'Fecha', 'Nº R.I.F.', 'Nombre o Razón Social', 'N° Factura',
       'N° Control', 'N° Z', 'Fact. Desde', 'Fact. Hasta', 'N° Nota Débito', 'N° Nota Crédito',
-      'Tipo Trans.', 'Fact. Afectada', 'N° Comp. Ret.', 'Total Venta', 'Ventas Exentas',
+      'Tipo Trans.', 'Fact. Afectada', 'N° Comp. Ret.', 'Fecha Comp. Ret.', 'Total Venta', 'Ventas Exentas',
       'CONTRIBUYENTE', '', '', 'NO CONTRIBUYENTE', '', '', 'IVA Retenido'
     ],
     [
-      '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '',
+      '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '',
       'Base Imponible', '%', 'Impuesto IVA', 'Base Imponible', '%', 'Impuesto IVA', ''
     ]
   ];
 
-  // Fusiones de celdas (SheetJS): verticales en 0-15 y 22; grupos horizontales
-  // CONTRIBUYENTE (16-18) y NO CONTRIBUYENTE (19-21).
+  // Fusiones de celdas (SheetJS): verticales en 0-16 y 23; grupos horizontales
+  // CONTRIBUYENTE (17-19) y NO CONTRIBUYENTE (20-22).
   const excelMerges = [];
-  for (let i = 0; i <= 15; i += 1) excelMerges.push({ s: { r: 0, c: i }, e: { r: 1, c: i } });
-  excelMerges.push({ s: { r: 0, c: 16 }, e: { r: 0, c: 18 } });
-  excelMerges.push({ s: { r: 0, c: 19 }, e: { r: 0, c: 21 } });
-  excelMerges.push({ s: { r: 0, c: 22 }, e: { r: 1, c: 22 } });
+  for (let i = 0; i <= 16; i += 1) excelMerges.push({ s: { r: 0, c: i }, e: { r: 1, c: i } });
+  excelMerges.push({ s: { r: 0, c: 17 }, e: { r: 0, c: 19 } });
+  excelMerges.push({ s: { r: 0, c: 20 }, e: { r: 0, c: 22 } });
+  excelMerges.push({ s: { r: 0, c: 23 }, e: { r: 1, c: 23 } });
   let op = 1;
-  let sumTotal = 0, sumExento = 0, sumBaseC = 0, sumIvaC = 0, sumBaseNC = 0, sumIvaNC = 0, sumRet = 0;
+  let sumTotal = 0, sumExento = 0, sumBaseC = 0, sumIvaC = 0, sumBaseNC = 0, sumIvaNC = 0;
+  let sumRet = 0, sumRetActual = 0, sumRetAnterior = 0;
   // Honorarios por cuenta de terceros (Esquema A): monto que NO es ingreso propio.
   let sumTerceros = 0;
   // Forma 30 por alícuota: 16% → casilla 3 (general), 31% → casilla 4 (general
@@ -84,11 +85,50 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
   // cada documento (líneas de la factura / detalle persistido del cierre Z).
   let sumBaseGrav16 = 0, sumIvaGrav16 = 0, sumBaseGrav31 = 0, sumIvaGrav31 = 0, sumBaseGrav8 = 0, sumIvaGrav8 = 0;
 
-  const documentosOrdenados = [...(documentos || [])].sort((a, b) => {
-    const fechaA = new Date(a.dato.fechaVenta || a.dato.fecha).getTime();
-    const fechaB = new Date(b.dato.fechaVenta || b.dato.fecha).getTime();
-    const ordenFecha = (Number.isFinite(fechaA) ? fechaA : 0) - (Number.isFinite(fechaB) ? fechaB : 0);
-    if (ordenFecha !== 0) return ordenFecha;
+  const esFechaPeriodoAnterior = (fechaFactura) => {
+    if (!fechaFactura || !periodo?.fechaInicio) return false;
+    const fFac = new Date(fechaFactura);
+    const fPer = new Date(periodo.fechaInicio);
+    if (isNaN(fFac.getTime()) || isNaN(fPer.getTime())) return false;
+    return fFac.getFullYear() < fPer.getFullYear()
+      || (fFac.getFullYear() === fPer.getFullYear() && fFac.getMonth() < fPer.getMonth());
+  };
+
+  // Aplanado de retenciones vigentes: 1 fila independiente por cada factura afectada
+  const filasRetencionRaw = [];
+  (retencionesRecibidas || []).forEach((ret) => {
+    if (String(ret?.estado || 'Vigente').toLowerCase() === 'anulada') return;
+    const detalles = ret?.detalles?.$values || ret?.detalles || [];
+    detalles.forEach((det) => {
+      filasRetencionRaw.push({
+        esRetencion: true,
+        esResumen: false,
+        dato: {
+          retencion: ret,
+          detalle: det,
+          fecha: ret.fechaRecepcion || ret.fechaComprobante,
+          numeroComprobante: ret.numeroComprobante || '',
+          numeroFacturaAfectada: det.numeroFacturaAfectada || ''
+        }
+      });
+    });
+  });
+
+  const diaOrden = (iso) => String(iso || '').slice(0, 10);
+  const documentosOrdenados = [...(documentos || []), ...filasRetencionRaw].sort((a, b) => {
+    const fA = diaOrden(a.dato.fechaVenta || a.dato.fecha);
+    const fB = diaOrden(b.dato.fechaVenta || b.dato.fecha);
+    if (fA !== fB) return fA.localeCompare(fB);
+
+    const prioA = a.esRetencion ? 1 : 0;
+    const prioB = b.esRetencion ? 1 : 0;
+    if (prioA !== prioB) return prioA - prioB;
+
+    if (a.esRetencion && b.esRetencion) {
+      const kA = `${a.dato.numeroComprobante}\u0000${a.dato.numeroFacturaAfectada}`;
+      const kB = `${b.dato.numeroComprobante}\u0000${b.dato.numeroFacturaAfectada}`;
+      return kA.localeCompare(kB, 'es', { numeric: true, sensitivity: 'base' });
+    }
 
     const numeroDocumento = ({ dato }) => {
       const control = dato.numeroControl || dato.numeroControlMaquina || '';
@@ -98,7 +138,36 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
     return numeroDocumento(a).localeCompare(numeroDocumento(b), 'es', { numeric: true, sensitivity: 'base' });
   });
 
-  const filas = documentosOrdenados.map(({ esResumen, dato: doc }) => {
+  const filas = documentosOrdenados.map(({ esResumen, esRetencion, dato: doc }) => {
+    // --- FILA DE RETENCIÓN DE IVA RECIBIDA (movimiento independiente por factura afectada) ---
+    if (esRetencion) {
+      const ret = doc.retencion || {};
+      const det = doc.detalle || {};
+      const cliente = ret.cliente || {};
+      const rif = String(cliente.rif || '').toUpperCase() || 'S/RIF';
+      const retenido = Number(det.ivaRetenidoBs ?? 0);
+      const fechaFac = det.venta?.fechaVenta || det.fechaFacturaAfectada;
+      if (esFechaPeriodoAnterior(fechaFac)) sumRetAnterior += retenido;
+      else sumRetActual += retenido;
+      sumRet += retenido;
+
+      return [
+        op++,
+        formatearFechaLibro(ret.fechaRecepcion || ret.fechaComprobante),
+        rif,
+        cliente.nombre || '—',
+        '', '', '', '', '', '', '',
+        ret.tipoTransaccion || '01',
+        det.numeroFacturaAfectada || '—',
+        ret.numeroComprobante || '—',
+        formatearFechaLibro(ret.fechaComprobante),
+        fmtMoneda(0), fmtMoneda(0),
+        fmtMoneda(0), '', fmtMoneda(0),
+        fmtMoneda(0), '', fmtMoneda(0),
+        fmtMoneda(retenido)
+      ];
+    }
+
     // --- RESUMEN DE VENTAS DE LA MÁQUINA FISCAL (cierre Z) ---
     if (esResumen) {
       // Por diseño se reporta en la sección NO CONTRIBUYENTE y usa las
@@ -139,7 +208,7 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
         op++, formatearFechaLibro(doc.fecha), 'S/RIF', 'Resumen Diario de Ventas',
         '', doc.numeroControlMaquina || '—', doc.numeroZ || '—',
         doc.facturaDesde || '—', doc.facturaHasta || '—',
-        '', '', doc.tipoTransaccion || '01-REG', '', '',
+        '', '', doc.tipoTransaccion || '01', '', '', '',
         fmtMoneda(total), fmtMoneda(exento),
         fmtMoneda(0), etiquetaTasa, fmtMoneda(0),
         fmtMoneda(base), etiquetaTasa, fmtMoneda(iva),
@@ -217,7 +286,7 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
       op++, formatearFechaLibro(doc.fechaVenta), rif || 'S/RIF',
       `${cliente.nombre || '—'}${doc.isAnulada ? ' (ANULADA)' : ''}`,
       doc.numeroFactura || (doc.isAnulada ? 'S/N' : '—'), doc.numeroControl || '—', '', '', '',
-      '', '', doc.tipoTransaccion || '01-REG', '', '',
+      '', '', doc.tipoTransaccion || '01', '', '', '',
       fmtMoneda(total), fmtMoneda(exento),
       fmtMoneda(baseC), etiquetaTasaF, fmtMoneda(ivaC),
       fmtMoneda(baseNC), etiquetaTasaF, fmtMoneda(ivaNC),
@@ -229,7 +298,7 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
   const filaTotales = [
     '', '', '',
     `TOTALES (${op - 1} op${anuladas > 0 ? ` · ${anuladas} anuladas` : ''})`,
-    '', '', '', '', '', '', '', '', '', '',
+    '', '', '', '', '', '', '', '', '', '', '',
     fmtMoneda(sumTotal), fmtMoneda(sumExento),
     fmtMoneda(sumBaseC), '', fmtMoneda(sumIvaC),
     fmtMoneda(sumBaseNC), '', fmtMoneda(sumIvaNC),
@@ -263,7 +332,10 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
     ['', '8', 'Certificados de Débitos Fiscales Exonerados', '', '', '', '', 0],
     ['', '9', 'Total Débitos Fiscales', '', '', totalBaseDeterminacion, '', totalIvaGravadas],
     [],
-    ['', '', 'Ventas por Cuenta de Terceros (Art. 4 Reglamento LIVA)', '', '', sumTerceros, '', '']
+    ['', '', 'Ventas por Cuenta de Terceros (Art. 4 Reglamento LIVA)', '', '', sumTerceros, '', ''],
+    ['', '', 'Menos: IVA Retenido por Terceros (del período actual)', '', '', '', '', sumRetActual],
+    ['', '', 'Menos: IVA Retenido por Terceros (de períodos anteriores recibidos en este período)', '', '', '', '', sumRetAnterior],
+    ['', '', 'Total Retenciones de IVA del Período', '', '', '', '', sumRet]
   ];
 
   // Fusiones del resumen: títulos en la fila 2 y descripciones (c2-c4) por ítem.
@@ -272,6 +344,7 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
     { s: { r: 2, c: 5 }, e: { r: 2, c: 6 } }
   ];
   for (let r = 3; r <= 11; r += 1) resumenMerges.push({ s: { r, c: 2 }, e: { r, c: 4 } });
+  for (let r = 13; r <= 16; r += 1) resumenMerges.push({ s: { r, c: 2 }, e: { r, c: 4 } });
 
   const resumenPdf = {
     head: [['', 'DÉBITOS FISCALES', 'BASE IMPONIBLE', 'DÉBITO FISCAL']],
@@ -285,7 +358,10 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos })
       ['7', 'Ajustes a los Débitos Fiscales de períodos anteriores', '', fmtMoneda(0)],
       ['8', 'Certificados de Débitos Fiscales Exonerados', '', fmtMoneda(0)],
       ['9', 'Total Débitos Fiscales', fmtMoneda(totalBaseDeterminacion), fmtMoneda(totalIvaGravadas)],
-      ['', 'Ventas por Cuenta de Terceros (Art. 4 Reglamento LIVA)', fmtMoneda(sumTerceros), '']
+      ['', 'Ventas por Cuenta de Terceros (Art. 4 Reglamento LIVA)', fmtMoneda(sumTerceros), ''],
+      ['', 'Menos: IVA Retenido por Terceros (del período actual)', '', fmtMoneda(sumRetActual)],
+      ['', 'Menos: IVA Retenido por Terceros (de períodos anteriores recibidos)', '', fmtMoneda(sumRetAnterior)],
+      ['', 'Total Retenciones de IVA del Período', '', fmtMoneda(sumRet)]
     ]
   };
 

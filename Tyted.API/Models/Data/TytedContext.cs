@@ -77,6 +77,9 @@ namespace Tyted.API.Data
 
         // --- FISCAL (IVA SENIAT) ---
         public DbSet<RetencionIvaEmitida> RetencionesIvaEmitidas { get; set; } = default!;
+        /// <summary>Comprobantes de Retención de IVA recibidos de clientes (Libro de Ventas).</summary>
+        public DbSet<RetencionIvaRecibida> RetencionesIvaRecibidas { get; set; } = default!;
+        public DbSet<RetencionIvaRecibidaDetalle> RetencionesIvaRecibidasDetalles { get; set; } = default!;
         public DbSet<Gasto> Gastos { get; set; } = default!;
         public DbSet<GastoDetalle> GastosDetalles { get; set; } = default!;
         /// <summary>Retenciones de ISLR emitidas (valor legal en Bolívares, inmutables).</summary>
@@ -555,6 +558,32 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 entity.HasOne(va => va.AnticipoPaciente)
                     .WithMany()
                     .HasForeignKey(va => va.AnticipoPacienteId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            // --- FISCAL (LIBRO DE VENTAS): RETENCIONES DE IVA RECIBIDAS DE CLIENTES ---
+            modelBuilder.Entity<RetencionIvaRecibida>(entity =>
+            {
+                entity.HasIndex(r => new { r.EmpresaId, r.FechaRecepcion, r.Estado });
+                entity.HasIndex(r => new { r.EmpresaId, r.NumeroComprobante })
+                    .IsUnique()
+                    .HasFilter("\"Estado\" = 'Vigente'");
+                entity.HasOne(r => r.Cliente)
+                    .WithMany()
+                    .HasForeignKey(r => r.ClienteId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<RetencionIvaRecibidaDetalle>(entity =>
+            {
+                entity.HasIndex(d => d.VentaId);
+                entity.HasOne(d => d.Retencion)
+                    .WithMany(r => r.Detalles)
+                    .HasForeignKey(d => d.RetencionIvaRecibidaId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(d => d.Venta)
+                    .WithMany()
+                    .HasForeignKey(d => d.VentaId)
                     .OnDelete(DeleteBehavior.Restrict);
             });
 

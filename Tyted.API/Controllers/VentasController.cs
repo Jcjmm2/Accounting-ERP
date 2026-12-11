@@ -21,15 +21,40 @@ namespace Tyted.API.Controllers
         // venta (integración administrativo-contable, plan BE-F4).
         private readonly MotorAsientosAutomaticos _motor;
         private readonly EmpresaAccessService _access;
+        private readonly LibroVentasService _libroVentas;
 
-        public VentasController(VentaService ventaService, TytedContext context, MotorAsientosAutomaticos motor, EmpresaAccessService access)
+        public VentasController(
+            VentaService ventaService,
+            TytedContext context,
+            MotorAsientosAutomaticos motor,
+            EmpresaAccessService access,
+            LibroVentasService? libroVentas = null)
         {
             _ventaService = ventaService;
             _context = context;
             _motor = motor;
             _access = access;
+            _libroVentas = libroVentas ?? new LibroVentasService(context);
         }
         // --- GESTIÓN DE VENTAS ---
+
+        [HttpGet("libro-ventas")]
+        public async Task<ActionResult<LibroVentasResponseDto>> GetLibroVentas(
+            [FromQuery] int empresaId,
+            [FromQuery] DateTime fechaInicio,
+            [FromQuery] DateTime fechaFin)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            if (fechaInicio == default || fechaFin == default)
+                return BadRequest(new { message = "fechaInicio y fechaFin son obligatorios." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor");
+
+            var libro = await _libroVentas.GenerarLibroVentasAsync(empresaId, fechaInicio, fechaFin);
+            return Ok(libro);
+        }
 
         [HttpGet]
         public async Task<ActionResult<IEnumerable<Venta>>> GetVentas(

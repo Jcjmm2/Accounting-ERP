@@ -17,6 +17,12 @@ const CuentasPorCobrar = () => {
     // Estado para el modal de abono
     const [seleccionada, setSeleccionada] = useState(null);
     const [montoAbono, setMontoAbono] = useState('');
+    const [aplicaRetencionIva, setAplicaRetencionIva] = useState(false);
+    const [numComprobanteRet, setNumComprobanteRet] = useState('');
+    const [fechaCompRet, setFechaCompRet] = useState(() => new Date().toISOString().slice(0, 10));
+    const [fechaRecepRet, setFechaRecepRet] = useState(() => new Date().toISOString().slice(0, 10));
+    const [porcentajeRetIva, setPorcentajeRetIva] = useState(75);
+    const [montoRetIvaBs, setMontoRetIvaBs] = useState('');
 
     const getAuthHeaders = (incluirJson = true) => {
         const token = localStorage.getItem("token");
@@ -63,6 +69,16 @@ const CuentasPorCobrar = () => {
             setCuentaContableId('');
             setReferencia('');
             setMetodoPago('Transferencia');
+            setAplicaRetencionIva(false);
+            setNumComprobanteRet('');
+            const hoy = new Date().toISOString().slice(0, 10);
+            setFechaCompRet(hoy);
+            setFechaRecepRet(hoy);
+            setPorcentajeRetIva(75);
+            const ivaDisp = Math.max(0, Number(seleccionada.ivaMonedaExt || 0) - Number(seleccionada.yaRetenidoIvaBs || 0));
+            const retDefaultBs = Math.round(ivaDisp * 0.75 * 100) / 100;
+            setMontoRetIvaBs(retDefaultBs > 0 ? retDefaultBs.toFixed(2) : '');
+            setMontoAbono(seleccionada.saldoRestanteUSD ? Number(seleccionada.saldoRestanteUSD).toFixed(2) : '');
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [seleccionada]);
@@ -91,11 +107,66 @@ const cargarCuentas = async () => {
 
     const esMetodoEfectivo = metodoPago.toLowerCase().includes('efectivo');
 
+    const tasaActual = Number(tasa) > 0 ? Number(tasa) : (Number(seleccionada?.tasaOrigenBCV) > 0 ? Number(seleccionada.tasaOrigenBCV) : 1);
+    const retencionBsNum = aplicaRetencionIva ? Math.max(0, parseFloat(montoRetIvaBs || '0') || 0) : 0;
+    const retencionUsdEquiv = aplicaRetencionIva && retencionBsNum > 0
+        ? Math.round((retencionBsNum / tasaActual) * 100) / 100
+        : 0;
+    const abonoCashNum = Math.max(0, parseFloat(montoAbono || '0') || 0);
+
+    const toggleRetencionIva = (activar) => {
+        setAplicaRetencionIva(activar);
+        if (!seleccionada) return;
+        const saldo = Number(seleccionada.saldoRestanteUSD || 0);
+        if (activar) {
+            const ivaDisp = Math.max(0, Number(seleccionada.ivaMonedaExt || 0) - Number(seleccionada.yaRetenidoIvaBs || 0));
+            const bsSugerido = Math.round(ivaDisp * (porcentajeRetIva / 100) * 100) / 100;
+            if (bsSugerido > 0) {
+                setMontoRetIvaBs(bsSugerido.toFixed(2));
+                const usdSug = Math.round((bsSugerido / tasaActual) * 100) / 100;
+                const neto = Math.max(0, Math.round((saldo - usdSug) * 100) / 100);
+                setMontoAbono(neto.toFixed(2));
+            }
+        } else {
+            setMontoAbono(saldo > 0 ? saldo.toFixed(2) : '');
+        }
+    };
+
+    const cambiarPorcentajeRet = (nuevoPct) => {
+        setPorcentajeRetIva(nuevoPct);
+        if (!seleccionada) return;
+        const ivaDisp = Math.max(0, Number(seleccionada.ivaMonedaExt || 0) - Number(seleccionada.yaRetenidoIvaBs || 0));
+        const bsSugerido = Math.round(ivaDisp * (nuevoPct / 100) * 100) / 100;
+        if (bsSugerido > 0) {
+            setMontoRetIvaBs(bsSugerido.toFixed(2));
+            const usdSug = Math.round((bsSugerido / tasaActual) * 100) / 100;
+            const neto = Math.max(0, Math.round((Number(seleccionada.saldoRestanteUSD || 0) - usdSug) * 100) / 100);
+            setMontoAbono(neto.toFixed(2));
+        }
+    };
+
     const registrarAbono = async (e) => {
         e.preventDefault();
         
-        if (!montoAbono || parseFloat(montoAbono) <= 0) return;
-        if (!esMetodoEfectivo) {
+        if (!aplicaRetencionIva && abonoCashNum <= 0) {
+            alert('⚠️ Indique el monto a abonar en USD.');
+            return;
+        }
+        if (aplicaRetencionIva) {
+            if (!/^\d{14}$/.test(numComprobanteRet.trim())) {
+                alert('⚠️ El N° de Comprobante de Retención debe tener 14 dígitos (formato AAAAMMSSSSSSSS).');
+                return;
+            }
+            if (!fechaCompRet || !fechaRecepRet) {
+                alert('⚠️ Indique Fecha de Comprobante y Fecha de Recepción.');
+                return;
+            }
+            if (retencionBsNum <= 0) {
+                alert('⚠️ El monto retenido de IVA (Bs.) debe ser mayor que cero.');
+                return;
+            }
+        }
+        if (abonoCashNum > 0 && !esMetodoEfectivo) {
             if (!cuentaBancariaId) {
                 alert('⚠️ Debe seleccionar el Banco Receptor para métodos electrónicos.');
                 return;
@@ -108,13 +179,20 @@ const cargarCuentas = async () => {
 
         const abonoDto = {
             idCuenta: seleccionada.id,
-            cuentaContableId: esMetodoEfectivo ? (cuentaContableId ? Number(cuentaContableId) : null) : null,
-            cuentaBancariaId: esMetodoEfectivo ? null : Number(cuentaBancariaId),
-            metodoPago,
+            cuentaContableId: (abonoCashNum > 0 && esMetodoEfectivo) ? (cuentaContableId ? Number(cuentaContableId) : null) : null,
+            cuentaBancariaId: (abonoCashNum > 0 && !esMetodoEfectivo) ? Number(cuentaBancariaId) : null,
+            metodoPago: abonoCashNum > 0 ? metodoPago : 'Retención IVA',
             referencia: referencia.trim() || null,
             notas: referencia.trim() ? `Ref: ${referencia.trim()}` : '',
-            tasaDeCambio: Number(tasa) > 0 ? Number(tasa) : null,
-            montoAbonadoMonedaBase: parseFloat(montoAbono)
+            tasaDeCambio: tasaActual,
+            montoAbonadoMonedaBase: abonoCashNum,
+            tieneRetencionIva: aplicaRetencionIva,
+            numeroComprobanteRetencion: aplicaRetencionIva ? numComprobanteRet.trim() : null,
+            fechaComprobanteRetencion: aplicaRetencionIva ? `${fechaCompRet}T12:00:00` : null,
+            fechaRecepcionRetencion: aplicaRetencionIva ? `${fechaRecepRet}T12:00:00` : null,
+            porcentajeRetencionIva: aplicaRetencionIva ? Number(porcentajeRetIva) : null,
+            montoRetencionIvaBs: aplicaRetencionIva ? retencionBsNum : null,
+            montoRetencionIvaUSD: aplicaRetencionIva ? retencionUsdEquiv : null
         };
 
         try {
@@ -222,23 +300,109 @@ const cargarCuentas = async () => {
                     position: 'fixed', top: 0, left: 0, width: '100%', height: '100%',
                     background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000
                 }}>
-                    <div className="modulo-container" style={{ width: '400px' }}>
-                        <h3>Registrar Abono</h3>
+                    <div className="modulo-container" style={{ width: '480px', maxWidth: '95vw', maxHeight: '92vh', overflowY: 'auto' }}>
+                        <h3>Registrar Abono / Cobranza</h3>
                         <p>Cliente: <strong>{seleccionada.cliente?.nombre}</strong></p>
-                        <p>Deuda actual: <span style={{ color: '#ef4444' }}>${seleccionada.saldoRestanteUSD.toFixed(2)}</span></p>
+                        <p>
+                            Deuda actual: <strong style={{ color: '#ef4444' }}>${seleccionada.saldoRestanteUSD.toFixed(2)}</strong>
+                            {Number(seleccionada.ivaMonedaExt) > 0 && (
+                                <span style={{ marginLeft: '10px', fontSize: '0.82rem', color: '#475569' }}>
+                                    (IVA Factura: {Number(seleccionada.ivaMonedaExt).toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs.)
+                                </span>
+                            )}
+                        </p>
                         
                         <form onSubmit={registrarAbono}>
-                            <label>Monto a abonar (USD $):</label>
+                            <label>Monto neto a cobrar en Banco/Caja (USD $):</label>
                             <input 
                                 type="number" 
                                 step="0.01" 
+                                min="0"
                                 autoFocus
                                 value={montoAbono}
                                 onChange={(e) => setMontoAbono(e.target.value)}
                                 placeholder="Ej: 10.50"
-                                style={{ marginBottom: '15px' }}
+                                style={{ marginBottom: '12px' }}
                             />
+
+                            {/* Bloque activable de Retención de IVA recibida del cliente/aseguradora */}
+                            <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px', marginBottom: '12px' }}>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem', color: '#0f172a' }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={aplicaRetencionIva}
+                                        onChange={(e) => toggleRetencionIva(e.target.checked)}
+                                    />
+                                    <span>🧾 Registrar Retención de IVA del cliente/aseguradora</span>
+                                </label>
+
+                                {aplicaRetencionIva && (
+                                    <div style={{ marginTop: '10px', display: 'grid', gap: '8px' }}>
+                                        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '8px' }}>
+                                            <div>
+                                                <label style={{ fontSize: '0.78rem' }}>N° Comprobante (14 díg.) *:</label>
+                                                <input
+                                                    type="text"
+                                                    value={numComprobanteRet}
+                                                    onChange={(e) => setNumComprobanteRet(e.target.value.replace(/\D/g, '').slice(0, 14))}
+                                                    placeholder="20261200000001"
+                                                    maxLength={14}
+                                                    style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #94a3b8', fontFamily: 'monospace', boxSizing: 'border-box' }}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label style={{ fontSize: '0.78rem' }}>% Retención:</label>
+                                                <select
+                                                    value={porcentajeRetIva}
+                                                    onChange={(e) => cambiarPorcentajeRet(Number(e.target.value))}
+                                                    style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #94a3b8' }}
+                                                >
+                                                    <option value={75}>75%</option>
+                                                    <option value={100}>100%</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                                            <div>
+                                                <label style={{ fontSize: '0.78rem' }}>Fecha Comprobante *:</label>
+                                                <input
+                                                    type="date"
+                                                    value={fechaCompRet}
+                                                    onChange={(e) => setFechaCompRet(e.target.value)}
+                                                    style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #94a3b8', boxSizing: 'border-box' }}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label style={{ fontSize: '0.78rem' }}>Fecha Recepción *:</label>
+                                                <input
+                                                    type="date"
+                                                    value={fechaRecepRet}
+                                                    onChange={(e) => setFechaRecepRet(e.target.value)}
+                                                    style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #94a3b8', boxSizing: 'border-box' }}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <label style={{ fontSize: '0.78rem' }}>Monto IVA Retenido (Bs.) *:</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                min="0.01"
+                                                value={montoRetIvaBs}
+                                                onChange={(e) => setMontoRetIvaBs(e.target.value)}
+                                                style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #0284c7', fontWeight: 'bold', boxSizing: 'border-box' }}
+                                            />
+                                            <small style={{ color: '#0369a1', display: 'block', marginTop: '4px' }}>
+                                                Equiv. retención: <b>${retencionUsdEquiv.toFixed(2)} USD</b> (tasa {tasaActual.toFixed(4)}) ·
+                                                Total rebajado de CxC: <b>${(abonoCashNum + retencionUsdEquiv).toFixed(2)} USD</b>
+                                            </small>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
                             
+                            {abonoCashNum > 0 && (
+                            <>
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '12px' }}>
                                 <div>
                                     <label>Método:</label>
@@ -320,6 +484,8 @@ const cargarCuentas = async () => {
                                         Generará un movimiento en Caja pendiente de depósito bancario.
                                     </small>
                                 </div>
+                            )}
+                            </>
                             )}
 
                             <div style={{ display: 'flex', gap: '10px' }}>

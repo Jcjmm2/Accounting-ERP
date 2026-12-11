@@ -113,15 +113,21 @@ export const desgloseCreditos = (compras = [], gastos = []) => {
 // inputs: item48 (ajustes débitos), item20 (excedente mes anterior),
 // item38 (ajustes créditos) y item66 (retenciones del período): todos manuales.
 export const calcularForma30 = ({
-  ventas = [], resumenes = [], compras = [], gastos = [], retencionesEmitidas = [], inputs = {}
+  ventas = [], resumenes = [], compras = [], gastos = [], retencionesEmitidas = [], retencionesRecibidas = [], inputs = {}
 } = {}) => {
   const deb = desgloseDebitos(ventas, resumenes);
   const cre = desgloseCreditos(compras, gastos);
 
+  const retencionesRecibidasSugeridas = (retencionesRecibidas || [])
+    .filter((r) => String(r?.estado || 'Vigente').toLowerCase() !== 'anulada')
+    .reduce((s, r) => s + num(r?.montoTotalRetenidoBs ?? 0), 0);
+
   const item48 = num(inputs.item48);
   const item20 = num(inputs.item20);
   const item38 = num(inputs.item38);
-  const item66 = num(inputs.item66);
+  const item66 = inputs.item66 !== '' && inputs.item66 !== undefined && inputs.item66 !== null
+    ? num(inputs.item66)
+    : retencionesRecibidasSugeridas;
 
   // DÉBITOS FISCALES (Libro de Ventas)
   const item40 = deb.exento;                      // Ventas no gravadas
@@ -165,7 +171,8 @@ export const calcularForma30 = ({
     item30, item31, item32, item33, item34, item333, item343, item35, item36, item71,
     item20, item38, item39,
     item53, item60, item66, item90,
-    retencionesEmitidasTotal
+    retencionesEmitidasTotal,
+    retencionesRecibidasSugeridas
   };
 };
 

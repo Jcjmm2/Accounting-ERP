@@ -6,6 +6,8 @@ using Tyted.API.Models;
 using Tyted.API.DTOs;
 using Tyted.API.Services;
 using System.Security.Claims;
+using System.Text.RegularExpressions;
+using Tyted.API.Helpers;
 
 namespace Tyted.API.Controllers
 {
@@ -38,20 +40,82 @@ namespace Tyted.API.Controllers
             await _access.ValidarAccesoYRolAsync(User, empresaId,
                 "AdminEmpresa", "Contador", "FacturacionCaja");
             var cuenta = await _context.CuentasPorCobrar
+                .Include(c => c.Venta)
                 .FirstOrDefaultAsync(c => c.Id == dto.IdCuenta && c.EmpresaId == empresaId);
             
             if (cuenta == null) return NotFound("La cuenta por cobrar no existe.");
             if (cuenta.Estado == "Pagada") return BadRequest("Esta cuenta ya está totalmente pagada.");
-            
-            // CORRECCIÓN: Usamos SaldoPendienteUSD que es lo que pide el Service
-            if (dto.MontoAbonadoMonedaBase > cuenta.SaldoPendienteUSD)
-                return BadRequest("El monto del abono no puede ser mayor al saldo pendiente.");
 
-            var metodo = dto.MetodoPago ?? "Transferencia";
+            var montoEfectivoBancoUSD = Math.Round(Math.Max(0m, dto.MontoAbonadoMonedaBase), 2, MidpointRounding.AwayFromZero);
+            var tieneRetencion = dto.TieneRetencionIva && (dto.MontoRetencionIvaBs ?? 0m) > 0m;
+            if (dto.TieneRetencionIva && (dto.MontoRetencionIvaBs ?? 0m) <= 0m)
+                return BadRequest(new { message = "El monto de retención de IVA (Bs.) debe ser mayor que cero." });
+
+            if (!tieneRetencion && montoEfectivoBancoUSD <= 0m)
+                return BadRequest(new { message = "El monto a abonar debe ser mayor que cero." });
+
+            var tasaBcvPrelim = dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m
+                ? dto.TasaDeCambio.Value
+                : await _context.TasaDeCambio
+                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                        && (t.EmpresaId == empresaId || t.EmpresaId == null))
+                    .OrderByDescending(t => t.EmpresaId == empresaId)
+                    .ThenByDescending(t => t.FechaVigencia)
+                    .Select(t => t.Tasa)
+                    .FirstOrDefaultAsync();
+            var tasaEfectiva = tasaBcvPrelim > 0 ? tasaBcvPrelim : (cuenta.TasaOrigenBCV > 0 ? cuenta.TasaOrigenBCV : 1m);
+
+            var montoRetBs = tieneRetencion
+                ? Math.Round(dto.MontoRetencionIvaBs!.Value, 2, MidpointRounding.AwayFromZero)
+                : 0m;
+            var montoRetUSD = tieneRetencion
+                ? Math.Round(
+                    dto.MontoRetencionIvaUSD.HasValue && dto.MontoRetencionIvaUSD.Value > 0m
+                        ? dto.MontoRetencionIvaUSD.Value
+                        : (montoRetBs / tasaEfectiva),
+                    2,
+                    MidpointRounding.AwayFromZero)
+                : 0m;
+
+            var totalAplicadoUSD = Math.Round(montoEfectivoBancoUSD + montoRetUSD, 2, MidpointRounding.AwayFromZero);
+
+            // Tolerancia mínima de 0.02 USD por conversión Bs -> USD al cerrar el saldo completo
+            if (totalAplicadoUSD > cuenta.SaldoPendienteUSD + 0.02m)
+                return BadRequest("El total aplicado (abono + retención IVA) no puede ser mayor al saldo pendiente.");
+
+            int clienteRetId = cuenta.ClienteDeudorId ?? cuenta.Venta?.ClienteId ?? 0;
+            string numCompRet = string.Empty;
+            DateTime fechaCompRet = DateTime.Now.Date;
+            DateTime fechaRecepRet = DateTime.Now.Date;
+            if (tieneRetencion)
+            {
+                if (clienteRetId <= 0)
+                    return BadRequest(new { message = "La cuenta por cobrar no tiene cliente asociado para registrar retención de IVA." });
+
+                numCompRet = (dto.NumeroComprobanteRetencion ?? string.Empty).Trim();
+                if (!Regex.IsMatch(numCompRet, @"^\d{14}$"))
+                    return BadRequest(new { message = "El N° de comprobante de retención debe tener 14 dígitos (formato AAAAMMSSSSSSSS)." });
+
+                var compDuplicado = await _context.RetencionesIvaRecibidas
+                    .AsNoTracking()
+                    .AnyAsync(r => r.EmpresaId == empresaId && r.NumeroComprobante == numCompRet && r.Estado == "Vigente");
+                if (compDuplicado)
+                    return BadRequest(new { message = $"Ya existe una retención de IVA vigente con el comprobante {numCompRet}." });
+
+                if (!dto.FechaComprobanteRetencion.HasValue || dto.FechaComprobanteRetencion.Value == default)
+                    return BadRequest(new { message = "La fecha del comprobante de retención es obligatoria." });
+
+                fechaCompRet = dto.FechaComprobanteRetencion.Value.Date;
+                fechaRecepRet = (dto.FechaRecepcionRetencion ?? dto.FechaComprobanteRetencion.Value).Date;
+
+                await _context.ValidarPeriodoAbiertoParaDocumentoAsync(empresaId, fechaRecepRet, "la retención de IVA recibida");
+            }
+
+            var metodo = dto.MetodoPago ?? (montoEfectivoBancoUSD > 0m ? "Transferencia" : "Retención IVA");
             var esEfectivo = metodo.Contains("Efectivo", StringComparison.OrdinalIgnoreCase);
 
             int? cuentaContableId = dto.CuentaContableId;
-            if (!esEfectivo)
+            if (montoEfectivoBancoUSD > 0m && !esEfectivo)
             {
                 if (!dto.CuentaBancariaId.HasValue || dto.CuentaBancariaId.Value <= 0)
                     return BadRequest(new { message = "Debe seleccionar una cuenta bancaria receptora para métodos electrónicos/transferencia." });
@@ -70,31 +134,21 @@ namespace Tyted.API.Controllers
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                // Actualizamos el saldo en dólares
-                cuenta.SaldoPendienteUSD -= dto.MontoAbonadoMonedaBase;
+                // Actualizamos el saldo en dólares (abono neto + equivalente USD de retención)
+                cuenta.SaldoPendienteUSD = Math.Max(0m, Math.Round(cuenta.SaldoPendienteUSD - totalAplicadoUSD, 2, MidpointRounding.AwayFromZero));
 
-                if (cuenta.SaldoPendienteUSD <= 0)
+                if (cuenta.SaldoPendienteUSD <= 0.005m)
                 {
                     cuenta.SaldoPendienteUSD = 0;
                     cuenta.Estado = "Pagada";
                 }
 
-                var tasaBcv = dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m
-                    ? dto.TasaDeCambio.Value
-                    : await _context.TasaDeCambio
-                        .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
-                            && (t.EmpresaId == empresaId || t.EmpresaId == null))
-                        .OrderByDescending(t => t.EmpresaId == empresaId)
-                        .ThenByDescending(t => t.FechaVigencia)
-                        .Select(t => t.Tasa)
-                        .FirstOrDefaultAsync();
-                var tasaEfectiva = tasaBcv > 0 ? tasaBcv : 1m;
-                var montoBs = Math.Round(dto.MontoAbonadoMonedaBase * tasaEfectiva, 2);
+                var montoBs = Math.Round(montoEfectivoBancoUSD * tasaEfectiva, 2, MidpointRounding.AwayFromZero);
                 var usuarioId = await ObtenerUsuarioIdAsync();
                 var usuarioNombre = User.FindFirstValue(ClaimTypes.Name) ?? "SISTEMA";
 
                 CajaSesion? cajaAbierta = null;
-                if (esEfectivo)
+                if (montoEfectivoBancoUSD > 0m && esEfectivo)
                 {
                     cajaAbierta = await _context.CajaSesiones
                         .AsNoTracking()
@@ -103,26 +157,79 @@ namespace Tyted.API.Controllers
                         cuentaContableId = cajaAbierta.CuentaContableId;
                 }
 
-                var asientoRes = await _motor.GenerarAsientoAbonoCxcAsync(cuenta, montoBs, cuentaContableId, DateTime.Now, usuarioId);
+                var fechaAsiento = tieneRetencion ? fechaRecepRet : DateTime.Now;
+                var asientoRes = tieneRetencion
+                    ? await _motor.GenerarAsientoAbonoCxcConRetencionAsync(
+                        cuenta, montoBs, montoRetBs, cuentaContableId, fechaAsiento, numCompRet, usuarioId)
+                    : await _motor.GenerarAsientoAbonoCxcAsync(
+                        cuenta, montoBs, cuentaContableId, fechaAsiento, usuarioId);
+
                 if (!asientoRes.Generada)
                 {
                     await transaction.RollbackAsync();
                     return BadRequest(new { message = asientoRes.Advertencia ?? asientoRes.Mensaje });
                 }
 
+                var notasAbono = dto.Notas ?? string.Empty;
+                if (tieneRetencion)
+                {
+                    var notaRet = $"Ret. IVA {numCompRet} ({montoRetBs:N2} Bs.)";
+                    notasAbono = string.IsNullOrWhiteSpace(notasAbono) ? notaRet : $"{notasAbono} | {notaRet}";
+                }
+
                 var historial = new AbonoCXC
                 {
                     CuentaPorCobrarId = cuenta.Id,
-                    MontoAbonadoMonedaBase = dto.MontoAbonadoMonedaBase,
+                    MontoAbonadoMonedaBase = totalAplicadoUSD,
                     MetodoPago = metodo,
-                    Notas = dto.Notas ?? string.Empty,
-                    CuentaBancariaId = esEfectivo ? null : dto.CuentaBancariaId,
-                    Referencia = dto.Referencia,
+                    Notas = notasAbono,
+                    CuentaBancariaId = (montoEfectivoBancoUSD > 0m && !esEfectivo) ? dto.CuentaBancariaId : null,
+                    Referencia = dto.Referencia ?? (tieneRetencion ? numCompRet : null),
                     FechaAbono = DateTime.Now
                 };
                 _context.AbonosCXC.Add(historial);
+                await _context.SaveChangesAsync();
 
-                if (esEfectivo)
+                if (tieneRetencion)
+                {
+                    var retRecibida = new RetencionIvaRecibida
+                    {
+                        EmpresaId = empresaId,
+                        ClienteId = clienteRetId,
+                        NumeroComprobante = numCompRet,
+                        TipoTransaccion = "01",
+                        FechaComprobante = fechaCompRet,
+                        FechaRecepcion = fechaRecepRet,
+                        PorcentajeRetencion = dto.PorcentajeRetencionIva is > 0 and <= 100
+                            ? dto.PorcentajeRetencionIva.Value
+                            : 75,
+                        MontoTotalRetenidoBs = montoRetBs,
+                        Estado = "Vigente",
+                        CuentaContrapartidaClave = "CXC_CLIENTES",
+                        Observacion = $"Cobro CxC #{cuenta.Id}",
+                        Usuario = usuarioNombre,
+                        FechaRegistro = DateHelper.GetVenezuelaTime(),
+                        AbonoCxcId = historial.Id,
+                        AsientoContableId = asientoRes.AsientoId,
+                        Detalles = new List<RetencionIvaRecibidaDetalle>
+                        {
+                            new()
+                            {
+                                VentaId = cuenta.VentaId,
+                                NumeroFacturaAfectada = !string.IsNullOrWhiteSpace(cuenta.Venta?.NumeroFactura)
+                                    ? cuenta.Venta.NumeroFactura
+                                    : $"CXC-{cuenta.Id}",
+                                FechaFacturaAfectada = cuenta.Venta?.FechaVenta ?? cuenta.FechaEmision,
+                                BaseImponibleBs = cuenta.Venta?.SubtotalMonedaExt ?? 0m,
+                                IvaFacturaBs = cuenta.Venta?.IvaMonedaExt ?? 0m,
+                                IvaRetenidoBs = montoRetBs
+                            }
+                        }
+                    };
+                    _context.RetencionesIvaRecibidas.Add(retRecibida);
+                }
+
+                if (montoEfectivoBancoUSD > 0m && esEfectivo)
                 {
                     var esBs = metodo.Contains("Bs", StringComparison.OrdinalIgnoreCase) || metodo.Contains("VES", StringComparison.OrdinalIgnoreCase);
                     _context.MovimientosCaja.Add(new MovimientoCaja
@@ -132,7 +239,7 @@ namespace Tyted.API.Controllers
                         Tipo = "INGRESO",
                         MetodoPago = esBs ? "EFECTIVO_VES" : "EFECTIVO_USD",
                         Moneda = esBs ? "VES" : "USD",
-                        MontoUSD = Math.Round(dto.MontoAbonadoMonedaBase, 2),
+                        MontoUSD = montoEfectivoBancoUSD,
                         MontoVES = montoBs,
                         Referencia = dto.Referencia,
                         OrigenModulo = "CXC",
@@ -145,7 +252,7 @@ namespace Tyted.API.Controllers
                         Usuario = usuarioNombre
                     });
                 }
-                else if (_bancos != null)
+                else if (montoEfectivoBancoUSD > 0m && _bancos != null)
                 {
                     await _bancos.RegistrarMovimientoAutomaticoAsync(
                         empresaId,
@@ -173,7 +280,9 @@ namespace Tyted.API.Controllers
                     message = "Abono procesado con éxito",
                     nuevoSaldoUSD = cuenta.SaldoPendienteUSD,
                     estado = cuenta.Estado,
-                    asientoId = asientoRes.AsientoId
+                    asientoId = asientoRes.AsientoId,
+                    retencionAplicadaUSD = montoRetUSD,
+                    retencionAplicadaBs = montoRetBs
                 });
             }
             catch (InvalidOperationException ex)
@@ -441,12 +550,28 @@ namespace Tyted.API.Controllers
                 ? await _context.OrdenesCashea.AsNoTracking().Where(o => ordenIds.Contains(o.Id)).ToDictionaryAsync(o => o.Id)
                 : new Dictionary<int, OrdenCashea>();
 
+            var ventaIds = lista.Where(c => c.VentaId.HasValue).Select(c => c.VentaId!.Value).Distinct().ToList();
+            var retenidoPorVenta = ventaIds.Count > 0
+                ? await _context.RetencionesIvaRecibidasDetalles
+                    .AsNoTracking()
+                    .Where(d => d.VentaId.HasValue
+                        && ventaIds.Contains(d.VentaId.Value)
+                        && d.Retencion != null
+                        && d.Retencion.EmpresaId == empresaId
+                        && d.Retencion.Estado == "Vigente")
+                    .GroupBy(d => d.VentaId!.Value)
+                    .Select(g => new { VentaId = g.Key, Retenido = g.Sum(x => x.IvaRetenidoBs) })
+                    .ToDictionaryAsync(x => x.VentaId, x => x.Retenido)
+                : new Dictionary<int, decimal>();
+
             var pendientes = lista.Select(c =>
             {
                 Cliente? deudor = null;
                 if (c.ClienteDeudorId.HasValue) deudores.TryGetValue(c.ClienteDeudorId.Value, out deudor);
                 OrdenCashea? ord = null;
                 if (c.OrdenCasheaId.HasValue) ordenes.TryGetValue(c.OrdenCasheaId.Value, out ord);
+                decimal yaRetenido = 0m;
+                if (c.VentaId.HasValue) retenidoPorVenta.TryGetValue(c.VentaId.Value, out yaRetenido);
 
                 return new
                 {
@@ -462,6 +587,12 @@ namespace Tyted.API.Controllers
                     c.OrdenCasheaId,
                     NumeroOrdenCashea = ord?.NumeroOrdenCashea,
                     NumeroFactura = c.Venta?.NumeroFactura ?? ord?.NumeroFactura,
+                    FechaVenta = c.Venta?.FechaVenta,
+                    SubtotalMonedaExt = c.Venta?.SubtotalMonedaExt ?? 0m,
+                    IvaMonedaExt = c.Venta?.IvaMonedaExt ?? 0m,
+                    TotalMonedaExt = c.Venta?.TotalMonedaExt ?? 0m,
+                    TasaVenta = c.Venta?.TasaDeCambio ?? 0m,
+                    YaRetenidoIvaBs = yaRetenido,
                     PacienteNombre = c.Venta?.Paciente ?? c.Venta?.Cliente?.Nombre,
                     Cliente = deudor ?? c.Venta?.Cliente,
                     TotalOriginalUSD = c.MontoTotalUSD,
