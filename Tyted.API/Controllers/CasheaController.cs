@@ -1,8 +1,10 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
 using Tyted.API.Services;
 
 namespace Tyted.API.Controllers
@@ -15,12 +17,18 @@ namespace Tyted.API.Controllers
         private readonly TytedContext _context;
         private readonly EmpresaAccessService _access;
         private readonly CasheaService _cashea;
+        private readonly CasheaExcelParserService _excelParser;
 
-        public CasheaController(TytedContext context, EmpresaAccessService access, CasheaService cashea)
+        public CasheaController(
+            TytedContext context,
+            EmpresaAccessService access,
+            CasheaService cashea,
+            CasheaExcelParserService? excelParser = null)
         {
             _context = context;
             _access = access;
             _cashea = cashea;
+            _excelParser = excelParser ?? new CasheaExcelParserService(context);
         }
 
         [HttpGet("config")]
@@ -51,6 +59,24 @@ namespace Tyted.API.Controllers
             cfg.PorcentajeIslrComision = dto.PorcentajeIslrComision;
             cfg.AplicaRetencionIva = dto.AplicaRetencionIva;
             cfg.PorcentajeRetencionIva = dto.PorcentajeRetencionIva;
+
+            if (!string.IsNullOrWhiteSpace(dto.PoliticaMomento1))
+                cfg.PoliticaMomento1 = dto.PoliticaMomento1.Trim().ToUpperInvariant() == "DEVENGO_PROVISIONAL" ? "DEVENGO_PROVISIONAL" : "ANTICIPADO_BRUTO";
+            if (!string.IsNullOrWhiteSpace(dto.DestinoIvaComision))
+                cfg.DestinoIvaComision = dto.DestinoIvaComision.Trim().ToUpperInvariant() == "CREDITO_FISCAL" ? "CREDITO_FISCAL" : "GASTO_COSTO_EXENTO";
+
+            cfg.CuentaGastoAnticipadoComisionCodigo = string.IsNullOrWhiteSpace(dto.CuentaGastoAnticipadoComisionCodigo) ? cfg.CuentaGastoAnticipadoComisionCodigo : dto.CuentaGastoAnticipadoComisionCodigo.Trim();
+            cfg.CuentaGastoAnticipadoFactoringCodigo = string.IsNullOrWhiteSpace(dto.CuentaGastoAnticipadoFactoringCodigo) ? cfg.CuentaGastoAnticipadoFactoringCodigo : dto.CuentaGastoAnticipadoFactoringCodigo.Trim();
+            cfg.CuentaIvaPorDocumentarCodigo = string.IsNullOrWhiteSpace(dto.CuentaIvaPorDocumentarCodigo) ? cfg.CuentaIvaPorDocumentarCodigo : dto.CuentaIvaPorDocumentarCodigo.Trim();
+            cfg.CuentaPasivoProvRetencionesCodigo = string.IsNullOrWhiteSpace(dto.CuentaPasivoProvRetencionesCodigo) ? cfg.CuentaPasivoProvRetencionesCodigo : dto.CuentaPasivoProvRetencionesCodigo.Trim();
+            cfg.CuentaIvaGastoExentoCodigo = string.IsNullOrWhiteSpace(dto.CuentaIvaGastoExentoCodigo) ? cfg.CuentaIvaGastoExentoCodigo : dto.CuentaIvaGastoExentoCodigo.Trim();
+            cfg.UmbralDifPorcentaje = dto.UmbralDifPorcentaje > 0m ? dto.UmbralDifPorcentaje : cfg.UmbralDifPorcentaje;
+            cfg.UmbralDifMontoUSD = dto.UmbralDifMontoUSD > 0m ? dto.UmbralDifMontoUSD : cfg.UmbralDifMontoUSD;
+            cfg.CuentaDifRetIvaCodigo = string.IsNullOrWhiteSpace(dto.CuentaDifRetIvaCodigo) ? cfg.CuentaDifRetIvaCodigo : dto.CuentaDifRetIvaCodigo.Trim();
+            cfg.CuentaDifRetIslrCodigo = string.IsNullOrWhiteSpace(dto.CuentaDifRetIslrCodigo) ? cfg.CuentaDifRetIslrCodigo : dto.CuentaDifRetIslrCodigo.Trim();
+            cfg.CuentaDifRedondeoIvaCodigo = string.IsNullOrWhiteSpace(dto.CuentaDifRedondeoIvaCodigo) ? cfg.CuentaDifRedondeoIvaCodigo : dto.CuentaDifRedondeoIvaCodigo.Trim();
+            cfg.CuentaDifCambioFacturaCodigo = string.IsNullOrWhiteSpace(dto.CuentaDifCambioFacturaCodigo) ? cfg.CuentaDifCambioFacturaCodigo : dto.CuentaDifCambioFacturaCodigo.Trim();
+
             await _context.SaveChangesAsync();
             return Ok(cfg);
         }
@@ -145,10 +171,91 @@ namespace Tyted.API.Controllers
             var lotes = await _context.LotesLiquidacionCashea
                 .AsNoTracking()
                 .Include(l => l.Detalles)
+                .Include(l => l.Diferencias)
                 .Where(l => l.EmpresaId == empresaId)
                 .OrderByDescending(l => l.FechaLiquidacion)
                 .ToListAsync();
             return Ok(lotes);
+        }
+
+        [HttpPost("lotes/analizar-excel")]
+        public async Task<IActionResult> AnalizarExcel(
+            [FromForm] IFormFile archivo,
+            [FromForm] int empresaId,
+            [FromForm] int margenDias = 3)
+        {
+            if (empresaId <= 0) return BadRequest(new { message = "empresaId es obligatorio." });
+            if (archivo == null || archivo.Length == 0)
+                return BadRequest(new { message = "Adjunte un archivo Excel (.xlsx) válido de Cashea." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador");
+            try
+            {
+                using var stream = archivo.OpenReadStream();
+                var res = await _excelParser.AnalizarExcelAsync(stream, archivo.FileName, empresaId, margenDias);
+                return Ok(res);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { message = $"No se pudo leer el archivo Excel de Cashea: {ex.Message}" });
+            }
+        }
+
+        [HttpPost("lotes/borrador")]
+        public async Task<IActionResult> GuardarBorrador([FromBody] GuardarBorradorLoteCasheaDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0) return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+            try
+            {
+                var usuarioId = _access.GetUsuarioId(User) ?? 1;
+                var lote = await _cashea.GuardarBorradorAsync(dto.EmpresaId, dto, usuarioId);
+                return Ok(lote);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        [HttpPost("lotes/{id}/cerrar-factura-fiscal")]
+        public async Task<IActionResult> CerrarFacturaFiscal(int id, [FromBody] CerrarFacturaFiscalCasheaDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0) return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+            try
+            {
+                var usuarioId = _access.GetUsuarioId(User) ?? 1;
+                var (lote, conflict) = await _cashea.CerrarFacturaFiscalAsync(dto.EmpresaId, id, dto, usuarioId);
+                if (conflict != null)
+                    return Conflict(conflict);
+                return Ok(lote);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        [HttpPost("lotes/{id}/cerrar-factoring")]
+        public async Task<IActionResult> CerrarFactoring(int id, [FromBody] CerrarFactoringCasheaDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0) return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador");
+            try
+            {
+                var usuarioId = _access.GetUsuarioId(User) ?? 1;
+                var lote = await _cashea.CerrarFactoringAsync(dto.EmpresaId, id, dto, usuarioId);
+                return Ok(lote);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
         }
 
         [HttpPost("lotes/importar")]

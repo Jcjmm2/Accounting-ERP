@@ -4,6 +4,15 @@ import { ConfigContext } from '../Context/ConfigContext';
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const fmt2 = (v) => num(v).toFixed(2);
 const fmtBs = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const round2 = (v) => Math.round((num(v)) * 100) / 100;
+
+const ESTADO_BADGE = {
+    BORRADOR_EXCEL: { bg: '#f1f5f9', color: '#475569', label: '📝 Borrador Excel' },
+    CONCILIADO_USUARIO: { bg: '#e0f2fe', color: '#0369a1', label: '🔗 Conciliado Usuario' },
+    LIQUIDADO_PENDIENTE_FISCAL: { bg: '#fef3c7', color: '#b45309', label: '⏳ Liquidado · Pendiente Fiscal' },
+    CERRADO_FISCAL: { bg: '#dcfce7', color: '#15803d', label: '✅ Cerrado Fiscal' },
+    LIQUIDADO: { bg: '#dcfce7', color: '#15803d', label: '✅ Liquidado' }
+};
 
 export default function Cashea() {
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
@@ -18,21 +27,51 @@ export default function Cashea() {
     const [rentabilidad, setRentabilidad] = useState(null);
     const [loading, setLoading] = useState(true);
 
-    // Liquidación semanal / Importador
+    // Analizador Excel (.xlsx) y Conciliación Espejo Manual
+    const [archivoExcel, setArchivoExcel] = useState(null);
+    const [margenDias, setMargenDias] = useState(3);
+    const [analizandoExcel, setAnalizandoExcel] = useState(false);
+    const [analisisExcel, setAnalisisExcel] = useState(null);
     const [selOrdenIds, setSelOrdenIds] = useState([]);
-    const [csvReporte, setCsvReporte] = useState('');
+    // Ventas sin OrdenCashea seleccionadas manualmente: { [ventaId]: numeroOrdenManual }
+    const [ventasManualesSel, setVentasManualesSel] = useState({});
+    const [loteBorradorId, setLoteBorradorId] = useState(null);
     const [preview, setPreview] = useState(null);
+
     const [formLote, setFormLote] = useState({
         numeroLote: '',
         fechaLiquidacion: new Date().toISOString().split('T')[0],
         tasaLiquidacionBCV: String(num(tasa) || ''),
         cuentaBancariaId: '',
         referenciaBancaria: '',
+        tieneFacturaFiscal: false,
+        tieneCertificadoBursatil: false,
         numeroFacturaCashea: '',
         numeroControlCashea: 'SNAT/2024/000102',
         soporteCasaBolsa: '',
-        compensacionDescontoRetenciones: false,
+        compensacionDescontoRetenciones: true,
         registrarDiferencialTerceros: false
+    });
+
+    // Modales Momento 2 (Factura Fiscal) y Momento 2B (Certificado Bursátil)
+    const [modalFactura, setModalFactura] = useState(null);
+    const [formFacturaM2, setFormFacturaM2] = useState({
+        numeroFacturaCashea: '',
+        numeroControlCashea: 'SNAT/2024/000102',
+        fechaFacturaCashea: new Date().toISOString().split('T')[0],
+        tasaFacturaCasheaBCV: String(num(tasa) || ''),
+        baseImponibleFacturaBs: '',
+        ivaFacturaBs: '',
+        retencionIvaSeniatBs: '',
+        retencionIslrSeniatBs: ''
+    });
+    const [conflictoUmbral, setConflictoUmbral] = useState(null);
+    const [guardandoM2, setGuardandoM2] = useState(false);
+
+    const [modalCertificado, setModalCertificado] = useState(null);
+    const [formCertM2B, setFormCertM2B] = useState({
+        soporteCasaBolsa: '',
+        fechaCertificadoBursatil: new Date().toISOString().split('T')[0]
     });
 
     // Revaluación VEN-NIF cierre de mes
@@ -93,7 +132,10 @@ export default function Cashea() {
     useEffect(() => {
         cargarTodo();
         setSelOrdenIds([]);
+        setVentasManualesSel({});
+        setAnalisisExcel(null);
         setPreview(null);
+        setLoteBorradorId(null);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [empresaId]);
 
@@ -103,33 +145,109 @@ export default function Cashea() {
         setSelOrdenIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
     };
 
+    const toggleVentaManual = (ventaId, ordenSugerida = '') => {
+        setVentasManualesSel(prev => {
+            const next = { ...prev };
+            if (Object.prototype.hasOwnProperty.call(next, ventaId)) {
+                delete next[ventaId];
+            } else {
+                next[ventaId] = ordenSugerida || '';
+            }
+            return next;
+        });
+    };
+
+    const analizarArchivoExcel = async () => {
+        if (!archivoExcel) {
+            alert('Seleccione un archivo .xlsx oficial de Cashea.');
+            return;
+        }
+        setAnalizandoExcel(true);
+        try {
+            const fd = new FormData();
+            fd.append('archivo', archivoExcel);
+            fd.append('empresaId', String(empresaId));
+            fd.append('margenDias', String(margenDias));
+
+            const res = await fetch(`${API_URL}/Cashea/lotes/analizar-excel`, {
+                method: 'POST',
+                headers: getAuthHeaders(false),
+                body: fd
+            });
+            const d = await res.json().catch(() => null);
+            if (!res.ok) {
+                alert('❌ ' + (d?.message || 'Error analizando el archivo Excel de Cashea.'));
+                return;
+            }
+            setAnalisisExcel(d);
+            setLoteBorradorId(null);
+            // Respetamos control manual del usuario: no forzamos selección automática
+            setSelOrdenIds([]);
+            setVentasManualesSel({});
+            setFormLote(prev => ({
+                ...prev,
+                compensacionDescontoRetenciones: Boolean(d?.retencionesYaDescontadasPorCashea)
+            }));
+        } catch (err) {
+            alert('❌ Error analizando Excel: ' + (err?.message || err));
+        } finally {
+            setAnalizandoExcel(false);
+        }
+    };
+
+    const guardarBorrador = async () => {
+        if (!analisisExcel) return;
+        const candidatos = analisisExcel.candidatosErp || [];
+        const ventasVinculadas = [
+            ...selOrdenIds.map(id => {
+                const c = candidatos.find(x => x.ordenCasheaId === id) || ordenesPendientes.find(x => x.id === id);
+                return { ventaId: c?.ventaId || 0, ordenCasheaId: id, numeroOrdenCashea: c?.numeroOrdenCashea || null };
+            }),
+            ...Object.entries(ventasManualesSel).map(([vId, numOrd]) => ({
+                ventaId: Number(vId), ordenCasheaId: null, numeroOrdenCashea: numOrd || null
+            }))
+        ];
+        const estado = ventasVinculadas.length > 0 ? 'CONCILIADO_USUARIO' : 'BORRADOR_EXCEL';
+        const res = await fetch(`${API_URL}/Cashea/lotes/borrador`, {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({
+                empresaId,
+                loteId: loteBorradorId,
+                numeroLote: formLote.numeroLote.trim() || null,
+                fechaInicioPeriodo: analisisExcel.fechaInicioPeriodo || null,
+                fechaFinPeriodo: analisisExcel.fechaFinPeriodo || null,
+                estado,
+                montoBrutoFinanciadoUSD: num(analisisExcel.montoFinanciadoUSD),
+                montoComisionTecUSD: num(analisisExcel.serviciosPrestadosUSD),
+                montoIvaComisionUSD: num(analisisExcel.iva16USD),
+                montoDescuentoFactoringUSD: num(analisisExcel.descuentoFactoringUSD),
+                montoNetoBancarioUSD: num(analisisExcel.totalAPagarCasheaNetoUSD),
+                montoAjustesCancelacionesUSD: num(analisisExcel.ajustesPeriodosAnterioresUSD),
+                montoCuponesUSD: num(analisisExcel.cuponesUSD),
+                montoErroresBancariosUSD: num(analisisExcel.erroresBancariosUSD),
+                ventasVinculadas
+            })
+        });
+        const d = await res.json().catch(() => null);
+        if (res.ok) {
+            setLoteBorradorId(d.id);
+            alert(`✅ Borrador ${d.numeroLote} guardado (${d.estado}).`);
+            cargarTodo();
+        } else {
+            alert('❌ ' + (d?.message || 'Error guardando borrador'));
+        }
+    };
+
     const previsualizarSeleccion = async () => {
         const t1 = num(formLote.tasaLiquidacionBCV) || num(tasa);
         if (!(t1 > 0)) { alert('Indique la tasa BCV de liquidación (T1).'); return; }
 
-        let lineas = [];
-        if (csvReporte.trim()) {
-            const filas = csvReporte.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-            for (const f of filas) {
-                const cols = f.split(/[;,\t]/).map(c => c.trim());
-                if (cols.length < 2 || cols[0].toLowerCase().includes('orden')) continue;
-                lineas.push({
-                    numeroOrdenCashea: cols[0] || null,
-                    numeroFactura: cols[1] || null,
-                    tipoLinea: cols[2] || 'ORDEN',
-                    montoFinanciadoUSD: cols[3] ? num(cols[3]) : null,
-                    montoComisionTecUSD: cols[4] ? num(cols[4]) : null,
-                    montoIvaComisionUSD: cols[5] ? num(cols[5]) : null,
-                    montoDescuentoFactoringUSD: cols[6] ? num(cols[6]) : null,
-                    montoNetoUSD: cols[7] ? num(cols[7]) : null
-                });
-            }
-        } else {
-            lineas = ordenesPendientes
-                .filter(o => selOrdenIds.includes(o.id))
-                .map(o => ({ numeroOrdenCashea: o.numeroOrdenCashea, numeroFactura: o.numeroFactura, tipoLinea: 'ORDEN' }));
-        }
-        if (lineas.length === 0) { alert('Seleccione órdenes pendientes o pegue el reporte CSV semanal.'); return; }
+        const lineas = ordenesPendientes
+            .filter(o => selOrdenIds.includes(o.id))
+            .map(o => ({ numeroOrdenCashea: o.numeroOrdenCashea, numeroFactura: o.numeroFactura, tipoLinea: 'ORDEN' }));
+
+        if (lineas.length === 0) { alert('Seleccione al menos una orden pendiente del ERP.'); return; }
 
         const res = await fetch(`${API_URL}/Cashea/lotes/importar`, {
             method: 'POST',
@@ -137,50 +255,224 @@ export default function Cashea() {
             body: JSON.stringify({ empresaId, tasaLiquidacionBCV: t1, lineas })
         });
         const d = await res.json().catch(() => null);
-        if (res.ok) {
-            setPreview(d);
-            const matchedIds = (d?.filas || []).filter(f => f.encontrada && f.ordenCasheaId).map(f => f.ordenCasheaId);
-            if (matchedIds.length > 0) setSelOrdenIds(matchedIds);
-        } else {
-            alert('❌ ' + (d?.message || 'Error previsualizando lote'));
-        }
+        if (res.ok) setPreview(d);
+        else alert('❌ ' + (d?.message || 'Error previsualizando lote'));
     };
+
+    const candidatosLista = analisisExcel?.candidatosErp || ordenesPendientes.map(o => ({
+        tipoRegistro: 'ORDEN_CASHEA',
+        ordenCasheaId: o.id,
+        ventaId: o.ventaId,
+        numeroFactura: o.numeroFactura || `#${o.ventaId}`,
+        numeroOrdenCashea: o.numeroOrdenCashea,
+        fechaEmision: o.fechaEmision,
+        clienteNombre: o.venta?.cliente?.nombre || 'Cliente',
+        tasaEmisionBCV: o.tasaEmisionBCV,
+        montoTotalUSD: o.montoFacturaUSD,
+        montoInicialUSD: o.montoInicialUSD,
+        montoFinanciadoUSD: o.montoPendienteUSD
+    }));
+
+    const totalFinanciadoErpSel = round2(
+        candidatosLista
+            .filter(c => c.ordenCasheaId ? selOrdenIds.includes(c.ordenCasheaId) : Boolean(ventasManualesSel[c.ventaId] !== undefined))
+            .reduce((acc, c) => acc + num(c.montoFinanciadoUSD), 0)
+    );
+
+    const netoUsdLote = analisisExcel
+        ? num(analisisExcel.totalAPagarCasheaNetoUSD)
+        : num(preview?.resumen?.netoBancarioUSD);
+    const t1Num = num(formLote.tasaLiquidacionBCV) || num(tasa);
+    const netoBsCalculado = round2(netoUsdLote * t1Num);
 
     const liquidarLote = async (e) => {
         e.preventDefault();
-        if (selOrdenIds.length === 0) { alert('Seleccione al menos una orden Cashea.'); return; }
-        if (!formLote.cuentaBancariaId) { alert('Seleccione la cuenta bancaria receptora del depósito neto.'); return; }
-        if (!formLote.soporteCasaBolsa.trim()) {
-            if (!window.confirm('⚠️ No indicó soporte documental de la Casa de Bolsa para el descuento Factoring. ¿Desea continuar?')) return;
+        const totalManuales = Object.keys(ventasManualesSel).length;
+        if (selOrdenIds.length === 0 && totalManuales === 0) {
+            alert('Seleccione manualmente al menos una venta u orden Cashea del ERP para conciliar este lote.');
+            return;
         }
-        const t1 = num(formLote.tasaLiquidacionBCV) || num(tasa);
+        if (!formLote.cuentaBancariaId) {
+            alert('Seleccione la cuenta bancaria receptora del depósito neto.');
+            return;
+        }
+        if (!(t1Num > 0)) {
+            alert('Indique la tasa BCV de liquidación (T1).');
+            return;
+        }
+        if (formLote.tieneFacturaFiscal && !formLote.numeroFacturaCashea.trim()) {
+            alert('Indique el N° de Factura Digital Cashea o desmarque el switch si aún no la recibe.');
+            return;
+        }
+        if (formLote.tieneCertificadoBursatil && !formLote.soporteCasaBolsa.trim()) {
+            alert('Indique la referencia del Certificado Bursátil o desmarque el switch si aún no dispone de él.');
+            return;
+        }
+
+        const ventasVinculadas = Object.entries(ventasManualesSel).map(([vId, ord]) => ({
+            ventaId: Number(vId),
+            ordenCasheaId: null,
+            numeroOrdenCashea: ord?.trim() || null
+        }));
+
+        const payload = {
+            empresaId,
+            loteBorradorId,
+            numeroLote: formLote.numeroLote.trim() || null,
+            fechaInicioPeriodo: analisisExcel?.fechaInicioPeriodo || null,
+            fechaFinPeriodo: analisisExcel?.fechaFinPeriodo || null,
+            fechaLiquidacion: new Date(formLote.fechaLiquidacion + 'T12:00:00').toISOString(),
+            tasaLiquidacionBCV: t1Num,
+            cuentaBancariaId: Number(formLote.cuentaBancariaId),
+            referenciaBancaria: formLote.referenciaBancaria.trim() || null,
+            tieneFacturaFiscal: Boolean(formLote.tieneFacturaFiscal),
+            tieneCertificadoBursatil: Boolean(formLote.tieneCertificadoBursatil),
+            numeroFacturaCashea: formLote.tieneFacturaFiscal ? (formLote.numeroFacturaCashea.trim() || null) : null,
+            numeroControlCashea: formLote.tieneFacturaFiscal ? (formLote.numeroControlCashea.trim() || null) : null,
+            soporteCasaBolsa: formLote.tieneCertificadoBursatil ? (formLote.soporteCasaBolsa.trim() || null) : null,
+            montoNetoBancarioBs: netoUsdLote > 0 ? netoBsCalculado : null,
+            montoBrutoFinanciadoExcelUSD: analisisExcel ? num(analisisExcel.montoFinanciadoUSD) : null,
+            montoComisionTecExcelUSD: analisisExcel ? num(analisisExcel.serviciosPrestadosUSD) : null,
+            montoIvaExcelUSD: analisisExcel ? num(analisisExcel.iva16USD) : null,
+            montoRetIvaExcelUSD: analisisExcel ? num(analisisExcel.ivaRetenidoAliadoUSD) : null,
+            montoRetIslrExcelUSD: analisisExcel ? num(analisisExcel.islrRetenidoAliadoUSD) : null,
+            montoFactoringExcelUSD: analisisExcel ? num(analisisExcel.descuentoFactoringUSD) : null,
+            montoNetoBancarioExcelUSD: analisisExcel ? num(analisisExcel.totalAPagarCasheaNetoUSD) : null,
+            montoAjustesCancelacionesUSD: analisisExcel ? num(analisisExcel.ajustesPeriodosAnterioresUSD) : null,
+            montoCuponesUSD: analisisExcel ? num(analisisExcel.cuponesUSD) : null,
+            montoErroresBancariosUSD: analisisExcel ? num(analisisExcel.erroresBancariosUSD) : null,
+            compensacionDescontoRetenciones: formLote.compensacionDescontoRetenciones,
+            registrarDiferencialTerceros: formLote.registrarDiferencialTerceros,
+            ordenIds: selOrdenIds,
+            ventasVinculadas
+        };
+
         const res = await fetch(`${API_URL}/Cashea/lotes/liquidar`, {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify(payload)
+        });
+        const d = await res.json().catch(() => null);
+        if (res.ok) {
+            alert(`✅ Lote ${d.numeroLote} procesado en estado ${d.estado} (Asiento #${d.asientoCompuestoId}).`);
+            setSelOrdenIds([]);
+            setVentasManualesSel({});
+            setAnalisisExcel(null);
+            setArchivoExcel(null);
+            setPreview(null);
+            setLoteBorradorId(null);
+            cargarTodo();
+        } else {
+            alert('❌ ' + (d?.message || 'Error liquidando lote Cashea'));
+        }
+    };
+
+    const abrirModalFacturaFiscal = (lote) => {
+        const tDefault = num(lote.tasaLiquidacionBCV) || num(tasa) || 1;
+        const baseDefault = round2(num(lote.montoComisionTecUSD) * tDefault);
+        const ivaDefault = round2(baseDefault * 0.16);
+        const retIvaDefault = config?.aplicaRetencionIva ? round2(ivaDefault * (num(config.porcentajeRetencionIva || 75) / 100)) : round2(ivaDefault * 0.75);
+        const retIslrDefault = round2(baseDefault * (num(config?.porcentajeIslrComision || 2) / 100));
+        setConflictoUmbral(null);
+        setModalFactura(lote);
+        setFormFacturaM2({
+            numeroFacturaCashea: lote.numeroFacturaCashea || '',
+            numeroControlCashea: lote.numeroControlCashea || 'SNAT/2024/000102',
+            fechaFacturaCashea: new Date().toISOString().split('T')[0],
+            tasaFacturaCasheaBCV: String(tDefault),
+            baseImponibleFacturaBs: String(baseDefault),
+            ivaFacturaBs: String(ivaDefault),
+            retencionIvaSeniatBs: String(retIvaDefault),
+            retencionIslrSeniatBs: String(retIslrDefault)
+        });
+    };
+
+    const recalcularFacturaPorTasa = (nuevaTasa) => {
+        if (!modalFactura) return;
+        const t2 = num(nuevaTasa);
+        const base = round2(num(modalFactura.montoComisionTecUSD) * t2);
+        const iva = round2(base * 0.16);
+        const retIva = round2(iva * (num(config?.porcentajeRetencionIva || 75) / 100));
+        const retIslr = round2(base * (num(config?.porcentajeIslrComision || 2) / 100));
+        setFormFacturaM2(prev => ({
+            ...prev,
+            tasaFacturaCasheaBCV: nuevaTasa,
+            baseImponibleFacturaBs: String(base),
+            ivaFacturaBs: String(iva),
+            retencionIvaSeniatBs: String(retIva),
+            retencionIslrSeniatBs: String(retIslr)
+        }));
+    };
+
+    const recalcularRetencionesFactura = (baseStr, ivaStr) => {
+        const base = num(baseStr);
+        const iva = num(ivaStr);
+        setFormFacturaM2(prev => ({
+            ...prev,
+            baseImponibleFacturaBs: baseStr,
+            ivaFacturaBs: ivaStr,
+            retencionIvaSeniatBs: String(round2(iva * 0.75)),
+            retencionIslrSeniatBs: String(round2(base * 0.02))
+        }));
+    };
+
+    const enviarCierreFacturaFiscal = async (confirmarSuperaUmbral = false) => {
+        if (!modalFactura) return;
+        setGuardandoM2(true);
+        try {
+            const res = await fetch(`${API_URL}/Cashea/lotes/${modalFactura.id}/cerrar-factura-fiscal`, {
+                method: 'POST',
+                headers: getAuthHeaders(true),
+                body: JSON.stringify({
+                    empresaId,
+                    numeroFacturaCashea: formFacturaM2.numeroFacturaCashea.trim(),
+                    numeroControlCashea: formFacturaM2.numeroControlCashea.trim(),
+                    fechaFacturaCashea: new Date(formFacturaM2.fechaFacturaCashea + 'T12:00:00').toISOString(),
+                    tasaFacturaCasheaBCV: num(formFacturaM2.tasaFacturaCasheaBCV),
+                    baseImponibleFacturaBs: num(formFacturaM2.baseImponibleFacturaBs),
+                    ivaFacturaBs: num(formFacturaM2.ivaFacturaBs),
+                    retencionIvaSeniatBs: num(formFacturaM2.retencionIvaSeniatBs),
+                    retencionIslrSeniatBs: num(formFacturaM2.retencionIslrSeniatBs),
+                    confirmarDiferenciaSuperiorUmbral: confirmarSuperaUmbral
+                })
+            });
+            const d = await res.json().catch(() => null);
+            if (res.status === 409 && d?.requiereConfirmacionContador) {
+                setConflictoUmbral(d);
+                return;
+            }
+            if (res.ok) {
+                alert(`✅ Factura Fiscal Cashea registrada (Asiento #${d.asientoCierreFiscalId}). Estado: ${d.estado}`);
+                setModalFactura(null);
+                setConflictoUmbral(null);
+                cargarTodo();
+            } else {
+                alert('❌ ' + (d?.message || 'Error cerrando factura fiscal'));
+            }
+        } finally {
+            setGuardandoM2(false);
+        }
+    };
+
+    const enviarCierreCertificado = async (e) => {
+        e.preventDefault();
+        if (!modalCertificado) return;
+        const res = await fetch(`${API_URL}/Cashea/lotes/${modalCertificado.id}/cerrar-factoring`, {
             method: 'POST',
             headers: getAuthHeaders(true),
             body: JSON.stringify({
                 empresaId,
-                numeroLote: formLote.numeroLote.trim() || null,
-                fechaLiquidacion: new Date(formLote.fechaLiquidacion + 'T12:00:00').toISOString(),
-                tasaLiquidacionBCV: t1,
-                cuentaBancariaId: Number(formLote.cuentaBancariaId),
-                referenciaBancaria: formLote.referenciaBancaria.trim() || null,
-                numeroFacturaCashea: formLote.numeroFacturaCashea.trim() || null,
-                numeroControlCashea: formLote.numeroControlCashea.trim() || null,
-                soporteCasaBolsa: formLote.soporteCasaBolsa.trim() || null,
-                compensacionDescontoRetenciones: formLote.compensacionDescontoRetenciones,
-                registrarDiferencialTerceros: formLote.registrarDiferencialTerceros,
-                ordenIds: selOrdenIds
+                soporteCasaBolsa: formCertM2B.soporteCasaBolsa.trim(),
+                fechaCertificadoBursatil: new Date(formCertM2B.fechaCertificadoBursatil + 'T12:00:00').toISOString()
             })
         });
         const d = await res.json().catch(() => null);
         if (res.ok) {
-            alert(`✅ Lote ${d.numeroLote} liquidado y contabilizado (Asiento #${d.asientoCompuestoId}).`);
-            setSelOrdenIds([]);
-            setPreview(null);
-            setCsvReporte('');
+            alert(`✅ Certificado Bursátil registrado (Estado: ${d.estado}).`);
+            setModalCertificado(null);
             cargarTodo();
         } else {
-            alert('❌ ' + (d?.message || 'Error liquidando lote Cashea'));
+            alert('❌ ' + (d?.message || 'Error cerrando certificado bursátil'));
         }
     };
 
@@ -242,9 +534,9 @@ export default function Cashea() {
         <div className="modulo-container">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
                 <div>
-                    <h2 style={{ margin: 0 }}>🟣 Cashea — Cesión de Cartera, Factoring y Diferencial BCV</h2>
+                    <h2 style={{ margin: 0 }}>🟣 Cashea — Flujo Desacoplado en 3 Momentos &amp; Factoring</h2>
                     <small style={{ color: '#64748b' }}>
-                        {empresaActiva?.razonSocial || ''} · Subrogación Tramo B, Compensación Semanal, Retenciones y Revaluación VEN-NIF
+                        {empresaActiva?.razonSocial || ''} · Lector Nativo .xlsx, Liquidación Bancaria, Cierre Fiscal Tardío y Revaluación VEN-NIF
                     </small>
                 </div>
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -259,118 +551,302 @@ export default function Cashea() {
                 <>
                     {tab === 'lotes' && (
                         <div style={{ display: 'grid', gap: '16px' }}>
-                            <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
-                                    <strong>1. Órdenes Cashea Pendientes por Liquidar ({ordenesPendientes.length}) o Importar CSV Semanal</strong>
-                                    <button onClick={previsualizarSeleccion} className="btn-secondary">⚡ Previsualizar Cuadre y Diferenciales</button>
+                            {/* 1. CARGADOR DE EXCEL NATIVO .XLSX */}
+                            <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '14px', display: 'grid', gap: '10px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                                    <strong>1. Analizador de Reporte Semanal Cashea (.xlsx oficial)</strong>
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                                        <label style={{ fontSize: '0.82rem' }}>Margen búsqueda ERP (± días):</label>
+                                        <input type="number" min="0" max="30" value={margenDias} onChange={e => setMargenDias(num(e.target.value))} style={{ width: '64px', padding: '5px' }} />
+                                        <input type="file" accept=".xlsx" onChange={e => setArchivoExcel(e.target.files?.[0] || null)} />
+                                        <button type="button" onClick={analizarArchivoExcel} disabled={analizandoExcel} className="btn-primary">
+                                            {analizandoExcel ? '⏳ Analizando...' : '📊 Analizar Excel Cashea'}
+                                        </button>
+                                        {!analisisExcel && (
+                                            <button type="button" onClick={previsualizarSeleccion} className="btn-secondary">⚡ Previsualizar Manual</button>
+                                        )}
+                                    </div>
                                 </div>
-                                <textarea
-                                    value={csvReporte}
-                                    onChange={(e) => setCsvReporte(e.target.value)}
-                                    placeholder="Opcional CSV semanal: NumeroOrden,NumeroFactura,Tipo(ORDEN/CANCELACION),FinanciadoUSD,ComisionUSD,IVAUSD,FactoringUSD,NetoUSD"
-                                    style={{ width: '100%', minHeight: '55px', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontFamily: 'monospace', fontSize: '0.8rem', marginBottom: '10px', boxSizing: 'border-box' }}
-                                />
-                                <table>
-                                    <thead>
-                                        <tr>
-                                            <th></th>
-                                            <th>Orden Cashea</th>
-                                            <th>Factura</th>
-                                            <th>Emisión</th>
-                                            <th style={{ textAlign: 'right' }}>T0 BCV</th>
-                                            <th style={{ textAlign: 'right' }}>Total Fact.</th>
-                                            <th style={{ textAlign: 'right' }}>Inicial (40%)</th>
-                                            <th style={{ textAlign: 'right' }}>Financiado (60%)</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {ordenesPendientes.length === 0 ? (
-                                            <tr><td colSpan="8" style={{ textAlign: 'center', padding: '14px', color: '#64748b' }}>No hay órdenes Cashea pendientes de liquidación.</td></tr>
-                                        ) : ordenesPendientes.map(o => (
-                                            <tr key={o.id}>
-                                                <td><input type="checkbox" checked={selOrdenIds.includes(o.id)} onChange={() => toggleOrden(o.id)} /></td>
-                                                <td><code>{o.numeroOrdenCashea}</code></td>
-                                                <td>{o.numeroFactura || `#${o.ventaId}`}</td>
-                                                <td>{new Date(o.fechaEmision).toLocaleDateString('es-VE')}</td>
-                                                <td style={{ textAlign: 'right' }}>{num(o.tasaEmisionBCV).toFixed(4)}</td>
-                                                <td style={{ textAlign: 'right' }}>${fmt2(o.montoFacturaUSD)}</td>
-                                                <td style={{ textAlign: 'right' }}>${fmt2(o.montoInicialUSD)}</td>
-                                                <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#6d28d9' }}>${fmt2(o.montoPendienteUSD)}</td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
+
+                                {/* FICHA DIAGNÓSTICA DEL EXCEL */}
+                                {analisisExcel && (
+                                    <div style={{ background: '#ffffff', border: '1px solid #a78bfa', borderRadius: '8px', padding: '12px', display: 'grid', gap: '10px' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                            <div>
+                                                <strong style={{ color: '#6d28d9' }}>📄 {analisisExcel.nombreArchivo}</strong>
+                                                {analisisExcel.textoPeriodo && <span style={{ marginLeft: '10px', fontSize: '0.84rem', color: '#475569' }}>({analisisExcel.textoPeriodo})</span>}
+                                            </div>
+                                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                                <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.78rem', fontWeight: 'bold', background: analisisExcel.planCoincide ? '#dcfce7' : '#fef3c7', color: analisisExcel.planCoincide ? '#15803d' : '#b45309' }}>
+                                                    {analisisExcel.planCoincide ? `🟢 Plan OK (${analisisExcel.planSugeridoNombre})` : `🟡 Com. ${analisisExcel.tasaComisionEfectivaPct}% · Fact. ${analisisExcel.tasaFactoringEfectivaPct}%`}
+                                                </span>
+                                                <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.78rem', fontWeight: 'bold', background: analisisExcel.cuadreServiciosTecnologicosOk ? '#dcfce7' : '#fee2e2', color: analisisExcel.cuadreServiciosTecnologicosOk ? '#15803d' : '#b91c1c' }}>
+                                                    {analisisExcel.cuadreServiciosTecnologicosOk ? '✅ Cuadre Servicios OK' : `⚠️ Dif. Cuadre $${fmt2(analisisExcel.diferenciaCuadreServiciosUSD)}`}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '8px', background: '#f5f3ff', padding: '10px', borderRadius: '6px' }}>
+                                            <div><small>Ventas Totales</small><div style={{ fontWeight: 'bold' }}>${fmt2(analisisExcel.ventasTotalesUSD)}</div></div>
+                                            <div><small>Financiado ({analisisExcel.porcentajeFinanciado}%)</small><div style={{ fontWeight: 'bold' }}>${fmt2(analisisExcel.montoFinanciadoUSD)}</div></div>
+                                            <div><small>Comisión + IVA</small><div style={{ fontWeight: 'bold' }}>${fmt2(num(analisisExcel.serviciosPrestadosUSD) + num(analisisExcel.iva16USD))}</div></div>
+                                            <div><small>Ret. IVA + ISLR (Excel)</small><div style={{ fontWeight: 'bold', color: '#b45309' }}>-${fmt2(num(analisisExcel.ivaRetenidoAliadoUSD) + num(analisisExcel.islrRetenidoAliadoUSD))}</div></div>
+                                            <div><small>Factoring Casa Bolsa</small><div style={{ fontWeight: 'bold' }}>-${fmt2(analisisExcel.descuentoFactoringUSD)}</div></div>
+                                            <div><small>Neto a Banco Cashea</small><div style={{ fontWeight: 'bold', color: '#0f766e', fontSize: '1.05rem' }}>${fmt2(analisisExcel.totalAPagarCasheaNetoUSD)}</div></div>
+                                        </div>
+
+                                        {(analisisExcel.alertasOperativas?.length > 0 || analisisExcel.alertasPlan?.length > 0) && (
+                                            <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '6px', padding: '8px 12px', fontSize: '0.82rem', color: '#92400e' }}>
+                                                {[...(analisisExcel.alertasPlan || []), ...(analisisExcel.alertasOperativas || [])].map((al, i) => (
+                                                    <div key={i}>• {al}</div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* VISTA ESPEJO DE 2 COLUMNAS (CONTROL MANUAL DEL USUARIO) */}
+                                <div style={{ display: 'grid', gridTemplateColumns: analisisExcel ? '1fr 1.25fr' : '1fr', gap: '12px' }}>
+                                    {analisisExcel && (
+                                        <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px' }}>
+                                            <strong style={{ display: 'block', marginBottom: '6px', fontSize: '0.88rem' }}>
+                                                Órdenes Agrupadas del Excel ({analisisExcel.ordenesAgrupadas?.length || 0})
+                                            </strong>
+                                            <table>
+                                                <thead>
+                                                    <tr><th>Orden</th><th>Fecha</th><th>Cuotas</th><th style={{ textAlign: 'right' }}>Total $</th><th style={{ textAlign: 'right' }}>Financiado $</th></tr>
+                                                </thead>
+                                                <tbody>
+                                                    {(analisisExcel.ordenesAgrupadas || []).map(ox => (
+                                                        <tr key={ox.numeroOrdenCashea}>
+                                                            <td><code>{ox.numeroOrdenCashea}</code><div style={{ fontSize: '0.72rem', color: '#64748b' }}>{ox.cedulaUsuario}</div></td>
+                                                            <td>{ox.fechaCompra ? new Date(ox.fechaCompra).toLocaleDateString('es-VE') : '—'}</td>
+                                                            <td>{ox.cantidadCuotas} ({ox.porcentajeFinanciado}%)</td>
+                                                            <td style={{ textAlign: 'right' }}>${fmt2(ox.montoTotalOrdenUSD)}</td>
+                                                            <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#6d28d9' }}>${fmt2(ox.montoFinanciadoUSD)}</td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+
+                                    <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
+                                            <strong style={{ fontSize: '0.88rem' }}>Ventas / Órdenes del ERP ({candidatosLista.length}) — Selección Manual</strong>
+                                            {analisisExcel && (
+                                                <button type="button" onClick={guardarBorrador} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '0.78rem' }}>
+                                                    💾 Guardar Borrador
+                                                </button>
+                                            )}
+                                        </div>
+                                        <table>
+                                            <thead>
+                                                <tr>
+                                                    <th></th>
+                                                    <th>Orden / Factura</th>
+                                                    <th>Emisión</th>
+                                                    <th style={{ textAlign: 'right' }}>T0 BCV</th>
+                                                    <th style={{ textAlign: 'right' }}>Total $</th>
+                                                    <th style={{ textAlign: 'right' }}>Financ. $</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {candidatosLista.length === 0 ? (
+                                                    <tr><td colSpan="6" style={{ textAlign: 'center', padding: '14px', color: '#64748b' }}>No hay candidatos pendientes en el rango.</td></tr>
+                                                ) : candidatosLista.map(c => {
+                                                    const esOrden = Boolean(c.ordenCasheaId);
+                                                    const marcado = esOrden ? selOrdenIds.includes(c.ordenCasheaId) : (ventasManualesSel[c.ventaId] !== undefined);
+                                                    return (
+                                                        <tr key={`${c.tipoRegistro}-${c.ventaId}-${c.ordenCasheaId || 0}`} style={{ background: marcado ? '#f5f3ff' : 'transparent' }}>
+                                                            <td>
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={marcado}
+                                                                    onChange={() => esOrden ? toggleOrden(c.ordenCasheaId) : toggleVentaManual(c.ventaId, c.ordenExcelSugerida || '')}
+                                                                />
+                                                            </td>
+                                                            <td>
+                                                                <code>{c.numeroOrdenCashea || 'SIN ORDEN'}</code> · Fact. {c.numeroFactura}
+                                                                <div style={{ fontSize: '0.72rem', color: '#475569' }}>{c.clienteNombre}</div>
+                                                                {c.motivoSugerencia && (
+                                                                    <div style={{ fontSize: '0.72rem', color: '#0369a1' }}>💡 {c.motivoSugerencia} ({c.ordenExcelSugerida})</div>
+                                                                )}
+                                                                {!esOrden && marcado && (
+                                                                    <input
+                                                                        type="text"
+                                                                        placeholder="Asignar N° Orden Cashea"
+                                                                        value={ventasManualesSel[c.ventaId] || ''}
+                                                                        onChange={e => setVentasManualesSel(prev => ({ ...prev, [c.ventaId]: e.target.value }))}
+                                                                        style={{ marginTop: '4px', padding: '3px 6px', fontSize: '0.75rem', width: '160px' }}
+                                                                    />
+                                                                )}
+                                                            </td>
+                                                            <td>{new Date(c.fechaEmision).toLocaleDateString('es-VE')}</td>
+                                                            <td style={{ textAlign: 'right' }}>{num(c.tasaEmisionBCV).toFixed(4)}</td>
+                                                            <td style={{ textAlign: 'right' }}>${fmt2(c.montoTotalUSD)}</td>
+                                                            <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#6d28d9' }}>${fmt2(c.montoFinanciadoUSD)}</td>
+                                                        </tr>
+                                                    );
+                                                })}
+                                            </tbody>
+                                        </table>
+
+                                        <div style={{ marginTop: '8px', padding: '8px', background: '#f8fafc', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', flexWrap: 'wrap', gap: '8px' }}>
+                                            <span>Seleccionado ERP: <strong>${fmt2(totalFinanciadoErpSel)} USD</strong></span>
+                                            {analisisExcel && (
+                                                <span>
+                                                    Propuesto Excel: <strong>${fmt2(analisisExcel.montoFinanciadoUSD)} USD</strong> · Diferencia:{' '}
+                                                    <strong style={{ color: Math.abs(totalFinanciadoErpSel - num(analisisExcel.montoFinanciadoUSD)) <= 0.05 ? '#15803d' : '#b91c1c' }}>
+                                                        ${fmt2(totalFinanciadoErpSel - num(analisisExcel.montoFinanciadoUSD))} USD
+                                                    </strong>
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
 
-                            {preview?.resumen && (
+                            {preview?.resumen && !analisisExcel && (
                                 <div style={{ background: '#f5f3ff', border: '1px solid #a78bfa', borderRadius: '8px', padding: '12px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
                                     <div><small>Financiado Bruto</small><div style={{ fontWeight: 'bold' }}>${fmt2(preview.resumen.brutoFinanciadoUSD)}</div></div>
                                     <div><small>Comisión + IVA</small><div style={{ fontWeight: 'bold' }}>${fmt2(num(preview.resumen.comisionTecUSD) + num(preview.resumen.ivaComisionUSD))}</div></div>
                                     <div><small>Factoring</small><div style={{ fontWeight: 'bold' }}>${fmt2(preview.resumen.descuentoFactoringUSD)}</div></div>
                                     <div><small>Neto Banco</small><div style={{ fontWeight: 'bold', color: '#0f766e' }}>${fmt2(preview.resumen.netoBancarioUSD)} ({fmtBs(preview.resumen.netoBancarioBs)} Bs)</div></div>
                                     <div><small>Dif. CxC Cashea</small><div style={{ fontWeight: 'bold', color: '#16a34a' }}>{fmtBs(preview.resumen.diferencialCxcBs)} Bs</div></div>
-                                    <div><small>Reintegro Ret.</small><div style={{ fontWeight: 'bold', color: '#d97706' }}>{fmtBs(preview.resumen.reintegroRetencionesBs)} Bs</div></div>
                                 </div>
                             )}
 
-                            <form onSubmit={liquidarLote} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '14px', display: 'grid', gap: '10px' }}>
-                                <strong>2. Compensación Multidocumento y Abono Bancario</strong>
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
-                                    <div><label>N° Lote Semanal</label><input value={formLote.numeroLote} onChange={e => setFormLote({ ...formLote, numeroLote: e.target.value })} placeholder="Auto si vacío" style={{ width: '100%' }} /></div>
-                                    <div><label>Fecha Liquidación *</label><input type="date" required value={formLote.fechaLiquidacion} onChange={e => setFormLote({ ...formLote, fechaLiquidacion: e.target.value })} style={{ width: '100%' }} /></div>
-                                    <div><label>Tasa BCV Liq. (T1 · 4 dec.) *</label><input type="number" step="0.0001" required value={formLote.tasaLiquidacionBCV} onChange={e => setFormLote({ ...formLote, tasaLiquidacionBCV: e.target.value })} style={{ width: '100%' }} /></div>
-                                    <div>
-                                        <label>Banco Receptor *</label>
-                                        <select required value={formLote.cuentaBancariaId} onChange={e => setFormLote({ ...formLote, cuentaBancariaId: e.target.value })} style={{ width: '100%', padding: '8px' }}>
-                                            <option value="">— Seleccione banco —</option>
-                                            {bancos.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
-                                        </select>
+                            {/* 2. FORMULARIO DE LIQUIDACIÓN EN 2 BLOQUES */}
+                            <form onSubmit={liquidarLote} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '14px', display: 'grid', gap: '12px' }}>
+                                <strong>2. Momento 1 — Liquidación Bancaria y Estatus Documental Fiscal</strong>
+
+                                {/* BLOQUE A: TESORERÍA OBLIGATORIA */}
+                                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px', display: 'grid', gap: '8px' }}>
+                                    <span style={{ fontWeight: 'bold', fontSize: '0.84rem', color: '#0f172a' }}>Bloque A · Tesorería (Obligatorio)</span>
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: '8px' }}>
+                                        <div><label>N° Lote Semanal</label><input value={formLote.numeroLote} onChange={e => setFormLote({ ...formLote, numeroLote: e.target.value })} placeholder="Auto si vacío" style={{ width: '100%' }} /></div>
+                                        <div><label>Fecha Liquidación *</label><input type="date" required value={formLote.fechaLiquidacion} onChange={e => setFormLote({ ...formLote, fechaLiquidacion: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Tasa BCV Pago (T1) *</label><input type="number" step="0.0001" required value={formLote.tasaLiquidacionBCV} onChange={e => setFormLote({ ...formLote, tasaLiquidacionBCV: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div>
+                                            <label>Banco Receptor *</label>
+                                            <select required value={formLote.cuentaBancariaId} onChange={e => setFormLote({ ...formLote, cuentaBancariaId: e.target.value })} style={{ width: '100%', padding: '8px' }}>
+                                                <option value="">— Seleccione banco —</option>
+                                                {bancos.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
+                                            </select>
+                                        </div>
+                                        <div><label>Ref. Depósito Bancario *</label><input required value={formLote.referenciaBancaria} onChange={e => setFormLote({ ...formLote, referenciaBancaria: e.target.value })} placeholder="N° transferencia" style={{ width: '100%' }} /></div>
+                                        <div>
+                                            <label>Validación Abono Banco (Neto × T1)</label>
+                                            <div style={{ padding: '7px', background: '#ecfdf5', border: '1px solid #6ee7b7', borderRadius: '6px', fontWeight: 'bold', color: '#065f46' }}>
+                                                ${fmt2(netoUsdLote)} × {t1Num.toFixed(4)} = {fmtBs(netoBsCalculado)} Bs
+                                            </div>
+                                        </div>
                                     </div>
-                                    <div><label>Ref. Depósito Bancario</label><input value={formLote.referenciaBancaria} onChange={e => setFormLote({ ...formLote, referenciaBancaria: e.target.value })} style={{ width: '100%' }} /></div>
-                                    <div><label>N° Factura Digital Cashea</label><input value={formLote.numeroFacturaCashea} onChange={e => setFormLote({ ...formLote, numeroFacturaCashea: e.target.value })} placeholder="FAC-CASHEA-001" style={{ width: '100%' }} /></div>
-                                    <div><label>N° Control Digital Cashea</label><input value={formLote.numeroControlCashea} onChange={e => setFormLote({ ...formLote, numeroControlCashea: e.target.value })} style={{ width: '100%' }} /></div>
-                                    <div><label>Soporte Casa de Bolsa</label><input value={formLote.soporteCasaBolsa} onChange={e => setFormLote({ ...formLote, soporteCasaBolsa: e.target.value })} placeholder="Certificado Bursátil #" style={{ width: '100%' }} /></div>
                                 </div>
-                                <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '0.84rem' }}>
-                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <input type="checkbox" checked={formLote.compensacionDescontoRetenciones} onChange={e => setFormLote({ ...formLote, compensacionDescontoRetenciones: e.target.checked })} />
-                                        Cashea ya descontó las retenciones (desmarcar para crear CxC Reintegro)
-                                    </label>
-                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                        <input type="checkbox" checked={formLote.registrarDiferencialTerceros} onChange={e => setFormLote({ ...formLote, registrarDiferencialTerceros: e.target.checked })} />
-                                        Contabilizar diferencial cambiario en pasivo a médicos (T1 vs T0)
-                                    </label>
+
+                                {/* BLOQUE B: ESTATUS DOCUMENTAL FISCAL */}
+                                <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '10px', display: 'grid', gap: '8px' }}>
+                                    <span style={{ fontWeight: 'bold', fontSize: '0.84rem', color: '#92400e' }}>Bloque B · Estatus Documental Fiscal (Momento 2 / 2B)</span>
+                                    <div style={{ display: 'grid', gap: '6px', fontSize: '0.84rem' }}>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <input type="checkbox" checked={formLote.tieneFacturaFiscal} onChange={e => setFormLote({ ...formLote, tieneFacturaFiscal: e.target.checked })} />
+                                            <span><strong>¿Cashea ya envió su factura fiscal?</strong> (Si no la tiene aún, Base + IVA irá a <em>{config?.politicaMomento1 || 'ANTICIPADO_BRUTO'}</em> y las retenciones a Provisión)</span>
+                                        </label>
+                                        {formLote.tieneFacturaFiscal && (
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px', paddingLeft: '22px' }}>
+                                                <div><label>N° Factura Digital Cashea *</label><input value={formLote.numeroFacturaCashea} onChange={e => setFormLote({ ...formLote, numeroFacturaCashea: e.target.value })} placeholder="FAC-CASHEA-001" style={{ width: '100%' }} /></div>
+                                                <div><label>N° Control Digital *</label><input value={formLote.numeroControlCashea} onChange={e => setFormLote({ ...formLote, numeroControlCashea: e.target.value })} style={{ width: '100%' }} /></div>
+                                            </div>
+                                        )}
+
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <input type="checkbox" checked={formLote.tieneCertificadoBursatil} onChange={e => setFormLote({ ...formLote, tieneCertificadoBursatil: e.target.checked })} />
+                                            <span><strong>¿Dispone del Certificado Bursátil?</strong> (Si no, el descuento Factoring irá a Gasto Pagado por Anticipado)</span>
+                                        </label>
+                                        {formLote.tieneCertificadoBursatil && (
+                                            <div style={{ paddingLeft: '22px', maxWidth: '300px' }}>
+                                                <label>Soporte / N° Certificado Bursátil *</label>
+                                                <input value={formLote.soporteCasaBolsa} onChange={e => setFormLote({ ...formLote, soporteCasaBolsa: e.target.value })} placeholder="CB-2026-001" style={{ width: '100%' }} />
+                                            </div>
+                                        )}
+
+                                        <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '4px' }}>
+                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <input type="checkbox" checked={formLote.compensacionDescontoRetenciones} onChange={e => setFormLote({ ...formLote, compensacionDescontoRetenciones: e.target.checked })} />
+                                                Cashea ya descontó las retenciones en la liquidación
+                                            </label>
+                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <input type="checkbox" checked={formLote.registrarDiferencialTerceros} onChange={e => setFormLote({ ...formLote, registrarDiferencialTerceros: e.target.checked })} />
+                                                Contabilizar diferencial cambiario en pasivo a médicos (T1 vs T0)
+                                            </label>
+                                        </div>
+                                    </div>
                                 </div>
-                                <button type="submit" className="btn-primary" style={{ justifySelf: 'start' }}>✅ Liquidar Lote y Generar Asiento Compuesto</button>
+
+                                <button type="submit" className="btn-primary" style={{ justifySelf: 'start' }}>
+                                    ✅ Ejecutar Liquidación Bancaria (Momento 1)
+                                </button>
                             </form>
 
+                            {/* 3. TABLA DE LOTES Y CIERRES FISCALES PENDIENTES */}
                             {lotes.length > 0 && (
                                 <table>
                                     <thead>
                                         <tr>
                                             <th>Lote</th>
+                                            <th>Estado</th>
                                             <th>Fecha</th>
-                                            <th>Fact. Cashea</th>
+                                            <th>Fact. Cashea / Cert.</th>
                                             <th style={{ textAlign: 'right' }}>T1</th>
                                             <th style={{ textAlign: 'right' }}>Financiado</th>
                                             <th style={{ textAlign: 'right' }}>Neto Banco</th>
-                                            <th style={{ textAlign: 'right' }}>Dif. CxC (Bs)</th>
-                                            <th style={{ textAlign: 'right' }}>Reintegro (Bs)</th>
+                                            <th>Acciones Fiscales</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {lotes.map(l => (
-                                            <tr key={l.id}>
-                                                <td><code>{l.numeroLote}</code></td>
-                                                <td>{new Date(l.fechaLiquidacion).toLocaleDateString('es-VE')}</td>
-                                                <td>{l.numeroFacturaCashea} ({l.numeroControlCashea})</td>
-                                                <td style={{ textAlign: 'right' }}>{num(l.tasaLiquidacionBCV).toFixed(4)}</td>
-                                                <td style={{ textAlign: 'right' }}>${fmt2(l.montoBrutoFinanciadoUSD)}</td>
-                                                <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>${fmt2(l.montoNetoBancarioUSD)} ({fmtBs(l.montoNetoBancarioBs)} Bs)</td>
-                                                <td style={{ textAlign: 'right', color: '#16a34a' }}>{fmtBs(l.diferencialCxcBs)}</td>
-                                                <td style={{ textAlign: 'right' }}>{fmtBs(l.montoReintegroRetencionesBs)}</td>
-                                            </tr>
-                                        ))}
+                                        {lotes.map(l => {
+                                            const badge = ESTADO_BADGE[l.estado] || { bg: '#f1f5f9', color: '#334155', label: l.estado };
+                                            const esPendienteFiscal = l.estado === 'LIQUIDADO_PENDIENTE_FISCAL';
+                                            return (
+                                                <tr key={l.id}>
+                                                    <td><code>{l.numeroLote}</code></td>
+                                                    <td>
+                                                        <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.75rem', fontWeight: 'bold', background: badge.bg, color: badge.color }}>
+                                                            {badge.label}
+                                                        </span>
+                                                    </td>
+                                                    <td>{new Date(l.fechaLiquidacion).toLocaleDateString('es-VE')}</td>
+                                                    <td>
+                                                        <div>{l.tieneFacturaFiscal ? `📄 ${l.numeroFacturaCashea}` : '⏳ Fact. pendiente'}</div>
+                                                        <small style={{ color: '#64748b' }}>{l.tieneCertificadoBursatil ? `🏛️ ${l.soporteCasaBolsa}` : '⏳ Cert. pendiente'}</small>
+                                                    </td>
+                                                    <td style={{ textAlign: 'right' }}>{num(l.tasaLiquidacionBCV).toFixed(4)}</td>
+                                                    <td style={{ textAlign: 'right' }}>${fmt2(l.montoBrutoFinanciadoUSD)}</td>
+                                                    <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>${fmt2(l.montoNetoBancarioUSD)} ({fmtBs(l.montoNetoBancarioBs)} Bs)</td>
+                                                    <td style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                                        {esPendienteFiscal && !l.tieneFacturaFiscal && (
+                                                            <button type="button" onClick={() => abrirModalFacturaFiscal(l)} className="btn-primary" style={{ padding: '4px 8px', fontSize: '0.76rem' }}>
+                                                                📄 Registrar Factura Fiscal
+                                                            </button>
+                                                        )}
+                                                        {!l.tieneCertificadoBursatil && (l.estado === 'LIQUIDADO_PENDIENTE_FISCAL' || num(l.montoAnticipoFactoringBs) > 0) && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setModalCertificado(l);
+                                                                    setFormCertM2B({ soporteCasaBolsa: '', fechaCertificadoBursatil: new Date().toISOString().split('T')[0] });
+                                                                }}
+                                                                className="btn-secondary"
+                                                                style={{ padding: '4px 8px', fontSize: '0.76rem' }}
+                                                            >
+                                                                🏛️ Registrar Cert. Bursátil
+                                                            </button>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
                                     </tbody>
                                 </table>
                             )}
@@ -422,15 +898,39 @@ export default function Cashea() {
                     {tab === 'planes' && (
                         <div style={{ display: 'grid', gap: '16px' }}>
                             {config && (
-                                <form onSubmit={guardarConfiguracion} style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '14px', display: 'grid', gap: '10px' }}>
-                                    <strong>Maestro Grupo Cashea VE ({config.rifCashea}) & Casa de Bolsa / Cuentas VEN-NIF</strong>
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+                                <form onSubmit={guardarConfiguracion} style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '14px', display: 'grid', gap: '12px' }}>
+                                    <strong>Maestro Grupo Cashea VE ({config.rifCashea}) · Políticas 3 Momentos &amp; Cuentas VEN-NIF</strong>
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: '8px' }}>
                                         <div><label>Casa de Bolsa</label><input value={config.casaBolsaNombre || ''} onChange={e => setConfig({ ...config, casaBolsaNombre: e.target.value })} style={{ width: '100%' }} /></div>
                                         <div><label>RIF Casa Bolsa</label><input value={config.casaBolsaRif || ''} onChange={e => setConfig({ ...config, casaBolsaRif: e.target.value })} style={{ width: '100%' }} /></div>
-                                        <div><label>Cta CxC Cashea</label><input value={config.cuentaCxcCasheaCodigo} onChange={e => setConfig({ ...config, cuentaCxcCasheaCodigo: e.target.value })} style={{ width: '100%' }} /></div>
-                                        <div><label>Cta CxC Reintegro</label><input value={config.cuentaCxcReintegroCodigo} onChange={e => setConfig({ ...config, cuentaCxcReintegroCodigo: e.target.value })} style={{ width: '100%' }} /></div>
-                                        <div><label>Cta Gasto Comisión</label><input value={config.cuentaGastoComisionCodigo} onChange={e => setConfig({ ...config, cuentaGastoComisionCodigo: e.target.value })} style={{ width: '100%' }} /></div>
-                                        <div><label>Cta Gasto Factoring</label><input value={config.cuentaGastoFactoringCodigo} onChange={e => setConfig({ ...config, cuentaGastoFactoringCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div>
+                                            <label>Política Momento 1</label>
+                                            <select value={config.politicaMomento1 || 'ANTICIPADO_BRUTO'} onChange={e => setConfig({ ...config, politicaMomento1: e.target.value })} style={{ width: '100%', padding: '8px' }}>
+                                                <option value="ANTICIPADO_BRUTO">ANTICIPADO_BRUTO (Base+IVA a Anticipado)</option>
+                                                <option value="DEVENGO_PROVISIONAL">DEVENGO_PROVISIONAL (Gasto + IVA x Doc.)</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label>Destino IVA Comisión (M2)</label>
+                                            <select value={config.destinoIvaComision || 'GASTO_COSTO_EXENTO'} onChange={e => setConfig({ ...config, destinoIvaComision: e.target.value })} style={{ width: '100%', padding: '8px' }}>
+                                                <option value="GASTO_COSTO_EXENTO">GASTO_COSTO_EXENTO (Clínica / Exentos)</option>
+                                                <option value="CREDITO_FISCAL">CREDITO_FISCAL (Contrib. Ordinario)</option>
+                                            </select>
+                                        </div>
+                                        <div><label>Cta CxC Cashea</label><input value={config.cuentaCxcCasheaCodigo || ''} onChange={e => setConfig({ ...config, cuentaCxcCasheaCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta CxC Reintegro</label><input value={config.cuentaCxcReintegroCodigo || ''} onChange={e => setConfig({ ...config, cuentaCxcReintegroCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Gasto Comisión</label><input value={config.cuentaGastoComisionCodigo || ''} onChange={e => setConfig({ ...config, cuentaGastoComisionCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Gasto Factoring</label><input value={config.cuentaGastoFactoringCodigo || ''} onChange={e => setConfig({ ...config, cuentaGastoFactoringCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Anticipado Comisión</label><input value={config.cuentaGastoAnticipadoComisionCodigo || ''} onChange={e => setConfig({ ...config, cuentaGastoAnticipadoComisionCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Anticipado Factoring</label><input value={config.cuentaGastoAnticipadoFactoringCodigo || ''} onChange={e => setConfig({ ...config, cuentaGastoAnticipadoFactoringCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Prov. Retenciones</label><input value={config.cuentaPasivoProvRetencionesCodigo || ''} onChange={e => setConfig({ ...config, cuentaPasivoProvRetencionesCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta IVA Gasto Exento</label><input value={config.cuentaIvaGastoExentoCodigo || ''} onChange={e => setConfig({ ...config, cuentaIvaGastoExentoCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Umbral Dif. (% AND)</label><input type="number" step="0.01" value={config.umbralDifPorcentaje ?? 1} onChange={e => setConfig({ ...config, umbralDifPorcentaje: num(e.target.value) })} style={{ width: '100%' }} /></div>
+                                        <div><label>Umbral Dif. ($ USD AND)</label><input type="number" step="0.01" value={config.umbralDifMontoUSD ?? 0.5} onChange={e => setConfig({ ...config, umbralDifMontoUSD: num(e.target.value) })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Dif. Ret. IVA</label><input value={config.cuentaDifRetIvaCodigo || ''} onChange={e => setConfig({ ...config, cuentaDifRetIvaCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Dif. Ret. ISLR</label><input value={config.cuentaDifRetIslrCodigo || ''} onChange={e => setConfig({ ...config, cuentaDifRetIslrCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Dif. Redondeo IVA</label><input value={config.cuentaDifRedondeoIvaCodigo || ''} onChange={e => setConfig({ ...config, cuentaDifRedondeoIvaCodigo: e.target.value })} style={{ width: '100%' }} /></div>
+                                        <div><label>Cta Dif. Cambio Factura</label><input value={config.cuentaDifCambioFacturaCodigo || ''} onChange={e => setConfig({ ...config, cuentaDifCambioFacturaCodigo: e.target.value })} style={{ width: '100%' }} /></div>
                                         <div><label>% Ret. ISLR</label><input type="number" step="0.01" value={config.porcentajeIslrComision} onChange={e => setConfig({ ...config, porcentajeIslrComision: num(e.target.value) })} style={{ width: '100%' }} /></div>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                             <input type="checkbox" checked={config.aplicaRetencionIva} onChange={e => setConfig({ ...config, aplicaRetencionIva: e.target.checked })} />
@@ -500,6 +1000,71 @@ export default function Cashea() {
                         </div>
                     )}
                 </>
+            )}
+
+            {/* MODAL MOMENTO 2: CIERRE FACTURA FISCAL CASHEA */}
+            {modalFactura && (
+                <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1100, padding: '16px' }}>
+                    <div className="modulo-container" style={{ width: '560px', maxWidth: '96vw', maxHeight: '92vh', overflowY: 'auto' }}>
+                        <h3>📄 Momento 2 · Registrar Factura Fiscal Cashea ({modalFactura.numeroLote})</h3>
+                        <small style={{ color: '#64748b', display: 'block', marginBottom: '10px' }}>
+                            Anticipo Comisiones: {fmtBs(modalFactura.montoAnticipoComisionBs)} Bs · Provisión Retenciones: {fmtBs(num(modalFactura.montoPasivoProvRetIvaBs) + num(modalFactura.montoPasivoProvRetIslrBs))} Bs
+                        </small>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                            <div><label>N° Factura Cashea *</label><input required value={formFacturaM2.numeroFacturaCashea} onChange={e => setFormFacturaM2({ ...formFacturaM2, numeroFacturaCashea: e.target.value })} style={{ width: '100%' }} /></div>
+                            <div><label>N° Control *</label><input required value={formFacturaM2.numeroControlCashea} onChange={e => setFormFacturaM2({ ...formFacturaM2, numeroControlCashea: e.target.value })} style={{ width: '100%' }} /></div>
+                            <div><label>Fecha Factura *</label><input type="date" required value={formFacturaM2.fechaFacturaCashea} onChange={e => setFormFacturaM2({ ...formFacturaM2, fechaFacturaCashea: e.target.value })} style={{ width: '100%' }} /></div>
+                            <div><label>Tasa BCV Factura (T2) *</label><input type="number" step="0.0001" required value={formFacturaM2.tasaFacturaCasheaBCV} onChange={e => recalcularFacturaPorTasa(e.target.value)} style={{ width: '100%' }} /></div>
+                            <div><label>Base Imponible (Bs.) *</label><input type="number" step="0.01" required value={formFacturaM2.baseImponibleFacturaBs} onChange={e => recalcularRetencionesFactura(e.target.value, formFacturaM2.ivaFacturaBs)} style={{ width: '100%' }} /></div>
+                            <div><label>IVA 16% SENIAT (Bs.) *</label><input type="number" step="0.01" required value={formFacturaM2.ivaFacturaBs} onChange={e => recalcularRetencionesFactura(formFacturaM2.baseImponibleFacturaBs, e.target.value)} style={{ width: '100%' }} /></div>
+                            <div><label>Ret. IVA 75% (Bs.)</label><input type="number" step="0.01" value={formFacturaM2.retencionIvaSeniatBs} onChange={e => setFormFacturaM2({ ...formFacturaM2, retencionIvaSeniatBs: e.target.value })} style={{ width: '100%' }} /></div>
+                            <div><label>Ret. ISLR 2% (Bs.)</label><input type="number" step="0.01" value={formFacturaM2.retencionIslrSeniatBs} onChange={e => setFormFacturaM2({ ...formFacturaM2, retencionIslrSeniatBs: e.target.value })} style={{ width: '100%' }} /></div>
+                        </div>
+
+                        {conflictoUmbral && (
+                            <div style={{ marginTop: '12px', background: '#fef2f2', border: '1px solid #f87171', borderRadius: '8px', padding: '10px', color: '#991b1b', fontSize: '0.84rem' }}>
+                                <strong>⚠️ Confirmación Requerida (Supera Umbral Estricto AND)</strong>
+                                <p style={{ margin: '6px 0' }}>{conflictoUmbral.mensaje}</p>
+                                <ul style={{ margin: '4px 0 8px 18px', padding: 0 }}>
+                                    {(conflictoUmbral.desglose || []).map(d => (
+                                        <li key={d.conceptoCodigo}><code>{d.conceptoCodigo}</code> ({d.naturaleza}): {fmtBs(d.montoBs)} Bs. (${fmt2(d.equivalenteUSD)})</li>
+                                    ))}
+                                </ul>
+                                <button type="button" onClick={() => enviarCierreFacturaFiscal(true)} disabled={guardandoM2} className="btn-primary" style={{ background: '#dc2626' }}>
+                                    ✅ Confirmar y Contabilizar Diferencia Superior al Umbral
+                                </button>
+                            </div>
+                        )}
+
+                        <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
+                            <button type="button" onClick={() => enviarCierreFacturaFiscal(false)} disabled={guardandoM2} className="btn-primary" style={{ flex: 1 }}>
+                                {guardandoM2 ? '⏳ Procesando...' : '💾 Cerrar Factura Fiscal'}
+                            </button>
+                            <button type="button" onClick={() => setModalFactura(null)} style={{ flex: 1, background: '#cbd5e1', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>
+                                Cancelar
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* MODAL MOMENTO 2B: CERTIFICADO BURSÁTIL */}
+            {modalCertificado && (
+                <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1100, padding: '16px' }}>
+                    <form onSubmit={enviarCierreCertificado} className="modulo-container" style={{ width: '420px', maxWidth: '95vw' }}>
+                        <h3>🏛️ Momento 2B · Certificado Bursátil ({modalCertificado.numeroLote})</h3>
+                        <p>Anticipo Factoring por cerrar: <strong>{fmtBs(modalCertificado.montoAnticipoFactoringBs)} Bs.</strong></p>
+                        <div style={{ display: 'grid', gap: '8px' }}>
+                            <div><label>N° / Soporte Certificado Bursátil *</label><input required value={formCertM2B.soporteCasaBolsa} onChange={e => setFormCertM2B({ ...formCertM2B, soporteCasaBolsa: e.target.value })} placeholder="CB-2026-001" style={{ width: '100%' }} /></div>
+                            <div><label>Fecha Certificado *</label><input type="date" required value={formCertM2B.fechaCertificadoBursatil} onChange={e => setFormCertM2B({ ...formCertM2B, fechaCertificadoBursatil: e.target.value })} style={{ width: '100%' }} /></div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '10px', marginTop: '14px' }}>
+                            <button type="submit" className="btn-primary" style={{ flex: 1 }}>💾 Cerrar Factoring</button>
+                            <button type="button" onClick={() => setModalCertificado(null)} style={{ flex: 1, background: '#cbd5e1', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>Cancelar</button>
+                        </div>
+                    </form>
+                </div>
             )}
         </div>
     );

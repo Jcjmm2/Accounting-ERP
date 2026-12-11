@@ -2125,6 +2125,472 @@ public class MotorAsientosAutomaticos
     }
 
     /// <summary>
+    /// Momento 1 Cashea (sin factura fiscal y/o sin certificado bursátil):
+    /// registra abono bancario, CxC Cashea + diferencial cambiario, y envía
+    /// comisiones + IVA + factoring a cuentas transitorias (ANTICIPADO_BRUTO o
+    /// DEVENGO_PROVISIONAL) y retenciones al pasivo provisional.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoMomento1CasheaAsync(
+        int empresaId,
+        CasheaConfigEmpresa config,
+        int cuentaBancoContableId,
+        decimal montoNetoBancoBs,
+        decimal montoComisionBaseBs,
+        decimal montoIvaExcelBs,
+        decimal montoFactoringBs,
+        decimal montoProvRetIvaBs,
+        decimal montoProvRetIslrBs,
+        decimal montoCxcHistoricoT0Bs,
+        decimal diferencialCxcBs,
+        decimal diferencialTercerosBs,
+        bool registrarDiferencialTerceros,
+        bool tieneFacturaFiscal,
+        bool tieneCertificadoBursatil,
+        DateTime fecha,
+        string referenciaLote,
+        string concepto,
+        int usuarioId = 1)
+    {
+        var faltantes = new List<string>();
+        var cuentaBanco = await _context.CuentasContables
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == cuentaBancoContableId && c.EmpresaId == empresaId && c.Activa && c.EsMovimiento);
+        if (cuentaBanco == null)
+            faltantes.Add("Cuenta bancaria destino");
+
+        var ctaCxcCashea = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaCxcCasheaCodigo,
+            await ResolverCodigoCuentaAsync(empresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
+
+        var ctaGastoFallback = await ResolverCodigoCuentaAsync(empresaId, "GASTOS", _mapping.Gastos);
+        var ctaIngFallback = await ResolverCodigoCuentaAsync(empresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas);
+
+        var montoAnticipoComisionTotal = Math.Round(montoComisionBaseBs + montoIvaExcelBs, 2);
+        var usarDevengo = string.Equals(config.PoliticaMomento1, "DEVENGO_PROVISIONAL", StringComparison.OrdinalIgnoreCase);
+
+        CuentaContable? ctaAnticipoCom = null;
+        CuentaContable? ctaGastoCom = null;
+        CuentaContable? ctaIvaPorDoc = null;
+        CuentaContable? ctaIvaCred = null;
+        CuentaContable? ctaIvaExento = null;
+
+        if (montoAnticipoComisionTotal > 0.005m)
+        {
+            if (!tieneFacturaFiscal && !usarDevengo)
+            {
+                ctaAnticipoCom = await BuscarCuentaOpcionalFallbackAsync(
+                    empresaId, config.CuentaGastoAnticipadoComisionCodigo, ctaGastoFallback, faltantes);
+            }
+            else if (!tieneFacturaFiscal && usarDevengo)
+            {
+                ctaGastoCom = await BuscarCuentaOpcionalFallbackAsync(
+                    empresaId, config.CuentaGastoComisionCodigo, ctaGastoFallback, faltantes);
+                ctaIvaPorDoc = await BuscarCuentaOpcionalFallbackAsync(
+                    empresaId, config.CuentaIvaPorDocumentarCodigo,
+                    await ResolverCodigoCuentaAsync(empresaId, "IVA_CREDITO", _mapping.IvaCreditoFiscal), faltantes);
+            }
+            else
+            {
+                ctaGastoCom = await BuscarCuentaOpcionalFallbackAsync(
+                    empresaId, config.CuentaGastoComisionCodigo, ctaGastoFallback, faltantes);
+                if (string.Equals(config.DestinoIvaComision, "CREDITO_FISCAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctaIvaCred = await BuscarCuentaActivaAsync(empresaId,
+                        await ResolverCodigoCuentaAsync(empresaId, "IVA_CREDITO", _mapping.IvaCreditoFiscal), faltantes);
+                }
+                else
+                {
+                    ctaIvaExento = await BuscarCuentaOpcionalFallbackAsync(
+                        empresaId, config.CuentaIvaGastoExentoCodigo, ctaGastoFallback, faltantes);
+                }
+            }
+        }
+
+        CuentaContable? ctaFactoring = null;
+        if (montoFactoringBs > 0.005m)
+        {
+            ctaFactoring = tieneCertificadoBursatil
+                ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaGastoFactoringCodigo, ctaGastoFallback, faltantes)
+                : await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaGastoAnticipadoFactoringCodigo, ctaGastoFallback, faltantes);
+        }
+
+        var totalProvRetBs = Math.Round(montoProvRetIvaBs + montoProvRetIslrBs, 2);
+        var ctaProvRet = totalProvRetBs > 0.005m
+            ? await BuscarCuentaOpcionalFallbackAsync(
+                empresaId, config.CuentaPasivoProvRetencionesCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "PROVEEDORES", _mapping.Proveedores), faltantes)
+            : null;
+
+        var ctaDifIngreso = (diferencialCxcBs > 0.005m || (registrarDiferencialTerceros && diferencialTercerosBs < -0.005m))
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaDiferencialIngresoCodigo, ctaIngFallback, faltantes)
+            : null;
+        var ctaDifGasto = (diferencialCxcBs < -0.005m || (registrarDiferencialTerceros && diferencialTercerosBs > 0.005m))
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaDiferencialGastoCodigo, ctaGastoFallback, faltantes)
+            : null;
+        var ctaHonorarios = (registrarDiferencialTerceros && Math.Abs(diferencialTercerosBs) > 0.005m)
+            ? await BuscarCuentaActivaAsync(empresaId,
+                await ResolverCodigoCuentaAsync(empresaId, "HONORARIOS_MEDICOS_POR_PAGAR", _mapping.HonorariosMedicosPorPagar), faltantes)
+            : null;
+
+        if (faltantes.Count > 0 || cuentaBanco == null || ctaCxcCashea == null)
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto para Momento 1 Cashea.",
+                Advertencia = "Cuentas faltantes: " + string.Join(", ", faltantes)
+            };
+        }
+
+        var detalles = new List<AsientoDetalle>();
+
+        if (montoNetoBancoBs > 0.005m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = cuentaBanco.Id, Debe = Math.Round(montoNetoBancoBs, 2), Haber = 0m, Referencia = referenciaLote });
+
+        if (montoAnticipoComisionTotal > 0.005m)
+        {
+            if (!tieneFacturaFiscal && !usarDevengo && ctaAnticipoCom != null)
+            {
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaAnticipoCom.Id, Debe = montoAnticipoComisionTotal, Haber = 0m, Referencia = referenciaLote });
+            }
+            else if (!tieneFacturaFiscal && usarDevengo)
+            {
+                if (montoComisionBaseBs > 0.005m && ctaGastoCom != null)
+                    detalles.Add(new AsientoDetalle { CuentaContableId = ctaGastoCom.Id, Debe = Math.Round(montoComisionBaseBs, 2), Haber = 0m, Referencia = referenciaLote });
+                if (montoIvaExcelBs > 0.005m && ctaIvaPorDoc != null)
+                    detalles.Add(new AsientoDetalle { CuentaContableId = ctaIvaPorDoc.Id, Debe = Math.Round(montoIvaExcelBs, 2), Haber = 0m, Referencia = referenciaLote });
+            }
+            else
+            {
+                if (montoComisionBaseBs > 0.005m && ctaGastoCom != null)
+                    detalles.Add(new AsientoDetalle { CuentaContableId = ctaGastoCom.Id, Debe = Math.Round(montoComisionBaseBs, 2), Haber = 0m, Referencia = referenciaLote });
+                var ctaIva = ctaIvaCred ?? ctaIvaExento;
+                if (montoIvaExcelBs > 0.005m && ctaIva != null)
+                    detalles.Add(new AsientoDetalle { CuentaContableId = ctaIva.Id, Debe = Math.Round(montoIvaExcelBs, 2), Haber = 0m, Referencia = referenciaLote });
+            }
+        }
+
+        if (montoFactoringBs > 0.005m && ctaFactoring != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaFactoring.Id, Debe = Math.Round(montoFactoringBs, 2), Haber = 0m, Referencia = referenciaLote });
+
+        // HABER: CxC Cashea (T0) + Diferencial Cambiario + Pasivo Provisional Retenciones
+        detalles.Add(new AsientoDetalle { CuentaContableId = ctaCxcCashea.Id, Debe = 0m, Haber = Math.Round(montoCxcHistoricoT0Bs, 2), Referencia = referenciaLote });
+        if (diferencialCxcBs > 0.005m && ctaDifIngreso != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaDifIngreso.Id, Debe = 0m, Haber = Math.Round(diferencialCxcBs, 2), Referencia = referenciaLote });
+        else if (diferencialCxcBs < -0.005m && ctaDifGasto != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaDifGasto.Id, Debe = Math.Round(Math.Abs(diferencialCxcBs), 2), Haber = 0m, Referencia = referenciaLote });
+
+        if (totalProvRetBs > 0.005m && ctaProvRet != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaProvRet.Id, Debe = 0m, Haber = totalProvRetBs, Referencia = referenciaLote });
+
+        if (registrarDiferencialTerceros && Math.Abs(diferencialTercerosBs) > 0.005m && ctaHonorarios != null)
+        {
+            var difAbs = Math.Round(Math.Abs(diferencialTercerosBs), 2);
+            if (diferencialTercerosBs > 0m && ctaDifGasto != null)
+            {
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaDifGasto.Id, Debe = difAbs, Haber = 0m, Referencia = referenciaLote });
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaHonorarios.Id, Debe = 0m, Haber = difAbs, Referencia = referenciaLote });
+            }
+            else if (diferencialTercerosBs < 0m && ctaDifIngreso != null)
+            {
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaHonorarios.Id, Debe = difAbs, Haber = 0m, Referencia = referenciaLote });
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaDifIngreso.Id, Debe = 0m, Haber = difAbs, Referencia = referenciaLote });
+            }
+        }
+
+        var diffRedondeo = Math.Round(detalles.Sum(d => d.Debe) - detalles.Sum(d => d.Haber), 2);
+        if (Math.Abs(diffRedondeo) >= 0.01m)
+        {
+            if (Math.Abs(diffRedondeo) > 1.00m)
+            {
+                return new MotorAsientosResponse
+                {
+                    Generada = false,
+                    Mensaje = $"Descuadre Momento 1 Cashea excede tolerancia ({diffRedondeo:0.00} Bs.)."
+                };
+            }
+            var ctaRedondeo = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaAjusteRedondeoCodigo, ctaGastoFallback, faltantes);
+            if (ctaRedondeo == null)
+                return new MotorAsientosResponse { Generada = false, Mensaje = "No existe cuenta de ajuste por redondeo." };
+
+            if (diffRedondeo > 0m)
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaRedondeo.Id, Debe = 0m, Haber = diffRedondeo, Referencia = "Redondeo" });
+            else
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaRedondeo.Id, Debe = Math.Abs(diffRedondeo), Haber = 0m, Referencia = "Redondeo" });
+        }
+
+        var periodo = await BuscarPeriodoAbiertoAsync(empresaId, fecha);
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = empresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fecha,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = detalles
+        });
+
+        var totalFinal = detalles.Sum(d => d.Debe);
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = totalFinal,
+            TotalHaber = totalFinal,
+            Mensaje = "Asiento Momento 1 Cashea generado."
+        };
+    }
+
+    /// <summary>
+    /// Momento 2 Cashea: cierra el Gasto Pagado por Anticipado (o devengo provisional)
+    /// y la Provisión de Retenciones contra la Factura Fiscal definitiva en Bs. y las
+    /// retenciones SENIAT 75% IVA / 2% ISLR, registrando diferencias operacionales.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoMomento2CasheaAsync(
+        int empresaId,
+        CasheaConfigEmpresa config,
+        string? politicaMomento1Aplicada,
+        decimal baseImponibleFacturaBs,
+        decimal ivaFacturaBs,
+        decimal montoAnticipoComisionBs,
+        decimal baseAnticipadaBs,
+        decimal ivaAnticipadoBs,
+        decimal montoProvRetIvaBs,
+        decimal montoProvRetIslrBs,
+        decimal retencionIvaSeniatBs,
+        decimal retencionIslrSeniatBs,
+        List<(string ConceptoCodigo, string Naturaleza, decimal MontoBs)> diferencias,
+        DateTime fechaFactura,
+        string referenciaFactura,
+        string concepto,
+        int usuarioId = 1)
+    {
+        var faltantes = new List<string>();
+        var ctaGastoFallback = await ResolverCodigoCuentaAsync(empresaId, "GASTOS", _mapping.Gastos);
+        var ctaIngFallback = await ResolverCodigoCuentaAsync(empresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas);
+
+        var ctaGastoComision = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaGastoComisionCodigo, ctaGastoFallback, faltantes);
+
+        var ctaIva = string.Equals(config.DestinoIvaComision, "CREDITO_FISCAL", StringComparison.OrdinalIgnoreCase)
+            ? await BuscarCuentaActivaAsync(empresaId, await ResolverCodigoCuentaAsync(empresaId, "IVA_CREDITO", _mapping.IvaCreditoFiscal), faltantes)
+            : await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaIvaGastoExentoCodigo, ctaGastoFallback, faltantes);
+
+        var provTotalBs = Math.Round(montoProvRetIvaBs + montoProvRetIslrBs, 2);
+        var ctaProvRet = provTotalBs > 0.005m
+            ? await BuscarCuentaOpcionalFallbackAsync(
+                empresaId, config.CuentaPasivoProvRetencionesCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "PROVEEDORES", _mapping.Proveedores), faltantes)
+            : null;
+
+        var usarDevengo = string.Equals(politicaMomento1Aplicada, "DEVENGO_PROVISIONAL", StringComparison.OrdinalIgnoreCase);
+        var ctaAnticipoCom = !usarDevengo && montoAnticipoComisionBs > 0.005m
+            ? await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaGastoAnticipadoComisionCodigo, ctaGastoFallback, faltantes)
+            : null;
+        var ctaIvaPorDoc = usarDevengo && ivaAnticipadoBs > 0.005m
+            ? await BuscarCuentaOpcionalFallbackAsync(
+                empresaId, config.CuentaIvaPorDocumentarCodigo,
+                await ResolverCodigoCuentaAsync(empresaId, "IVA_CREDITO", _mapping.IvaCreditoFiscal), faltantes)
+            : null;
+
+        var ctaIvaRet = retencionIvaSeniatBs > 0.005m
+            ? await BuscarCuentaActivaAsync(empresaId, await ResolverCodigoCuentaAsync(empresaId, "IVA_RETENCION", _mapping.IvaRetenidoPorEntregar), faltantes)
+            : null;
+        var ctaIslrRet = retencionIslrSeniatBs > 0.005m
+            ? await BuscarCuentaActivaAsync(empresaId, await ResolverCodigoCuentaAsync(empresaId, "ISLR_RETENCION", _mapping.IslrRetenidoPorPagar), faltantes)
+            : null;
+
+        if (faltantes.Count > 0 || ctaGastoComision == null || ctaIva == null)
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto para Momento 2 Cashea.",
+                Advertencia = "Cuentas faltantes: " + string.Join(", ", faltantes)
+            };
+        }
+
+        var detalles = new List<AsientoDetalle>();
+
+        // DEBE: Base Factura + IVA (Crédito o Exento) + Cierre Pasivo Provisional Retenciones
+        if (baseImponibleFacturaBs > 0.005m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaGastoComision.Id, Debe = Math.Round(baseImponibleFacturaBs, 2), Haber = 0m, Referencia = referenciaFactura });
+        if (ivaFacturaBs > 0.005m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaIva.Id, Debe = Math.Round(ivaFacturaBs, 2), Haber = 0m, Referencia = referenciaFactura });
+        if (provTotalBs > 0.005m && ctaProvRet != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaProvRet.Id, Debe = provTotalBs, Haber = 0m, Referencia = referenciaFactura });
+
+        // HABER: Cierre Anticipo (o Devengo) + Retenciones SENIAT 75% IVA / 2% ISLR
+        if (usarDevengo)
+        {
+            if (baseAnticipadaBs > 0.005m)
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaGastoComision.Id, Debe = 0m, Haber = Math.Round(baseAnticipadaBs, 2), Referencia = referenciaFactura });
+            if (ivaAnticipadoBs > 0.005m && ctaIvaPorDoc != null)
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaIvaPorDoc.Id, Debe = 0m, Haber = Math.Round(ivaAnticipadoBs, 2), Referencia = referenciaFactura });
+        }
+        else if (montoAnticipoComisionBs > 0.005m && ctaAnticipoCom != null)
+        {
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaAnticipoCom.Id, Debe = 0m, Haber = Math.Round(montoAnticipoComisionBs, 2), Referencia = referenciaFactura });
+        }
+
+        if (retencionIvaSeniatBs > 0.005m && ctaIvaRet != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaIvaRet.Id, Debe = 0m, Haber = Math.Round(retencionIvaSeniatBs, 2), Referencia = referenciaFactura });
+        if (retencionIslrSeniatBs > 0.005m && ctaIslrRet != null)
+            detalles.Add(new AsientoDetalle { CuentaContableId = ctaIslrRet.Id, Debe = 0m, Haber = Math.Round(retencionIslrSeniatBs, 2), Referencia = referenciaFactura });
+
+        // LÍNEAS DE CONCEPTOS OPERACIONALES (Diferencias)
+        foreach (var (codConcepto, nat, montoDif) in diferencias)
+        {
+            var montoAbs = Math.Round(Math.Abs(montoDif), 2);
+            if (montoAbs <= 0.005m) continue;
+
+            var codigoPref = codConcepto switch
+            {
+                "CASHEA_DIF_RET_IVA" => config.CuentaDifRetIvaCodigo,
+                "CASHEA_DIF_RET_ISLR" => config.CuentaDifRetIslrCodigo,
+                "CASHEA_DIF_REDONDEO_IVA" => config.CuentaDifRedondeoIvaCodigo,
+                "CASHEA_DIF_CAMBIO_FACTURA" => config.CuentaDifCambioFacturaCodigo,
+                _ => config.CuentaAjusteRedondeoCodigo
+            };
+
+            var conceptoOp = await _context.ConceptosOperacionales
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId && c.NombreConcepto == codConcepto)
+                .Select(c => c.CuentaContable)
+                .FirstOrDefaultAsync();
+
+            var ctaDif = await BuscarCuentaOpcionalFallbackAsync(
+                empresaId,
+                !string.IsNullOrWhiteSpace(conceptoOp) ? conceptoOp : codigoPref,
+                !string.IsNullOrWhiteSpace(config.CuentaAjusteRedondeoCodigo) ? config.CuentaAjusteRedondeoCodigo : (nat == "HABER" ? ctaIngFallback : ctaGastoFallback),
+                faltantes);
+
+            if (ctaDif == null)
+            {
+                return new MotorAsientosResponse
+                {
+                    Generada = false,
+                    Mensaje = $"No se encontró cuenta contable para {codConcepto}."
+                };
+            }
+
+            detalles.Add(new AsientoDetalle
+            {
+                CuentaContableId = ctaDif.Id,
+                Debe = nat == "DEBE" ? montoAbs : 0m,
+                Haber = nat == "HABER" ? montoAbs : 0m,
+                Referencia = codConcepto
+            });
+        }
+
+        var sumD = detalles.Sum(d => d.Debe);
+        var sumH = detalles.Sum(d => d.Haber);
+        var diffFinal = Math.Round(sumD - sumH, 2);
+        if (Math.Abs(diffFinal) >= 0.01m)
+        {
+            var ctaRed = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaAjusteRedondeoCodigo, ctaGastoFallback, faltantes);
+            if (ctaRed == null)
+                return new MotorAsientosResponse { Generada = false, Mensaje = $"Descuadre Momento 2 ({diffFinal:0.00} Bs.)." };
+
+            if (diffFinal > 0m)
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaRed.Id, Debe = 0m, Haber = diffFinal, Referencia = "Redondeo" });
+            else
+                detalles.Add(new AsientoDetalle { CuentaContableId = ctaRed.Id, Debe = Math.Abs(diffFinal), Haber = 0m, Referencia = "Redondeo" });
+        }
+
+        var periodo = await BuscarPeriodoAbiertoAsync(empresaId, fechaFactura);
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = empresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fechaFactura,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = detalles
+        });
+
+        var totalFinal = detalles.Sum(d => d.Debe);
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = totalFinal,
+            TotalHaber = totalFinal,
+            Mensaje = "Asiento Momento 2 (Cierre Fiscal Factura Cashea) generado."
+        };
+    }
+
+    /// <summary>
+    /// Momento 2B Cashea: cierra el Gasto Pagado por Anticipado — Factoring al
+    /// recibir el Certificado Bursátil de la Casa de Bolsa.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoMomento2BCertificadoAsync(
+        int empresaId,
+        CasheaConfigEmpresa config,
+        decimal montoFactoringBs,
+        DateTime fechaCertificado,
+        string soporteCasaBolsa,
+        string concepto,
+        int usuarioId = 1)
+    {
+        montoFactoringBs = Math.Round(Math.Abs(montoFactoringBs), 2);
+        if (montoFactoringBs <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Sin monto de factoring que cerrar." };
+
+        var faltantes = new List<string>();
+        var ctaGastoFallback = await ResolverCodigoCuentaAsync(empresaId, "GASTOS", _mapping.Gastos);
+        var ctaGastoFactoring = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaGastoFactoringCodigo, ctaGastoFallback, faltantes);
+        var ctaAnticipoFactoring = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaGastoAnticipadoFactoringCodigo, ctaGastoFallback, faltantes);
+
+        if (faltantes.Count > 0 || ctaGastoFactoring == null || ctaAnticipoFactoring == null)
+        {
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto para cierre de Certificado Bursátil.",
+                Advertencia = "Cuentas faltantes: " + string.Join(", ", faltantes)
+            };
+        }
+
+        var periodo = await BuscarPeriodoAbiertoAsync(empresaId, fechaCertificado);
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = empresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fechaCertificado,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = new List<AsientoDetalle>
+            {
+                new() { CuentaContableId = ctaGastoFactoring.Id, Debe = montoFactoringBs, Haber = 0m, Referencia = soporteCasaBolsa },
+                new() { CuentaContableId = ctaAnticipoFactoring.Id, Debe = 0m, Haber = montoFactoringBs, Referencia = soporteCasaBolsa }
+            }
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = montoFactoringBs,
+            TotalHaber = montoFactoringBs,
+            Mensaje = "Asiento Momento 2B (Certificado Bursátil Factoring) generado."
+        };
+    }
+
+    /// <summary>
     /// Revaluación VEN-NIF de cierre mensual para órdenes Cashea abiertas en tránsito.
     /// </summary>
     public async Task<MotorAsientosResponse> GenerarAsientoRevaluacionCasheaAsync(

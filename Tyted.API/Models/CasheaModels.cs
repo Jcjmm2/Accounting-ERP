@@ -64,6 +64,48 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18, 4)")]
         public decimal PorcentajeRetencionIva { get; set; } = 75m;
 
+        // --- REFACTORIZACIÓN 3 MOMENTOS: POLÍTICAS, TRANSITORIAS, UMBRAL Y DIFERENCIAS ---
+        /// <summary>ANTICIPADO_BRUTO | DEVENGO_PROVISIONAL</summary>
+        [Required, StringLength(30)]
+        public string PoliticaMomento1 { get; set; } = "ANTICIPADO_BRUTO";
+
+        /// <summary>GASTO_COSTO_EXENTO | CREDITO_FISCAL</summary>
+        [Required, StringLength(30)]
+        public string DestinoIvaComision { get; set; } = "GASTO_COSTO_EXENTO";
+
+        [StringLength(30)]
+        public string CuentaGastoAnticipadoComisionCodigo { get; set; } = "1.1.4.03";
+
+        [StringLength(30)]
+        public string CuentaGastoAnticipadoFactoringCodigo { get; set; } = "1.1.4.04";
+
+        [StringLength(30)]
+        public string CuentaIvaPorDocumentarCodigo { get; set; } = "1.1.5.04";
+
+        [StringLength(30)]
+        public string CuentaPasivoProvRetencionesCodigo { get; set; } = "2.1.5.02";
+
+        [StringLength(30)]
+        public string CuentaIvaGastoExentoCodigo { get; set; } = "5.1.2.07";
+
+        [Column(TypeName = "decimal(5, 2)")]
+        public decimal UmbralDifPorcentaje { get; set; } = 1.00m;
+
+        [Column(TypeName = "decimal(10, 2)")]
+        public decimal UmbralDifMontoUSD { get; set; } = 0.50m;
+
+        [StringLength(30)]
+        public string CuentaDifRetIvaCodigo { get; set; } = "5.2.1.03";
+
+        [StringLength(30)]
+        public string CuentaDifRetIslrCodigo { get; set; } = "5.2.1.04";
+
+        [StringLength(30)]
+        public string CuentaDifRedondeoIvaCodigo { get; set; } = "5.2.1.05";
+
+        [StringLength(30)]
+        public string CuentaDifCambioFacturaCodigo { get; set; } = "5.2.1.06";
+
         public bool Activa { get; set; } = true;
     }
 
@@ -282,13 +324,68 @@ namespace Tyted.API.Models
         public int? MovimientoBancarioId { get; set; }
         public int? CuentaReintegroId { get; set; }
 
-        /// <summary>LIQUIDADO | ANULADO</summary>
-        [Required, StringLength(20)]
-        public string Estado { get; set; } = "LIQUIDADO";
+        /// <summary>BORRADOR_EXCEL | CONCILIADO_USUARIO | LIQUIDADO_PENDIENTE_FISCAL | CERRADO_FISCAL | LIQUIDADO | ANULADO</summary>
+        [Required, StringLength(35)]
+        public string Estado { get; set; } = "CERRADO_FISCAL";
+
+        public DateTime? FechaInicioPeriodo { get; set; }
+        public DateTime? FechaFinPeriodo { get; set; }
+
+        public bool TieneFacturaFiscal { get; set; } = false;
+        public bool TieneCertificadoBursatil { get; set; } = false;
+
+        [StringLength(30)]
+        public string? PoliticaMomento1Aplicada { get; set; }
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoAnticipoComisionBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoAnticipoFactoringBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoPasivoProvRetIvaBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoPasivoProvRetIslrBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoAjustesCancelacionesUSD { get; set; }
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoCuponesUSD { get; set; }
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoErroresBancariosUSD { get; set; }
+
+        // --- Momento 2: Cierre Fiscal Factura Cashea ---
+        public DateTime? FechaFacturaCashea { get; set; }
+
+        [Column(TypeName = "decimal(18, 6)")]
+        public decimal? TasaFacturaCasheaBCV { get; set; }
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal BaseImponibleFacturaBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal IvaFacturaBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal RetencionIvaSeniatBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal RetencionIslrSeniatBs { get; set; }
+
+        public int? AsientoCierreFiscalId { get; set; }
+
+        // --- Momento 2B: Cierre Certificado Bursátil ---
+        public DateTime? FechaCertificadoBursatil { get; set; }
+        public int? AsientoFactoringId { get; set; }
 
         public int UsuarioId { get; set; } = 1;
 
         public ICollection<LoteCasheaDetalle> Detalles { get; set; } = new List<LoteCasheaDetalle>();
+        public ICollection<CasheaLoteDiferencia> Diferencias { get; set; } = new List<CasheaLoteDiferencia>();
     }
 
     public class LoteCasheaDetalle
@@ -334,5 +431,41 @@ namespace Tyted.API.Models
 
         [StringLength(250)]
         public string? Notas { get; set; }
+    }
+
+    /// <summary>
+    /// Auditoría de diferencias operacionales registradas al cerrar la factura fiscal
+    /// Cashea en Momento 2 (por redondeo IVA, diferencia retenciones o variación de tasa).
+    /// </summary>
+    public class CasheaLoteDiferencia
+    {
+        [Key]
+        public int Id { get; set; }
+
+        [Required]
+        public int CasheaLoteId { get; set; }
+
+        [ForeignKey(nameof(CasheaLoteId))]
+        public LoteLiquidacionCashea? Lote { get; set; }
+
+        /// <summary>CASHEA_DIF_RET_IVA | CASHEA_DIF_RET_ISLR | CASHEA_DIF_REDONDEO_IVA | CASHEA_DIF_CAMBIO_FACTURA</summary>
+        [Required, StringLength(40)]
+        public string ConceptoCodigo { get; set; } = string.Empty;
+
+        /// <summary>DEBE | HABER</summary>
+        [Required, StringLength(10)]
+        public string Naturaleza { get; set; } = "HABER";
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoBs { get; set; }
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal EquivalenteUSD { get; set; }
+
+        public bool SuperoUmbral { get; set; }
+
+        public int? ConfirmadoPorUsuarioId { get; set; }
+
+        public DateTime FechaRegistro { get; set; } = DateTime.Now;
     }
 }
