@@ -9,6 +9,7 @@ import {
 } from './reportesLibrosFiscal';
 import SelectorPeriodoDoc from './SelectorPeriodoDoc';
 import ModalMaquinasFiscales from './ModalMaquinasFiscales';
+import ModalRetencionIvaRecibida from './ModalRetencionIvaRecibida';
 import {
   barraPieFormulario,
   botonIconoInline,
@@ -192,6 +193,9 @@ export default function RegistroVentasFiscal() {
 
   // --- RESUMEN DE VENTAS DE LA MÁQUINA FISCAL (cierre Z, Libro SENIAT) ---
   const [resumenes, setResumenes] = useState([]);
+  // --- RETENCIONES DE IVA RECIBIDAS DE CLIENTES (Libro de Ventas SENIAT) ---
+  const [retencionesRecibidas, setRetencionesRecibidas] = useState([]);
+  const [modalRetencion, setModalRetencion] = useState({ abierta: false, venta: null });
   const [mostrarResumen, setMostrarResumen] = useState(false);
   const [guardandoResumen, setGuardandoResumen] = useState(false);
   const [contabilizarResumenAuto, setContabilizarResumenAuto] = useState(true);
@@ -260,6 +264,7 @@ export default function RegistroVentasFiscal() {
     if (!empresaId || !fechaInicio || !fechaFin) {
       setVentas([]);
       setResumenes([]);
+      setRetencionesRecibidas([]);
       return;
     }
     setCargando(true);
@@ -274,6 +279,13 @@ export default function RegistroVentasFiscal() {
       } catch (errorRes) {
         console.warn('Error cargando los resúmenes de ventas:', errorRes);
         setResumenes([]);
+      }
+      try {
+        const rets = await fiscalApi.getRetencionesIvaRecibidas({ fechaInicio, fechaFin, empresaId });
+        setRetencionesRecibidas(Array.isArray(rets) ? rets : (rets?.$values || []));
+      } catch (errorRet) {
+        console.warn('Error cargando retenciones de IVA recibidas:', errorRet);
+        setRetencionesRecibidas([]);
       }
     } catch (error) {
       console.error('Error cargando el Libro de Ventas:', error);
@@ -336,6 +348,10 @@ export default function RegistroVentasFiscal() {
     return acc;
   }, { documentos: 0, exento: 0, baseGravada: 0, iva: 0, total: 0, anuladas: 0 });
 
+  const totalesRetenciones = retencionesRecibidas
+    .filter((r) => String(r.estado || 'Vigente').toLowerCase() !== 'anulada')
+    .reduce((s, r) => s + Number(r.montoTotalRetenidoBs ?? 0), 0);
+
   const totalesLibro = {
     documentos: totales.documentos + totalesResumen.documentos,
     exento: totales.exento + totalesResumen.exento,
@@ -343,14 +359,37 @@ export default function RegistroVentasFiscal() {
     iva: totales.iva + totalesResumen.iva,
     total: totales.total + totalesResumen.total,
     terceros: totales.terceros,
+    ivaRetenido: totalesRetenciones,
     anuladas: totales.anuladas + totalesResumen.anuladas
   };
 
-  // Documentos del libro fusionados y ordenados por fecha: facturas (Ventas) +
-  // resúmenes de la máquina fiscal (cierre Z).
+  const filasRetencionConsultas = retencionesRecibidas.flatMap((ret) => {
+    const dets = ret?.detalles?.$values || ret?.detalles || [];
+    if (dets.length === 0) return [{ esResumen: false, esRetencion: true, dato: { retencion: ret, detalle: {}, fecha: ret.fechaRecepcion || ret.fechaComprobante } }];
+    return dets.map((det) => ({
+      esResumen: false,
+      esRetencion: true,
+      dato: {
+        retencion: ret,
+        detalle: det,
+        fecha: ret.fechaRecepcion || ret.fechaComprobante
+      }
+    }));
+  });
+
+  // Documentos del libro fusionados: facturas + resúmenes Z + retenciones IVA recibidas.
   const documentosLibro = [
-    ...ventas.map((v) => ({ esResumen: false, dato: v })),
-    ...resumenes.map((r) => ({ esResumen: true, dato: r }))
+    ...ventas.map((v) => ({ esResumen: false, esRetencion: false, dato: v })),
+    ...resumenes.map((r) => ({ esResumen: true, esRetencion: false, dato: r }))
+  ].sort((a, b) => {
+    const fa = new Date(a.dato.fechaVenta || a.dato.fecha).getTime();
+    const fb = new Date(b.dato.fechaVenta || b.dato.fecha).getTime();
+    return fb - fa;
+  });
+
+  const documentosConsultas = [
+    ...documentosLibro,
+    ...filasRetencionConsultas
   ].sort((a, b) => {
     const fa = new Date(a.dato.fechaVenta || a.dato.fecha).getTime();
     const fb = new Date(b.dato.fechaVenta || b.dato.fecha).getTime();
@@ -447,6 +486,49 @@ export default function RegistroVentasFiscal() {
     } catch (error) {
       console.error('Error actualizando resumen Z:', error);
       alert(`❌ No se pudo actualizar el resumen Z:\n${mensajeErrorApi(error)}`);
+    }
+  };
+
+  const abrirModalRetencionRecibida = async (venta = null) => {
+    await cargarClientesEmpresa();
+    setModalRetencion({ abierta: true, venta });
+  };
+
+  const contabilizarRetencionRecibida = async (ret) => {
+    const clave = ret.cuentaContrapartidaClave || 'CXC_CLIENTES';
+    const confirmado = window.confirm(
+      `¿Contabilizar el comprobante de retención ${ret.numeroComprobante} por Bs. ${fmt(ret.montoTotalRetenidoBs)}?\n\n` +
+      `Asiento: Debe IVA_RETENIDO_CLIENTES | Haber ${clave}. Idempotente.`
+    );
+    if (!confirmado) return;
+    setProcesandoId(`RET${ret.id}`);
+    try {
+      const r = await fiscalApi.contabilizarRetencionIvaRecibida(ret.id, clave);
+      if (r.generada) {
+        alert(`✅ Comprobante ${r.numeroComprobante} generado.\nDebe/Haber: ${fmt(r.totalDebe)} Bs.`);
+      } else {
+        alert(`⚠️ ${r.mensaje || 'No se generó el comprobante.'}\n${r.advertencia || ''}${guiaCuentasBase(r.advertencia)}`);
+      }
+      await cargarVentas();
+    } catch (error) {
+      alert(`❌ No se pudo contabilizar la retención:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setProcesandoId(null);
+    }
+  };
+
+  const anularRetencionRecibida = async (ret) => {
+    const motivo = window.prompt(`Motivo para anular la retención ${ret.numeroComprobante} (se reversará el asiento si está contabilizada):`, 'Error en comprobante');
+    if (motivo === null) return;
+    setProcesandoId(`RET${ret.id}`);
+    try {
+      await fiscalApi.anularRetencionIvaRecibida(ret.id, motivo);
+      alert('✅ Retención de IVA recibida anulada.');
+      await cargarVentas();
+    } catch (error) {
+      alert(`❌ No se pudo anular la retención:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setProcesandoId(null);
     }
   };
 
@@ -1078,7 +1160,8 @@ export default function RegistroVentasFiscal() {
     empresa: empresaActiva,
     periodo: periodoActivo,
     totales: totalesLibro,
-    documentos: documentosLibro
+    documentos: documentosLibro,
+    retencionesRecibidas
   });
 
   const hayContexto = Boolean(empresaId && fechaInicio && fechaFin);
@@ -1097,6 +1180,19 @@ export default function RegistroVentasFiscal() {
               aplicarMaquinaAlFormulario(serialGuardado, listaActualizada);
             }
           }}
+        />
+      )}
+
+      {/* Modal de Retención de IVA Recibida de Cliente */}
+      {modalRetencion.abierta && (
+        <ModalRetencionIvaRecibida
+          empresaId={empresaId}
+          periodoActivo={periodoActivo}
+          clientes={clientes}
+          ventaInicial={modalRetencion.venta}
+          onClose={() => setModalRetencion({ abierta: false, venta: null })}
+          onGuardado={cargarVentas}
+          guiaCuentasBase={guiaCuentasBase}
         />
       )}
 
@@ -1165,6 +1261,18 @@ export default function RegistroVentasFiscal() {
             title="Registrar el resumen de ventas de la máquina fiscal (N° Z + rango de facturas)"
           >
             📋 Resumen de ventas
+          </button>
+          <button
+            onClick={() => abrirModalRetencionRecibida(null)}
+            disabled={!hayContexto || cargando}
+            style={{
+              background: '#0284c7', color: '#fff', border: 'none', borderRadius: '8px',
+              padding: '10px 16px', cursor: hayContexto && !cargando ? 'pointer' : 'not-allowed',
+              fontWeight: 'bold', opacity: hayContexto ? 1 : 0.5
+            }}
+            title="Registrar un comprobante de retención de IVA recibido de cliente (soporta facturas actuales o de períodos anteriores)"
+          >
+            🧾 Retención IVA Recibida
           </button>
           <button
             onClick={alternarConsultas}
@@ -1934,6 +2042,7 @@ export default function RegistroVentasFiscal() {
               { etiqueta: 'Base Gravada (Bs.)', valor: totalesLibro.baseGravada, color: '#34d399' },
               { etiqueta: 'IVA Débito Fiscal (Bs.)', valor: totalesLibro.iva, color: '#fbbf24' },
               { etiqueta: 'Total Ventas (Bs.)', valor: totalesLibro.total, color: '#fff' },
+              { etiqueta: 'IVA Retenido Clientes (Bs.)', valor: totalesLibro.ivaRetenido, color: '#38bdf8' },
               { etiqueta: 'Ventas por Cuenta de Terceros (Bs.)', valor: totalesLibro.terceros, color: '#c4b5fd' },
               { etiqueta: 'Anuladas', valor: totalesLibro.anuladas, color: '#f87171' }
             ].map((c) => (
@@ -1948,9 +2057,9 @@ export default function RegistroVentasFiscal() {
 
           {cargando ? (
             <div style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>⏳ Cargando Libro de Ventas…</div>
-          ) : documentosLibro.length === 0 ? (
+          ) : documentosConsultas.length === 0 ? (
             <div style={{ background: '#0f172a', border: '1px dashed #475569', padding: '30px', textAlign: 'center', borderRadius: '12px', color: '#94a3b8' }}>
-              No hay facturas ni resúmenes de ventas registrados en el periodo seleccionado.
+              No hay facturas, resúmenes ni retenciones registrados en el periodo seleccionado.
             </div>
           ) : (
             <div style={{ background: '#111827', borderRadius: '12px', overflowX: 'auto', border: '1px solid #334155' }}>
@@ -1962,18 +2071,92 @@ export default function RegistroVentasFiscal() {
                     <th style={thStyle}>N° Factura</th>
                     <th style={thStyle}>Cliente (RIF)</th>
                     <th style={thStyle}>N° Control</th>
-                    <th style={thStyle}>N° Z</th>
-                    <th style={thStyle}>Rango (Desde – Hasta)</th>
+                    <th style={thStyle}>N° Z / Rango</th>
+                    <th style={thStyle}>Comp. Ret. / Fact. Afectada</th>
                     <th style={{ ...thStyle, textAlign: 'right' }}>Exento (Bs.)</th>
                     <th style={{ ...thStyle, textAlign: 'right' }}>Base Gravada (Bs.)</th>
                     <th style={{ ...thStyle, textAlign: 'right' }}>IVA (Bs.)</th>
                     <th style={{ ...thStyle, textAlign: 'right' }}>Total (Bs.)</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>IVA Ret. (Bs.)</th>
                     <th style={thStyle}>Comprobante</th>
                     <th style={{ ...thStyle, textAlign: 'center' }}>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {documentosLibro.map(({ esResumen, dato: doc }) => {
+                  {documentosConsultas.map(({ esResumen, esRetencion, dato: doc }, idxRow) => {
+                    // --- FILA: RETENCIÓN DE IVA RECIBIDA DE CLIENTE (movimiento independiente Tipo 01) ---
+                    if (esRetencion) {
+                      const ret = doc.retencion || {};
+                      const det = doc.detalle || {};
+                      const cli = ret.cliente || {};
+                      const anulada = String(ret.estado || '').toLowerCase() === 'anulada';
+                      return (
+                        <tr key={`ret-${ret.id}-${det.id || idxRow}`} style={{ background: anulada ? '#2d1215' : '#0b2239', opacity: anulada ? 0.65 : 1 }}>
+                          <td style={tdStyle}>{formatearFecha(ret.fechaRecepcion || ret.fechaComprobante)}</td>
+                          <td style={tdStyle}>
+                            <span style={{ background: '#0369a1', color: '#e0f2fe', padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                              {ret.tipoTransaccion || '01'}
+                            </span>
+                          </td>
+                          <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#38bdf8' }}>
+                            RET. IVA
+                            {anulada && <span style={{ color: '#f87171', marginLeft: '6px', fontSize: '0.7rem' }}>ANULADA</span>}
+                          </td>
+                          <td style={tdStyle}>
+                            <b>{cli.nombre || '—'}</b>
+                            <span style={{ display: 'block', color: '#94a3b8', fontSize: '0.75rem' }}>{cli.rif || 'S/RIF'}</span>
+                          </td>
+                          <td style={{ ...tdStyle, color: '#64748b' }}>—</td>
+                          <td style={{ ...tdStyle, color: '#64748b' }}>—</td>
+                          <td style={{ ...tdStyle, fontFamily: 'monospace', fontSize: '0.78rem' }}>
+                            <b style={{ color: '#38bdf8' }}>{ret.numeroComprobante}</b>
+                            <span style={{ display: 'block', color: '#94a3b8' }}>
+                              Afecta Fact.: {det.numeroFacturaAfectada || '—'} · Comp: {formatearFecha(ret.fechaComprobante)}
+                            </span>
+                          </td>
+                          <td style={{ ...tdStyle, textAlign: 'right', color: '#64748b' }}>{fmt(0)}</td>
+                          <td style={{ ...tdStyle, textAlign: 'right', color: '#64748b' }}>{fmt(0)}</td>
+                          <td style={{ ...tdStyle, textAlign: 'right', color: '#64748b' }}>{fmt(0)}</td>
+                          <td style={{ ...tdStyle, textAlign: 'right', color: '#64748b' }}>{fmt(0)}</td>
+                          <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold', color: '#38bdf8' }}>
+                            {fmt(det.ivaRetenidoBs ?? ret.montoTotalRetenidoBs)}
+                          </td>
+                          <td style={tdStyle}>
+                            {ret.asientoContableId
+                              ? <span style={{ color: '#34d399', fontWeight: 'bold' }}>✅ Asiento #{ret.asientoContableId}</span>
+                              : <span style={{ color: '#64748b' }}>— sin comprobante</span>}
+                          </td>
+                          <td style={{ ...tdStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>
+                            {!anulada && (
+                              <>
+                                <button
+                                  onClick={() => contabilizarRetencionRecibida(ret)}
+                                  disabled={Boolean(ret.asientoContableId) || procesandoId !== null}
+                                  title={ret.asientoContableId ? 'Ya tiene comprobante (no se duplica)' : 'Contabilizar retención (Debe IVA_RETENIDO_CLIENTES | Haber CxC/Caja)'}
+                                  style={{
+                                    background: ret.asientoContableId ? '#064e3b' : '#7c3aed', color: '#fff', border: 'none',
+                                    borderRadius: '5px', padding: '5px 9px', marginRight: '6px',
+                                    cursor: ret.asientoContableId || procesandoId !== null ? 'not-allowed' : 'pointer',
+                                    opacity: ret.asientoContableId ? 0.45 : 1
+                                  }}
+                                >
+                                  {procesandoId === `RET${ret.id}` ? '⏳' : '🧾'}
+                                </button>
+                                <button
+                                  onClick={() => anularRetencionRecibida(ret)}
+                                  disabled={procesandoId !== null}
+                                  title="Anular retención de IVA recibida"
+                                  style={{ background: '#991b1b', color: '#fecaca', border: 'none', borderRadius: '5px', padding: '5px 8px', cursor: 'pointer' }}
+                                >
+                                  🚫
+                                </button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    }
+
                     // --- FILA: RESUMEN DE VENTAS DE LA MÁQUINA FISCAL (cierre Z) ---
                     if (esResumen) {
                       const editandoRes = editandoResumenId === doc.id;
@@ -2027,40 +2210,47 @@ export default function RegistroVentasFiscal() {
                           <td style={{ ...tdStyle, fontFamily: 'monospace' }}>{doc.numeroControlMaquina}</td>
                           <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#a78bfa', fontWeight: 'bold' }}>
                             {editandoRes ? (
-                              <input
-                                type="text"
-                                value={formResumenEdit.numeroZ}
-                                onChange={(e) => setFormResumenEdit({ ...formResumenEdit, numeroZ: e.target.value })}
-                                maxLength={10}
-                                style={{ ...inputChico, width: '75px', fontFamily: 'monospace' }}
-                              />
-                            ) : doc.numeroZ}
-                          </td>
-                          <td style={{ ...tdStyle, fontFamily: 'monospace' }}>
-                            {editandoRes ? (
-                              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                                 <input
                                   type="text"
-                                  value={formResumenEdit.facturaDesde}
-                                  onChange={(e) => setFormResumenEdit({ ...formResumenEdit, facturaDesde: e.target.value })}
-                                  maxLength={20}
-                                  style={{ ...inputChico, width: '90px', fontFamily: 'monospace' }}
+                                  value={formResumenEdit.numeroZ}
+                                  onChange={(e) => setFormResumenEdit({ ...formResumenEdit, numeroZ: e.target.value })}
+                                  maxLength={10}
+                                  style={{ ...inputChico, width: '75px', fontFamily: 'monospace' }}
                                 />
-                                <span>–</span>
-                                <input
-                                  type="text"
-                                  value={formResumenEdit.facturaHasta}
-                                  onChange={(e) => setFormResumenEdit({ ...formResumenEdit, facturaHasta: e.target.value })}
-                                  maxLength={20}
-                                  style={{ ...inputChico, width: '90px', fontFamily: 'monospace' }}
-                                />
+                                <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                  <input
+                                    type="text"
+                                    value={formResumenEdit.facturaDesde}
+                                    onChange={(e) => setFormResumenEdit({ ...formResumenEdit, facturaDesde: e.target.value })}
+                                    maxLength={20}
+                                    style={{ ...inputChico, width: '80px', fontFamily: 'monospace' }}
+                                  />
+                                  <span>–</span>
+                                  <input
+                                    type="text"
+                                    value={formResumenEdit.facturaHasta}
+                                    onChange={(e) => setFormResumenEdit({ ...formResumenEdit, facturaHasta: e.target.value })}
+                                    maxLength={20}
+                                    style={{ ...inputChico, width: '80px', fontFamily: 'monospace' }}
+                                  />
+                                </div>
                               </div>
-                            ) : `${doc.facturaDesde} – ${doc.facturaHasta}`}
+                            ) : (
+                              <>
+                                <span>Z {doc.numeroZ}</span>
+                                <span style={{ display: 'block', color: '#94a3b8', fontSize: '0.75rem', fontWeight: 'normal' }}>
+                                  {doc.facturaDesde} – {doc.facturaHasta}
+                                </span>
+                              </>
+                            )}
                           </td>
+                          <td style={{ ...tdStyle, color: '#64748b' }}>—</td>
                           <td style={{ ...tdStyle, textAlign: 'right' }}>{fmt(doc.exento)}</td>
                           <td style={{ ...tdStyle, textAlign: 'right' }}>{fmt(doc.baseGravada)}</td>
                           <td style={{ ...tdStyle, textAlign: 'right', color: '#fbbf24' }}>{fmt(doc.iva)}</td>
                           <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold' }}>{fmt(doc.total)}</td>
+                          <td style={{ ...tdStyle, textAlign: 'right', color: '#64748b' }}>{fmt(0)}</td>
                           <td style={tdStyle}>
                             {esResumenCero
                               ? <span style={{ color: '#38bdf8', fontSize: '0.78rem' }}>— sin movimiento (Z=0)</span>
@@ -2167,13 +2357,14 @@ export default function RegistroVentasFiscal() {
                             />
                           ) : (v.numeroControl || '—')}
                         </td>
-                        {/* N° Z y rango de facturas: propios de los resúmenes de la máquina fiscal */}
+                        {/* N° Z / rango y retención: en filas de venta siempre van vacías */}
                         <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#64748b' }}>—</td>
                         <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#64748b' }}>—</td>
                         <td style={{ ...tdStyle, textAlign: 'right' }}>{fmt(d.exento)}</td>
                         <td style={{ ...tdStyle, textAlign: 'right' }}>{fmt(d.baseGravada)}</td>
                         <td style={{ ...tdStyle, textAlign: 'right', color: '#fbbf24' }}>{fmt(d.iva)}</td>
                         <td style={{ ...tdStyle, textAlign: 'right', fontWeight: 'bold' }}>{fmt(d.total)}</td>
+                        <td style={{ ...tdStyle, textAlign: 'right', color: '#64748b' }}>{fmt(0)}</td>
                         <td style={tdStyle}>
                           {v.asientoContableId
                             ? <span style={{ color: '#34d399', fontWeight: 'bold' }}>✅ Asiento #{v.asientoContableId}</span>
@@ -2194,6 +2385,16 @@ export default function RegistroVentasFiscal() {
                               >
                                 ✏️
                               </button>
+                              {!v.isAnulada && (
+                                <button
+                                  onClick={() => abrirModalRetencionRecibida(v)}
+                                  disabled={procesandoId !== null}
+                                  title="Registrar retención de IVA recibida sobre esta factura"
+                                  style={{ background: '#0284c7', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 8px', cursor: 'pointer', marginRight: '6px', fontSize: '0.75rem', fontWeight: 'bold' }}
+                                >
+                                  🧾 Ret.
+                                </button>
+                              )}
                               <button
                                 onClick={() => contabilizar(v)}
                                 disabled={v.isAnulada || procesandoId !== null}

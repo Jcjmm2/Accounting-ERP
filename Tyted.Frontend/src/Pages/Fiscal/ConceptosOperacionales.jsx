@@ -35,7 +35,8 @@ const CLAVES_SISTEMA = [
   { clave: 'INGRESOS_VENTAS', etiqueta: 'INGRESOS_VENTAS — Ingresos por Ventas (Haber de fallback sin concepto)' },
   { clave: 'COMPRAS', etiqueta: 'COMPRAS — Compras (Debe en compras de mercancía)' },
   { clave: 'GASTOS', etiqueta: 'GASTOS — Gastos (Debe en gastos y compras de servicio)' },
-  { clave: 'PROVEEDORES', etiqueta: 'PROVEEDORES — Proveedores (Haber en compras a crédito)' }
+  { clave: 'PROVEEDORES', etiqueta: 'PROVEEDORES — Proveedores (Haber en compras a crédito)' },
+  { clave: 'IVA_RETENIDO_CLIENTES', etiqueta: 'IVA_RETENIDO_CLIENTES — IVA Retenido por Clientes / Anticipo IVA Retenido (Activo 1.1.x)' }
 ];
 
 const inputChico = {
@@ -489,7 +490,7 @@ export default function ConceptosOperacionales() {
               utiliza para las contrapartidas fijas de los asientos de ventas, resúmenes Z, compras y gastos.
               <br />
               Claves disponibles: <b>CAJA_PRINCIPAL</b>, <b>CXC_CLIENTES</b>, <b>IVA_DEBITO</b>, <b>IVA_CREDITO</b>,{' '}
-              <b>INGRESOS_VENTAS</b>, <b>COMPRAS</b>, <b>GASTOS</b>, <b>PROVEEDORES</b>.
+              <b>INGRESOS_VENTAS</b>, <b>COMPRAS</b>, <b>GASTOS</b>, <b>PROVEEDORES</b>, <b>IVA_RETENIDO_CLIENTES</b>.
               <br />
               Si una clave no está configurada, el motor usa el mapping global por defecto (appsettings); si se
               configura aquí, manda la cuenta que usted elija para esta empresa.

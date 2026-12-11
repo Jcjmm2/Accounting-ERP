@@ -11,5 +11,14 @@ namespace Tyted.API.DTOs
         public int? CuentaBancariaId { get; set; }
         public string? Referencia { get; set; }
         public decimal? TasaDeCambio { get; set; }
+
+        // --- Retención de IVA recibida del cliente/aseguradora (ERP_CLINICA) ---
+        public bool TieneRetencionIva { get; set; } = false;
+        public string? NumeroComprobanteRetencion { get; set; }
+        public DateTime? FechaComprobanteRetencion { get; set; }
+        public DateTime? FechaRecepcionRetencion { get; set; }
+        public int? PorcentajeRetencionIva { get; set; }
+        public decimal? MontoRetencionIvaBs { get; set; }
+        public decimal? MontoRetencionIvaUSD { get; set; }
     }
 }

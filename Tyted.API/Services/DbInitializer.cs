@@ -417,7 +417,8 @@ namespace Tyted.API.Services
             var cuentasBase = new (string Codigo, string Nombre, string Tipo, string Naturaleza)[]
             {
                 ("2.1.4.01", "Anticipos de Pacientes / Clientes", "Pasivo", "C"),
-                ("1.1.4.02", "Anticipo ISLR Retenido POS por Compensar", "Activo", "D")
+                ("1.1.4.02", "Anticipo ISLR Retenido POS por Compensar", "Activo", "D"),
+                ("1.1.5.03", "IVA Retenido por Clientes / Anticipo IVA Retenido", "Activo", "D")
             };
 
             foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
@@ -487,6 +488,7 @@ namespace Tyted.API.Services
                 // asientos de retención (ISLR al emitir) y de pago de facturas
                 // (IVA retenido «al momento del pago»).
                 ("IVA_RETENCION", "SISTEMA", "2.1.5.01"),
+                ("IVA_RETENIDO_CLIENTES", "SISTEMA", "1.1.5.03"),
                 ("HONORARIOS_MEDICOS_POR_PAGAR", "SISTEMA", "2.1.1.1.08"),
                 ("ANTICIPOS_PACIENTES", "SISTEMA", "2.1.4.01"),
                 ("RETENCION_ISLR_POS", "SISTEMA", "1.1.4.02"),

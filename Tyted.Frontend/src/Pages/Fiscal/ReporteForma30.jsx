@@ -43,6 +43,7 @@ export default function ReporteForma30() {
   const [compras, setCompras] = useState([]);
   const [gastos, setGastos] = useState([]);
   const [retenciones, setRetenciones] = useState([]);
+  const [retencionesRecibidas, setRetencionesRecibidas] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [aviso, setAviso] = useState('');
   const [inputs, setInputs] = useState({ item48: '', item20: '', item38: '', item66: '' });
@@ -53,7 +54,7 @@ export default function ReporteForma30() {
     // forma síncrona dentro del cuerpo del useEffect (regla set-state-in-effect).
     await Promise.resolve();
     if (!hayContexto) {
-      setVentas([]); setResumenes([]); setCompras([]); setGastos([]); setRetenciones([]);
+      setVentas([]); setResumenes([]); setCompras([]); setGastos([]); setRetenciones([]); setRetencionesRecibidas([]);
       return;
     }
     setCargando(true);
@@ -63,12 +64,13 @@ export default function ReporteForma30() {
       ? fiscalApi.getGastosFiscales(params)
       : fiscalApi.getGastos(params);
 
-    const [rVentas, rResumenes, rCompras, rGastos, rRet] = await Promise.allSettled([
+    const [rVentas, rResumenes, rCompras, rGastos, rRet, rRetRec] = await Promise.allSettled([
       fiscalApi.getVentas(params),
       fiscalApi.getResumenesVentas(params),
       fiscalApi.getCompras(params),
       fetchGastos,
-      fiscalApi.getRetencionesIva(params)
+      fiscalApi.getRetencionesIva(params),
+      fiscalApi.getRetencionesIvaRecibidas(params)
     ]);
 
     if (rVentas.status === 'fulfilled') setVentas(normalizar(rVentas.value));
@@ -86,7 +88,10 @@ export default function ReporteForma30() {
     if (rRet.status === 'fulfilled') setRetenciones(normalizar(rRet.value));
     else { setRetenciones([]); console.warn('Error cargando retenciones:', rRet.reason); }
 
-    const fallos = [rVentas, rResumenes, rCompras, rGastos, rRet]
+    if (rRetRec.status === 'fulfilled') setRetencionesRecibidas(normalizar(rRetRec.value));
+    else { setRetencionesRecibidas([]); console.warn('Error cargando retenciones recibidas:', rRetRec.reason); }
+
+    const fallos = [rVentas, rResumenes, rCompras, rGastos, rRet, rRetRec]
       .filter((r) => r.status === 'rejected').length;
     if (fallos > 0) {
       setAviso(`⚠️ ${fallos} fuente(s) de datos no respondieron; verifique los valores antes de declarar.`);
@@ -105,9 +110,9 @@ export default function ReporteForma30() {
   // Motor de cálculo en tiempo real: se recalcula con cada cambio de input.
   const calculos = useMemo(
     () => calcularForma30({
-      ventas, resumenes, compras, gastos, retencionesEmitidas: retenciones, inputs
+      ventas, resumenes, compras, gastos, retencionesEmitidas: retenciones, retencionesRecibidas, inputs
     }),
-    [ventas, resumenes, compras, gastos, retenciones, inputs]
+    [ventas, resumenes, compras, gastos, retenciones, retencionesRecibidas, inputs]
   );
 
   const secciones = seccionesForma30(calculos);
@@ -218,6 +223,13 @@ export default function ReporteForma30() {
           <div style={{ background: '#0f172a', border: '1px solid #334155', color: '#94a3b8', padding: '10px 14px', borderRadius: '8px', marginBottom: '20px', fontSize: '0.8rem' }}>
             ℹ️ Retenciones de IVA <b>emitidas a proveedores</b> en el período: <b style={{ color: '#f472b6' }}>${fmt(calculos.retencionesEmitidasTotal)}</b>.
             {' '}No se restan de la casilla 66 (en ella aplican las retenciones practicadas <b>a</b> la empresa).
+            {calculos.retencionesRecibidasSugeridas > 0 && (
+              <>
+                {' · '}Retenciones de IVA <b>recibidas de clientes</b> en el Libro de Ventas:{' '}
+                <b style={{ color: '#34d399' }}>Bs. {fmt(calculos.retencionesRecibidasSugeridas)}</b>
+                {' '}(sugeridas en la casilla 66 si no ingresa otro monto manual).
+              </>
+            )}
           </div>
           {cargando ? (
             <div style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>
@@ -272,8 +284,12 @@ export default function ReporteForma30() {
                                   step="0.01"
                                   value={inputs[campoManual]}
                                   onChange={(e) => cambiarInput(campoManual, e.target.value)}
-                                  placeholder="0.00"
-                                  title="Casilla de ingreso manual"
+                                  placeholder={campoManual === 'item66' && calculos.retencionesRecibidasSugeridas > 0
+                                    ? fmt(calculos.retencionesRecibidasSugeridas)
+                                    : '0.00'}
+                                  title={campoManual === 'item66' && calculos.retencionesRecibidasSugeridas > 0
+                                    ? 'Sugerido desde retenciones recibidas; escriba para sobrescribir'
+                                    : 'Casilla de ingreso manual'}
                                   style={inputChico}
                                 />
                               ) : (f[3] === null || f[3] === undefined ? '—' : fmt(f[3]))}

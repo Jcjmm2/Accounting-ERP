@@ -136,6 +136,9 @@ builder.Services.AddSingleton(
 builder.Services.AddScoped<MotorAsientosAutomaticos>();
 // Fiscal F2: retenciones de IVA emitidas con correlativo SENIAT
 builder.Services.AddScoped<RetencionIvaService>();
+// Fiscal: retenciones de IVA recibidas de clientes + Libro de Ventas unificado
+builder.Services.AddScoped<RetencionIvaRecibidaService>();
+builder.Services.AddScoped<LibroVentasService>();
 // Fiscal: retenciones de ISLR emitidas (monto retenido congelado en Bs.)
 builder.Services.AddScoped<RetencionIslrService>();
 // Multi-empresa (multi-tenant): autorización central por empresa (AdministradorSistema ve todas)
