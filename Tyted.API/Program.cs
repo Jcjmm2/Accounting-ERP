@@ -149,6 +149,7 @@ builder.Services.AddScoped<GastoService>();
 builder.Services.AddScoped<BancosService>();
 // Cesión de cartera y factoring indexado (Cashea)
 builder.Services.AddScoped<CasheaService>();
+builder.Services.AddScoped<CasheaExcelParserService>();
 // Captura automática de tasas oficiales del BCV (leer en backend, no en el navegador)
 builder.Services.AddScoped<BcvTasaService>();
 builder.Services.AddScoped<HistoriaClinicaService>();

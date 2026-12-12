@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
 using Tyted.API.Helpers;
 using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
 
 namespace Tyted.API.Services;
 
@@ -237,13 +238,82 @@ public class CasheaService
         };
     }
 
+    public async Task<LoteLiquidacionCashea> GuardarBorradorAsync(
+        int empresaId,
+        GuardarBorradorLoteCasheaDto dto,
+        int usuarioId)
+    {
+        var cfg = await EnsureConfigAsync(empresaId);
+        var estado = string.Equals(dto.Estado, "CONCILIADO_USUARIO", StringComparison.OrdinalIgnoreCase)
+            ? "CONCILIADO_USUARIO"
+            : "BORRADOR_EXCEL";
+
+        LoteLiquidacionCashea? lote = null;
+        if (dto.LoteId.HasValue && dto.LoteId.Value > 0)
+        {
+            lote = await _context.LotesLiquidacionCashea
+                .Include(l => l.Detalles)
+                .FirstOrDefaultAsync(l => l.Id == dto.LoteId.Value && l.EmpresaId == empresaId);
+            if (lote != null && lote.Estado != "BORRADOR_EXCEL" && lote.Estado != "CONCILIADO_USUARIO")
+                throw new InvalidOperationException("Solo los lotes en estado BORRADOR_EXCEL o CONCILIADO_USUARIO pueden modificarse como borrador.");
+        }
+
+        if (lote == null)
+        {
+            var numLote = string.IsNullOrWhiteSpace(dto.NumeroLote)
+                ? $"CASHEA-BORR-{DateTime.Now:yyyyMMddHHmmss}"
+                : dto.NumeroLote.Trim();
+            lote = new LoteLiquidacionCashea
+            {
+                EmpresaId = empresaId,
+                NumeroLote = numLote,
+                FechaLiquidacion = dto.FechaFinPeriodo ?? DateHelper.GetVenezuelaTime(),
+                UsuarioId = usuarioId
+            };
+            _context.LotesLiquidacionCashea.Add(lote);
+        }
+
+        lote.FechaInicioPeriodo = dto.FechaInicioPeriodo?.Date;
+        lote.FechaFinPeriodo = dto.FechaFinPeriodo?.Date;
+        if (dto.FechaInicioPeriodo.HasValue) lote.FechaInicioSemana = dto.FechaInicioPeriodo.Value.Date;
+        if (dto.FechaFinPeriodo.HasValue) lote.FechaFinSemana = dto.FechaFinPeriodo.Value.Date;
+        lote.Estado = estado;
+        lote.PoliticaMomento1Aplicada = cfg.PoliticaMomento1;
+        lote.MontoBrutoFinanciadoUSD = Math.Round(dto.MontoBrutoFinanciadoUSD, 2);
+        lote.MontoComisionTecUSD = Math.Round(dto.MontoComisionTecUSD, 2);
+        lote.MontoIvaComisionUSD = Math.Round(dto.MontoIvaComisionUSD, 2);
+        lote.MontoDescuentoFactoringUSD = Math.Round(dto.MontoDescuentoFactoringUSD, 2);
+        lote.MontoNetoBancarioUSD = Math.Round(dto.MontoNetoBancarioUSD, 2);
+        lote.MontoAjustesCancelacionesUSD = Math.Round(dto.MontoAjustesCancelacionesUSD, 2);
+        lote.MontoCuponesUSD = Math.Round(dto.MontoCuponesUSD, 2);
+        lote.MontoErroresBancariosUSD = Math.Round(dto.MontoErroresBancariosUSD, 2);
+
+        if (dto.VentasVinculadas != null)
+        {
+            lote.Detalles.Clear();
+            foreach (var v in dto.VentasVinculadas)
+            {
+                lote.Detalles.Add(new LoteCasheaDetalle
+                {
+                    OrdenCasheaId = v.OrdenCasheaId,
+                    NumeroOrdenCashea = v.NumeroOrdenCashea,
+                    TipoLinea = "ORDEN"
+                });
+            }
+        }
+
+        await _context.SaveChangesAsync();
+        return lote;
+    }
+
     public async Task<LoteLiquidacionCashea> LiquidarLoteSemanalAsync(
         int empresaId,
         LiquidarLoteCasheaDto dto,
         int usuarioId)
     {
-        if (dto.OrdenIds == null || dto.OrdenIds.Count == 0)
-            throw new InvalidOperationException("Seleccione al menos una orden Cashea para liquidar.");
+        if ((dto.OrdenIds == null || dto.OrdenIds.Count == 0)
+            && (dto.VentasVinculadas == null || dto.VentasVinculadas.Count == 0))
+            throw new InvalidOperationException("Seleccione al menos una orden o venta Cashea para liquidar.");
         if (dto.CuentaBancariaId <= 0)
             throw new InvalidOperationException("Seleccione la cuenta bancaria donde ingresó el depósito neto de Cashea.");
         if (dto.TasaLiquidacionBCV <= 0m)
@@ -262,13 +332,87 @@ public class CasheaService
             ? $"CASHEA-{fechaLiq:yyyyMMdd}-{DateTime.Now:HHmmss}"
             : dto.NumeroLote.Trim();
 
-        if (await _context.LotesLiquidacionCashea.AnyAsync(l => l.EmpresaId == empresaId && l.NumeroLote == numeroLote))
+        if (!dto.LoteBorradorId.HasValue
+            && await _context.LotesLiquidacionCashea.AnyAsync(l => l.EmpresaId == empresaId && l.NumeroLote == numeroLote))
             throw new InvalidOperationException($"Ya existe el lote de liquidación Cashea '{numeroLote}'.");
+
+        bool tieneFacturaFiscal = dto.TieneFacturaFiscal ?? !string.IsNullOrWhiteSpace(dto.NumeroFacturaCashea);
+        bool tieneCertificadoBursatil = dto.TieneCertificadoBursatil ?? !string.IsNullOrWhiteSpace(dto.SoporteCasaBolsa);
 
         using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            var ids = dto.OrdenIds.Distinct().ToList();
+            // Vincular manualmente ventas que no tenían NumeroOrdenCashea / OrdenCashea en BD
+            var idsAcumulados = new List<int>(dto.OrdenIds ?? new List<int>());
+            if (dto.VentasVinculadas != null && dto.VentasVinculadas.Count > 0)
+            {
+                var planDef = await _context.PlanesCashea
+                    .AsNoTracking()
+                    .Where(p => p.EmpresaId == empresaId && p.Activo)
+                    .OrderBy(p => p.Id)
+                    .FirstOrDefaultAsync();
+
+                foreach (var link in dto.VentasVinculadas)
+                {
+                    if (link.OrdenCasheaId.HasValue && link.OrdenCasheaId.Value > 0)
+                    {
+                        var ordExist = await _context.OrdenesCashea
+                            .FirstOrDefaultAsync(o => o.Id == link.OrdenCasheaId.Value && o.EmpresaId == empresaId);
+                        if (ordExist != null && !string.IsNullOrWhiteSpace(link.NumeroOrdenCashea)
+                            && string.IsNullOrWhiteSpace(ordExist.NumeroOrdenCashea))
+                        {
+                            ordExist.NumeroOrdenCashea = link.NumeroOrdenCashea.Trim();
+                        }
+                        if (ordExist != null) idsAcumulados.Add(ordExist.Id);
+                    }
+                    else if (link.VentaId > 0)
+                    {
+                        var venta = await _context.Ventas
+                            .Include(v => v.Detalles)
+                            .FirstOrDefaultAsync(v => v.VentaId == link.VentaId && v.EmpresaId == empresaId && !v.IsAnulada)
+                            ?? throw new InvalidOperationException($"La venta #{link.VentaId} no existe o está anulada.");
+
+                        if (!string.IsNullOrWhiteSpace(link.NumeroOrdenCashea))
+                            venta.NumeroOrdenCashea = link.NumeroOrdenCashea.Trim();
+
+                        var ordExist = await _context.OrdenesCashea
+                            .FirstOrDefaultAsync(o => o.EmpresaId == empresaId && o.VentaId == venta.VentaId);
+                        if (ordExist == null)
+                        {
+                            var inicial = venta.MontoInicialPagadoUSD > 0m ? venta.MontoInicialPagadoUSD : venta.MontoInicialCasheaUSD;
+                            var financiado = Math.Max(0m, Math.Round(venta.TotalMonedaBase - inicial, 2));
+                            var propios = venta.Detalles.Where(d => !d.EsCuentaDeTerceros).Sum(d => d.TotalLineaMonedaBase);
+                            var terceros = venta.Detalles.Where(d => d.EsCuentaDeTerceros).Sum(d => d.TotalLineaMonedaBase);
+                            ordExist = new OrdenCashea
+                            {
+                                EmpresaId = empresaId,
+                                VentaId = venta.VentaId,
+                                PlanCasheaId = planDef?.Id,
+                                NumeroOrdenCashea = string.IsNullOrWhiteSpace(link.NumeroOrdenCashea)
+                                    ? $"CSH-{venta.NumeroFactura}"
+                                    : link.NumeroOrdenCashea.Trim(),
+                                NumeroFactura = venta.NumeroFactura,
+                                FechaEmision = venta.FechaVenta,
+                                TasaEmisionBCV = venta.TasaDeCambio > 0m ? venta.TasaDeCambio : t1,
+                                MontoFacturaUSD = venta.TotalMonedaBase,
+                                MontoInicialUSD = inicial,
+                                MontoFinanciadoUSD = financiado,
+                                MontoPendienteUSD = financiado,
+                                MontoPropiosUSD = propios,
+                                MontoTercerosUSD = terceros,
+                                PorcentajeAsumeClinica = planDef?.PorcentajeAsumeClinica ?? 100m,
+                                PorcentajeAsumeMedico = planDef?.PorcentajeAsumeMedico ?? 0m,
+                                Estado = "PENDIENTE_LIQUIDAR"
+                            };
+                            _context.OrdenesCashea.Add(ordExist);
+                            await _context.SaveChangesAsync();
+                        }
+                        idsAcumulados.Add(ordExist.Id);
+                    }
+                }
+            }
+
+            var ids = idsAcumulados.Distinct().ToList();
             var ordenes = await _context.OrdenesCashea
                 .Where(o => o.EmpresaId == empresaId && ids.Contains(o.Id))
                 .OrderBy(o => o.Id)
@@ -364,15 +508,106 @@ public class CasheaService
                 });
             }
 
+            // Si el frontend envía totales exactos validados del Excel (flujo 3 momentos), prevalecen para el asiento
+            if (dto.MontoComisionTecExcelUSD.HasValue) sumComUsd = Math.Round(dto.MontoComisionTecExcelUSD.Value, 2);
+            if (dto.MontoIvaExcelUSD.HasValue) sumIvaUsd = Math.Round(dto.MontoIvaExcelUSD.Value, 2);
+            if (dto.MontoFactoringExcelUSD.HasValue) sumFactoringUsd = Math.Round(dto.MontoFactoringExcelUSD.Value, 2);
+            if (dto.MontoNetoBancarioExcelUSD.HasValue) sumNetoUsd = Math.Round(dto.MontoNetoBancarioExcelUSD.Value, 2);
+            if (dto.MontoBrutoFinanciadoExcelUSD.HasValue) sumBrutoUsd = Math.Round(dto.MontoBrutoFinanciadoExcelUSD.Value, 2);
+
             var comBaseBs = Math.Round(sumComUsd * t1, 2, MidpointRounding.AwayFromZero);
             var ivaComBs = Math.Round(sumIvaUsd * t1, 2, MidpointRounding.AwayFromZero);
             var factoringBs = Math.Round(sumFactoringUsd * t1, 2, MidpointRounding.AwayFromZero);
+            var esperadoBancoBs = Math.Round(sumNetoUsd * t1, 2, MidpointRounding.AwayFromZero);
+            if (dto.MontoNetoBancarioBs.HasValue && dto.MontoNetoBancarioBs.Value > 0m)
+            {
+                var reportadoBs = Math.Round(dto.MontoNetoBancarioBs.Value, 2, MidpointRounding.AwayFromZero);
+                if (Math.Abs(reportadoBs - esperadoBancoBs) > 0.05m)
+                    throw new InvalidOperationException($"El abono bancario reportado ({reportadoBs:N2} Bs.) no coincide con Neto USD × T1 ({esperadoBancoBs:N2} Bs.).");
+            }
             var netoBancoBs = dto.MontoNetoBancarioBs.HasValue && dto.MontoNetoBancarioBs.Value > 0m
                 ? Math.Round(dto.MontoNetoBancarioBs.Value, 2, MidpointRounding.AwayFromZero)
-                : Math.Round(sumNetoUsd * t1, 2, MidpointRounding.AwayFromZero);
+                : esperadoBancoBs;
             var diferencialCxcBs = Math.Round(cxcValorT1Bs - cxcHistT0Bs, 2, MidpointRounding.AwayFromZero);
 
-            // 1. Factura digital de Grupo Cashea VE, C.A. (Servicios Tecnológicos)
+            // =========================================================================
+            // RUTA A: FLUJO DESACOPLADO (Momento 1 pendiente de Factura Fiscal / Cert.)
+            // =========================================================================
+            if (!tieneFacturaFiscal || !tieneCertificadoBursatil)
+            {
+                decimal provRetIvaBs = dto.MontoRetIvaExcelUSD.HasValue
+                    ? Math.Round(dto.MontoRetIvaExcelUSD.Value * t1, 2, MidpointRounding.AwayFromZero)
+                    : (cfg.AplicaRetencionIva ? Math.Round(ivaComBs * (cfg.PorcentajeRetencionIva / 100m), 2, MidpointRounding.AwayFromZero) : 0m);
+                decimal provRetIslrBs = dto.MontoRetIslrExcelUSD.HasValue
+                    ? Math.Round(dto.MontoRetIslrExcelUSD.Value * t1, 2, MidpointRounding.AwayFromZero)
+                    : Math.Round(comBaseBs * (cfg.PorcentajeIslrComision / 100m), 2, MidpointRounding.AwayFromZero);
+
+                // Garantizar Base + IVA = Total Anticipado
+                var anticipoComisionTotalBs = Math.Round((sumComUsd + sumIvaUsd) * t1, 2, MidpointRounding.AwayFromZero);
+                var ivaAnticipoAjustadoBs = Math.Round(anticipoComisionTotalBs - comBaseBs, 2, MidpointRounding.AwayFromZero);
+
+                Compra? compraMomento1 = null;
+                RetencionIslrEmitida? retIslrM1 = null;
+                RetencionIvaEmitida? retIvaM1 = null;
+                if (tieneFacturaFiscal && sumComUsd > 0m && cfg.ProveedorCasheaId.HasValue)
+                {
+                    (compraMomento1, retIslrM1, retIvaM1) = await RegistrarFacturaCompraYRetencionesAsync(
+                        empresaId, cfg, fechaLiq, t1,
+                        string.IsNullOrWhiteSpace(dto.NumeroFacturaCashea) ? $"FAC-{numeroLote}" : dto.NumeroFacturaCashea.Trim(),
+                        string.IsNullOrWhiteSpace(dto.NumeroControlCashea) ? "SNAT/2024/000102" : dto.NumeroControlCashea.Trim(),
+                        comBaseBs, ivaAnticipoAjustadoBs, provRetIvaBs, provRetIslrBs);
+                }
+
+                var conceptoM1 = $"MOMENTO 1 CASHEA {numeroLote} ({ordenes.Count} órdenes, T1={t1:0.0000})";
+                var asientoM1 = await _motor.GenerarAsientoMomento1CasheaAsync(
+                    empresaId, cfg, banco.CuentaContableId,
+                    netoBancoBs, comBaseBs, ivaAnticipoAjustadoBs, factoringBs,
+                    tieneFacturaFiscal ? 0m : provRetIvaBs,
+                    tieneFacturaFiscal ? 0m : provRetIslrBs,
+                    cxcHistT0Bs, diferencialCxcBs, difTercerosBs,
+                    dto.RegistrarDiferencialTerceros,
+                    tieneFacturaFiscal, tieneCertificadoBursatil,
+                    fechaLiq, dto.ReferenciaBancaria ?? numeroLote, conceptoM1, usuarioId);
+
+                if (!asientoM1.Generada)
+                    throw new InvalidOperationException(asientoM1.Advertencia ?? asientoM1.Mensaje);
+
+                if (compraMomento1 != null) compraMomento1.AsientoContableId = asientoM1.AsientoId;
+                if (retIslrM1 != null) retIslrM1.AsientoContableId = asientoM1.AsientoId;
+                if (retIvaM1 != null) retIvaM1.AsientoContableId = asientoM1.AsientoId;
+
+                var montoCuentaBancoM1 = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                    ? sumNetoUsd : netoBancoBs;
+                var movBancoM1 = await _bancos.RegistrarMovimientoAutomaticoAsync(
+                    empresaId, banco.Id, banco.CuentaContableId, asientoM1.AsientoId,
+                    fechaLiq, "INGRESO", "LIQUIDACION_CASHEA",
+                    dto.ReferenciaBancaria ?? numeroLote, conceptoM1,
+                    "CASHEA", compraMomento1?.Id, netoBancoBs, t1, montoCuentaBancoM1, saveChanges: true);
+
+                var loteM1 = await PersistirOActualizarLoteAsync(
+                    empresaId, dto, numeroLote, fechaLiq, t1, banco.Id,
+                    ordenes, detallesLote,
+                    sumBrutoUsd, sumComUsd, sumIvaUsd, sumFactoringUsd, sumNetoUsd, netoBancoBs,
+                    diferencialCxcBs, difComBs, difTercerosBs,
+                    tieneFacturaFiscal, tieneCertificadoBursatil, cfg.PoliticaMomento1,
+                    tieneFacturaFiscal ? 0m : anticipoComisionTotalBs,
+                    tieneCertificadoBursatil ? 0m : factoringBs,
+                    tieneFacturaFiscal ? 0m : provRetIvaBs,
+                    tieneFacturaFiscal ? 0m : provRetIslrBs,
+                    compraMomento1, retIslrM1, retIvaM1,
+                    asientoM1.AsientoId, movBancoM1?.Id, null,
+                    estado: (tieneFacturaFiscal && tieneCertificadoBursatil) ? "CERRADO_FISCAL" : "LIQUIDADO_PENDIENTE_FISCAL",
+                    usuarioId: usuarioId);
+
+                await CerrarOrdenesYCxCAsync(ordenes, loteM1.Id, fechaLiq, t1);
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return loteM1;
+            }
+
+            // =========================================================================
+            // RUTA B: DEFINITIVA (TieneFacturaFiscal == true && TieneCertificadoBursatil == true)
+            // =========================================================================
             Compra? compraCashea = null;
             RetencionIslrEmitida? retIslr = null;
             RetencionIvaEmitida? retIva = null;
@@ -407,7 +642,6 @@ public class CasheaService
                 _context.Compras.Add(compraCashea);
                 await _context.SaveChangesAsync();
 
-                // 2. Retención ISLR (2%) e IVA (75% si es Contribuyente Especial)
                 if (cfg.PorcentajeIslrComision > 0m && comBaseBs > 0m)
                 {
                     islrBs = Math.Round(comBaseBs * (cfg.PorcentajeIslrComision / 100m), 2, MidpointRounding.AwayFromZero);
@@ -461,7 +695,6 @@ public class CasheaService
                     _context.RetencionesIvaEmitidas.Add(retIva);
                 }
 
-                // Si Cashea compensó 100% bruto sin rebajar las retenciones, nace CxC Reintegro
                 if (!dto.CompensacionDescontoRetenciones && (islrBs + ivaRetBs) > 0m)
                 {
                     reintegroBs = Math.Round(islrBs + ivaRetBs, 2);
@@ -486,28 +719,13 @@ public class CasheaService
                 await _context.SaveChangesAsync();
             }
 
-            // 3. Asiento compuesto atómico (VEN-NIF + ajuste redondeo 0,01 Bs)
             var conceptoAsiento = $"LIQUIDACIÓN LOTE CASHEA {numeroLote} · Fact. {compraCashea?.NumeroFactura ?? "-"} ({ordenes.Count} órdenes, T1={t1:0.0000})";
             var asientoRes = await _motor.GenerarAsientoLiquidacionCasheaAsync(
-                empresaId,
-                cfg,
-                banco.CuentaContableId,
-                netoBancoBs,
-                comBaseBs,
-                ivaComBs,
-                factoringBs,
-                asumeMedicoBs,
-                islrBs,
-                ivaRetBs,
-                reintegroBs,
-                cxcHistT0Bs,
-                diferencialCxcBs,
-                difTercerosBs,
-                dto.RegistrarDiferencialTerceros,
-                fechaLiq,
-                dto.ReferenciaBancaria ?? numeroLote,
-                conceptoAsiento,
-                usuarioId);
+                empresaId, cfg, banco.CuentaContableId,
+                netoBancoBs, comBaseBs, ivaComBs, factoringBs, asumeMedicoBs,
+                islrBs, ivaRetBs, reintegroBs, cxcHistT0Bs, diferencialCxcBs, difTercerosBs,
+                dto.RegistrarDiferencialTerceros, fechaLiq, dto.ReferenciaBancaria ?? numeroLote,
+                conceptoAsiento, usuarioId);
 
             if (!asientoRes.Generada)
                 throw new InvalidOperationException(asientoRes.Advertencia ?? asientoRes.Mensaje);
@@ -516,84 +734,487 @@ public class CasheaService
             if (retIslr != null) retIslr.AsientoContableId = asientoRes.AsientoId;
             if (retIva != null) retIva.AsientoContableId = asientoRes.AsientoId;
 
-            // 4. Movimiento Bancario neto
             var montoCuentaBanco = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
-                ? sumNetoUsd
-                : netoBancoBs;
+                ? sumNetoUsd : netoBancoBs;
             var movBanco = await _bancos.RegistrarMovimientoAutomaticoAsync(
-                empresaId,
-                banco.Id,
-                banco.CuentaContableId,
-                asientoRes.AsientoId,
-                fechaLiq,
-                "INGRESO",
-                "LIQUIDACION_CASHEA",
-                dto.ReferenciaBancaria ?? numeroLote,
-                conceptoAsiento,
-                "CASHEA",
-                compraCashea?.Id,
-                netoBancoBs,
-                t1,
-                montoCuentaBanco,
-                saveChanges: true);
+                empresaId, banco.Id, banco.CuentaContableId, asientoRes.AsientoId,
+                fechaLiq, "INGRESO", "LIQUIDACION_CASHEA",
+                dto.ReferenciaBancaria ?? numeroLote, conceptoAsiento,
+                "CASHEA", compraCashea?.Id, netoBancoBs, t1, montoCuentaBanco, saveChanges: true);
 
-            // 5. Guardar Lote y cerrar Órdenes / CxC Cashea
-            var lote = new LoteLiquidacionCashea
+            var lote = await PersistirOActualizarLoteAsync(
+                empresaId, dto, numeroLote, fechaLiq, t1, banco.Id,
+                ordenes, detallesLote,
+                sumBrutoUsd, sumComUsd, sumIvaUsd, sumFactoringUsd, sumNetoUsd, netoBancoBs,
+                diferencialCxcBs, difComBs, difTercerosBs,
+                tieneFacturaFiscal: true, tieneCertificadoBursatil: true, politicaM1: cfg.PoliticaMomento1,
+                anticipoComBs: 0m, anticipoFactBs: 0m, provRetIvaBs: 0m, provRetIslrBs: 0m,
+                compraCashea, retIslr, retIva,
+                asientoRes.AsientoId, movBanco?.Id, cxcReintegro?.Id,
+                estado: "CERRADO_FISCAL", usuarioId: usuarioId);
+            lote.AjusteRedondeoBs = Math.Round(asientoRes.TotalDebe - (netoBancoBs + comBaseBs + ivaComBs + factoringBs + reintegroBs + (dto.RegistrarDiferencialTerceros && difTercerosBs > 0 ? difTercerosBs : 0m)), 2);
+            lote.MontoIslrRetenidoBs = islrBs;
+            lote.MontoIvaRetenidoBs = ivaRetBs;
+            lote.MontoReintegroRetencionesBs = reintegroBs;
+            lote.FechaFacturaCashea = fechaLiq;
+            lote.TasaFacturaCasheaBCV = t1;
+            lote.BaseImponibleFacturaBs = comBaseBs;
+            lote.IvaFacturaBs = ivaComBs;
+            lote.RetencionIvaSeniatBs = ivaRetBs;
+            lote.RetencionIslrSeniatBs = islrBs;
+            lote.AsientoCierreFiscalId = asientoRes.AsientoId;
+            lote.FechaCertificadoBursatil = fechaLiq;
+            lote.AsientoFactoringId = asientoRes.AsientoId;
+
+            await CerrarOrdenesYCxCAsync(ordenes, lote.Id, fechaLiq, t1);
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return lote;
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
+    }
+
+    private async Task<(Compra Compra, RetencionIslrEmitida? RetIslr, RetencionIvaEmitida? RetIva)> RegistrarFacturaCompraYRetencionesAsync(
+        int empresaId,
+        CasheaConfigEmpresa cfg,
+        DateTime fechaFactura,
+        decimal tasa,
+        string numeroFactura,
+        string numeroControl,
+        decimal baseBs,
+        decimal ivaBs,
+        decimal retIvaBs,
+        decimal retIslrBs)
+    {
+        var periodo = await _context.ResolverPeriodoImputacionAsync(empresaId, null, fechaFactura, "factura Cashea");
+        var baseUsd = tasa > 0m ? Math.Round(baseBs / tasa, 2) : 0m;
+        var ivaUsd = tasa > 0m ? Math.Round(ivaBs / tasa, 2) : 0m;
+        var compra = new Compra
+        {
+            EmpresaId = empresaId,
+            CodigoProv = cfg.ProveedorCasheaId!.Value,
+            FechaCompra = fechaFactura.Date,
+            FechaRegistroFiscal = ValidacionPeriodoFiscal.FechaDentroDelPeriodo(fechaFactura, periodo),
+            PeriodoFiscalId = periodo.Id,
+            TipoMoneda = "USD",
+            TasaDeCambio = tasa,
+            NumeroFactura = numeroFactura,
+            NumeroControl = numeroControl,
+            TipoTransaccion = "01",
+            Origen = "Fiscal",
+            EsGastoServicio = true,
+            EsCredito = false,
+            SubtotalMonedaBase = baseUsd,
+            IvaMonedaBase = ivaUsd,
+            TotalMonedaBase = Math.Round(baseUsd + ivaUsd, 2),
+            SubtotalMonedaExt = Math.Round(baseBs, 2),
+            IvaMonedaExt = Math.Round(ivaBs, 2),
+            TotalMonedaExt = Math.Round(baseBs + ivaBs, 2)
+        };
+        _context.Compras.Add(compra);
+        await _context.SaveChangesAsync();
+
+        RetencionIslrEmitida? retIslr = null;
+        if (retIslrBs > 0.005m)
+        {
+            var countIslr = await _context.RetencionesIslrEmitidas.CountAsync(r => r.EmpresaId == empresaId);
+            retIslr = new RetencionIslrEmitida
             {
                 EmpresaId = empresaId,
-                NumeroLote = numeroLote,
-                FechaInicioSemana = dto.FechaInicioSemana == default ? ordenes.Min(o => o.FechaEmision).Date : dto.FechaInicioSemana.Date,
-                FechaFinSemana = dto.FechaFinSemana == default ? fechaLiq.Date : dto.FechaFinSemana.Date,
-                FechaLiquidacion = fechaLiq,
-                TasaLiquidacionBCV = t1,
-                NumeroFacturaCashea = compraCashea?.NumeroFactura,
-                NumeroControlCashea = compraCashea?.NumeroControl,
-                SoporteCasaBolsa = dto.SoporteCasaBolsa,
-                CuentaBancariaId = banco.Id,
-                ReferenciaBancaria = dto.ReferenciaBancaria ?? numeroLote,
-                MontoBrutoFinanciadoUSD = Math.Round(sumBrutoUsd, 2),
-                MontoComisionTecUSD = Math.Round(sumComUsd, 2),
-                MontoIvaComisionUSD = Math.Round(sumIvaUsd, 2),
-                MontoDescuentoFactoringUSD = Math.Round(sumFactoringUsd, 2),
-                MontoNetoBancarioUSD = Math.Round(sumNetoUsd, 2),
-                MontoNetoBancarioBs = netoBancoBs,
-                MontoIslrRetenidoBs = islrBs,
-                MontoIvaRetenidoBs = ivaRetBs,
-                MontoReintegroRetencionesBs = reintegroBs,
-                DiferencialCxcBs = diferencialCxcBs,
-                DiferencialComisionesBs = Math.Round(difComBs, 2),
-                DiferencialTercerosBs = Math.Round(difTercerosBs, 2),
-                AjusteRedondeoBs = Math.Round(asientoRes.TotalDebe - (netoBancoBs + comBaseBs + ivaComBs + factoringBs + reintegroBs + (dto.RegistrarDiferencialTerceros && difTercerosBs > 0 ? difTercerosBs : 0m)), 2),
-                CompraCasheaId = compraCashea?.Id,
-                AsientoCompuestoId = asientoRes.AsientoId,
-                MovimientoBancarioId = movBanco?.Id,
-                CuentaReintegroId = cxcReintegro?.Id,
-                Estado = "LIQUIDADO",
-                UsuarioId = usuarioId,
-                Detalles = detallesLote
+                CompraId = compra.Id,
+                FechaRetencion = fechaFactura.Date,
+                NumeroComprobante = $"{fechaFactura:yyyyMM}{(countIslr + 1):D8}",
+                ProveedorRif = cfg.RifCashea,
+                ProveedorNombre = cfg.RazonSocialCashea,
+                NumeroFactura = compra.NumeroFactura ?? string.Empty,
+                NumeroControl = compra.NumeroControl,
+                BaseImponibleBs = Math.Round(baseBs, 2),
+                CodigoConcepto = "002",
+                PorcentajeRetencion = cfg.PorcentajeIslrComision,
+                MontoRetenidoBs = Math.Round(retIslrBs, 2),
+                MontoRetenidoUsd = tasa > 0m ? Math.Round(retIslrBs / tasa, 2) : 0m,
+                TasaDeCambio = tasa,
+                Estado = "Emitida"
             };
+            _context.RetencionesIslrEmitidas.Add(retIslr);
+        }
+
+        RetencionIvaEmitida? retIva = null;
+        if (retIvaBs > 0.005m)
+        {
+            var countIva = await _context.RetencionesIvaEmitidas.CountAsync(r => r.EmpresaId == empresaId);
+            retIva = new RetencionIvaEmitida
+            {
+                EmpresaId = empresaId,
+                CompraId = compra.Id,
+                FechaRetencion = fechaFactura.Date,
+                NumeroComprobante = $"{fechaFactura:yyyyMM}{(countIva + 1):D8}",
+                ProveedorRif = cfg.RifCashea,
+                ProveedorNombre = cfg.RazonSocialCashea,
+                NumeroFactura = compra.NumeroFactura ?? string.Empty,
+                NumeroControl = compra.NumeroControl,
+                MontoFactura = compra.TotalMonedaBase,
+                BaseImponible = compra.SubtotalMonedaBase,
+                IvaCalculado = compra.IvaMonedaBase,
+                PorcentajeRetencion = (int)(cfg.PorcentajeRetencionIva > 0 ? cfg.PorcentajeRetencionIva : 75m),
+                MontoRetenido = tasa > 0m ? Math.Round(retIvaBs / tasa, 2) : 0m,
+                MontoFacturaBs = compra.TotalMonedaExt,
+                BaseImponibleBs = Math.Round(baseBs, 2),
+                IvaCalculadoBs = Math.Round(ivaBs, 2),
+                MontoRetenidoBs = Math.Round(retIvaBs, 2),
+                Estado = "Emitida"
+            };
+            _context.RetencionesIvaEmitidas.Add(retIva);
+        }
+
+        await _context.SaveChangesAsync();
+        return (compra, retIslr, retIva);
+    }
+
+    private async Task<LoteLiquidacionCashea> PersistirOActualizarLoteAsync(
+        int empresaId,
+        LiquidarLoteCasheaDto dto,
+        string numeroLote,
+        DateTime fechaLiq,
+        decimal t1,
+        int bancoId,
+        List<OrdenCashea> ordenes,
+        List<LoteCasheaDetalle> detallesLote,
+        decimal sumBrutoUsd,
+        decimal sumComUsd,
+        decimal sumIvaUsd,
+        decimal sumFactoringUsd,
+        decimal sumNetoUsd,
+        decimal netoBancoBs,
+        decimal diferencialCxcBs,
+        decimal difComBs,
+        decimal difTercerosBs,
+        bool tieneFacturaFiscal,
+        bool tieneCertificadoBursatil,
+        string politicaM1,
+        decimal anticipoComBs,
+        decimal anticipoFactBs,
+        decimal provRetIvaBs,
+        decimal provRetIslrBs,
+        Compra? compra,
+        RetencionIslrEmitida? retIslr,
+        RetencionIvaEmitida? retIva,
+        int asientoId,
+        int? movBancoId,
+        int? cxcReintegroId,
+        string estado,
+        int usuarioId)
+    {
+        LoteLiquidacionCashea? lote = null;
+        if (dto.LoteBorradorId.HasValue && dto.LoteBorradorId.Value > 0)
+        {
+            lote = await _context.LotesLiquidacionCashea
+                .Include(l => l.Detalles)
+                .FirstOrDefaultAsync(l => l.Id == dto.LoteBorradorId.Value && l.EmpresaId == empresaId);
+        }
+
+        if (lote == null)
+        {
+            lote = new LoteLiquidacionCashea { EmpresaId = empresaId, NumeroLote = numeroLote };
             _context.LotesLiquidacionCashea.Add(lote);
+        }
+        else
+        {
+            lote.NumeroLote = numeroLote;
+            lote.Detalles.Clear();
+        }
+
+        var ini = dto.FechaInicioPeriodo ?? (dto.FechaInicioSemana != default ? dto.FechaInicioSemana : ordenes.Min(o => o.FechaEmision).Date);
+        var fin = dto.FechaFinPeriodo ?? (dto.FechaFinSemana != default ? dto.FechaFinSemana : fechaLiq.Date);
+
+        lote.FechaInicioSemana = ini.Date;
+        lote.FechaFinSemana = fin.Date;
+        lote.FechaInicioPeriodo = ini.Date;
+        lote.FechaFinPeriodo = fin.Date;
+        lote.FechaLiquidacion = fechaLiq;
+        lote.TasaLiquidacionBCV = t1;
+        lote.NumeroFacturaCashea = compra?.NumeroFactura ?? dto.NumeroFacturaCashea;
+        lote.NumeroControlCashea = compra?.NumeroControl ?? dto.NumeroControlCashea;
+        lote.SoporteCasaBolsa = dto.SoporteCasaBolsa;
+        lote.CuentaBancariaId = bancoId;
+        lote.ReferenciaBancaria = dto.ReferenciaBancaria ?? numeroLote;
+        lote.MontoBrutoFinanciadoUSD = Math.Round(sumBrutoUsd, 2);
+        lote.MontoComisionTecUSD = Math.Round(sumComUsd, 2);
+        lote.MontoIvaComisionUSD = Math.Round(sumIvaUsd, 2);
+        lote.MontoDescuentoFactoringUSD = Math.Round(sumFactoringUsd, 2);
+        lote.MontoNetoBancarioUSD = Math.Round(sumNetoUsd, 2);
+        lote.MontoNetoBancarioBs = netoBancoBs;
+        lote.DiferencialCxcBs = diferencialCxcBs;
+        lote.DiferencialComisionesBs = Math.Round(difComBs, 2);
+        lote.DiferencialTercerosBs = Math.Round(difTercerosBs, 2);
+        lote.CompraCasheaId = compra?.Id;
+        lote.AsientoCompuestoId = asientoId;
+        lote.MovimientoBancarioId = movBancoId;
+        lote.CuentaReintegroId = cxcReintegroId;
+        lote.TieneFacturaFiscal = tieneFacturaFiscal;
+        lote.TieneCertificadoBursatil = tieneCertificadoBursatil;
+        lote.PoliticaMomento1Aplicada = politicaM1;
+        lote.MontoAnticipoComisionBs = Math.Round(anticipoComBs, 2);
+        lote.MontoAnticipoFactoringBs = Math.Round(anticipoFactBs, 2);
+        lote.MontoPasivoProvRetIvaBs = Math.Round(provRetIvaBs, 2);
+        lote.MontoPasivoProvRetIslrBs = Math.Round(provRetIslrBs, 2);
+        lote.MontoIslrRetenidoBs = retIslr?.MontoRetenidoBs ?? 0m;
+        lote.MontoIvaRetenidoBs = retIva?.MontoRetenidoBs ?? 0m;
+        lote.MontoAjustesCancelacionesUSD = dto.MontoAjustesCancelacionesUSD ?? 0m;
+        lote.MontoCuponesUSD = dto.MontoCuponesUSD ?? 0m;
+        lote.MontoErroresBancariosUSD = dto.MontoErroresBancariosUSD ?? 0m;
+        lote.Estado = estado;
+        lote.UsuarioId = usuarioId;
+        foreach (var d in detallesLote) lote.Detalles.Add(d);
+
+        await _context.SaveChangesAsync();
+        return lote;
+    }
+
+    private async Task CerrarOrdenesYCxCAsync(
+        List<OrdenCashea> ordenes, int loteId, DateTime fechaLiq, decimal t1)
+    {
+        var cxcIds = ordenes.Where(o => o.CuentaPorCobrarId.HasValue).Select(o => o.CuentaPorCobrarId!.Value).ToList();
+        var cxcs = await _context.CuentasPorCobrar.Where(c => cxcIds.Contains(c.Id)).ToListAsync();
+
+        foreach (var o in ordenes)
+        {
+            o.Estado = "LIQUIDADA";
+            o.MontoPendienteUSD = 0m;
+            o.LoteLiquidacionCasheaId = loteId;
+            o.FechaLiquidacion = fechaLiq;
+            o.TasaLiquidacionBCV = t1;
+            o.LiberadoParaMedicos = true;
+        }
+        foreach (var c in cxcs)
+        {
+            c.SaldoPendienteUSD = 0m;
+            c.Estado = "Pagada";
+            c.TasaUltimaRevaluacionBCV = t1;
+            c.SaldoRevaluadoBs = 0m;
+        }
+    }
+
+    /// <summary>
+    /// Momento 2 Cashea: Cierre Fiscal de la Factura de Servicios Tecnológicos.
+    /// Evalúa la regla estricta AND del umbral (% AND USD); si supera el umbral y
+    /// no viene confirmado por el contador, retorna conflicto estructurado (HTTP 409).
+    /// </summary>
+    public async Task<(LoteLiquidacionCashea? Lote, CerrarFacturaFiscalConflictDto? Conflict)> CerrarFacturaFiscalAsync(
+        int empresaId,
+        int loteId,
+        CerrarFacturaFiscalCasheaDto dto,
+        int usuarioId)
+    {
+        var lote = await _context.LotesLiquidacionCashea
+            .Include(l => l.Detalles)
+            .Include(l => l.Diferencias)
+            .FirstOrDefaultAsync(l => l.Id == loteId && l.EmpresaId == empresaId)
+            ?? throw new InvalidOperationException("El lote Cashea no existe en esta empresa.");
+
+        if (lote.Estado != "LIQUIDADO_PENDIENTE_FISCAL")
+            throw new InvalidOperationException($"El lote '{lote.NumeroLote}' no está en estado LIQUIDADO_PENDIENTE_FISCAL (estado actual: {lote.Estado}).");
+        if (lote.TieneFacturaFiscal)
+            throw new InvalidOperationException("Este lote ya posee Factura Fiscal registrada.");
+        if (dto.TasaFacturaCasheaBCV <= 0m)
+            throw new InvalidOperationException("La tasa BCV de la factura fiscal (T2) debe ser mayor que cero.");
+        if (string.IsNullOrWhiteSpace(dto.NumeroFacturaCashea))
+            throw new InvalidOperationException("El N° de factura fiscal de Cashea es obligatorio.");
+
+        var cfg = await EnsureConfigAsync(empresaId);
+
+        var baseFactBs = Math.Round(dto.BaseImponibleFacturaBs, 2, MidpointRounding.AwayFromZero);
+        var ivaFactBs = Math.Round(dto.IvaFacturaBs, 2, MidpointRounding.AwayFromZero);
+        var retIvaSeniatBs = Math.Round(dto.RetencionIvaSeniatBs, 2, MidpointRounding.AwayFromZero);
+        var retIslrSeniatBs = Math.Round(dto.RetencionIslrSeniatBs, 2, MidpointRounding.AwayFromZero);
+        var totalFactBs = Math.Round(baseFactBs + ivaFactBs, 2, MidpointRounding.AwayFromZero);
+
+        var baseAnticipadaBs = Math.Round(lote.MontoComisionTecUSD * lote.TasaLiquidacionBCV, 2, MidpointRounding.AwayFromZero);
+        var ivaAnticipadoBs = Math.Round(lote.MontoAnticipoComisionBs - baseAnticipadaBs, 2, MidpointRounding.AwayFromZero);
+        var provRetIvaBs = Math.Round(lote.MontoPasivoProvRetIvaBs, 2);
+        var provRetIslrBs = Math.Round(lote.MontoPasivoProvRetIslrBs, 2);
+
+        // Diferencias operacionales (signo > 0 implica crédito HABER; signo < 0 implica cargo DEBE)
+        var difBase = Math.Round(baseFactBs - baseAnticipadaBs, 2);
+        var difIva = Math.Round(ivaFactBs - ivaAnticipadoBs, 2);
+        var difRetIva = Math.Round(provRetIvaBs - retIvaSeniatBs, 2);
+        var difRetIslr = Math.Round(provRetIslrBs - retIslrSeniatBs, 2);
+
+        var itemsDif = new List<(string Concepto, decimal SignedBs)>
+        {
+            ("CASHEA_DIF_CAMBIO_FACTURA", difBase),
+            ("CASHEA_DIF_REDONDEO_IVA", difIva),
+            ("CASHEA_DIF_RET_IVA", difRetIva),
+            ("CASHEA_DIF_RET_ISLR", difRetIslr)
+        };
+
+        var desglose = itemsDif
+            .Where(x => Math.Abs(x.SignedBs) >= 0.01m)
+            .Select(x => new DiferenciaOperacionalEvaluadaDto
+            {
+                ConceptoCodigo = x.Concepto,
+                Naturaleza = x.SignedBs > 0m ? "HABER" : "DEBE",
+                MontoBs = Math.Abs(x.SignedBs),
+                EquivalenteUSD = Math.Round(Math.Abs(x.SignedBs) / dto.TasaFacturaCasheaBCV, 2)
+            })
+            .ToList();
+
+        var diferenciaNetaBs = Math.Round(difBase + difIva + difRetIva + difRetIslr, 2);
+        var absDifNetaBs = Math.Abs(diferenciaNetaBs);
+        var topePorcentajeBs = Math.Round(totalFactBs * (cfg.UmbralDifPorcentaje / 100m), 2, MidpointRounding.AwayFromZero);
+        var diferenciaUSD = Math.Round(absDifNetaBs / dto.TasaFacturaCasheaBCV, 2, MidpointRounding.AwayFromZero);
+        var difPorcentaje = totalFactBs > 0m ? Math.Round((absDifNetaBs / totalFactBs) * 100m, 2) : 0m;
+
+        var excedePorcentaje = absDifNetaBs > topePorcentajeBs;
+        var excedeUsd = diferenciaUSD > cfg.UmbralDifMontoUSD;
+        var pasaAutomatico = !excedePorcentaje && !excedeUsd;
+
+        if (!pasaAutomatico && !dto.ConfirmarDiferenciaSuperiorUmbral)
+        {
+            return (null, new CerrarFacturaFiscalConflictDto
+            {
+                RequiereConfirmacionContador = true,
+                Mensaje = $"La diferencia operacional ({absDifNetaBs:N2} Bs. / ${diferenciaUSD:N2} USD · {difPorcentaje:N2}%) supera el umbral permitido (≤ {cfg.UmbralDifPorcentaje:0.##}% [{topePorcentajeBs:N2} Bs.] Y ≤ ${cfg.UmbralDifMontoUSD:N2} USD). Confirme para contabilizar.",
+                TotalFacturaBs = totalFactBs,
+                DiferenciaNetaBs = diferenciaNetaBs,
+                DiferenciaPorcentaje = difPorcentaje,
+                DiferenciaUSD = diferenciaUSD,
+                TopePorcentajeCfg = cfg.UmbralDifPorcentaje,
+                TopePorcentajeBs = topePorcentajeBs,
+                TopeMontoUsdCfg = cfg.UmbralDifMontoUSD,
+                ExcedePorcentaje = excedePorcentaje,
+                ExcedeMontoUSD = excedeUsd,
+                Desglose = desglose
+            });
+        }
+
+        using var transaction = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            Compra? compra = null;
+            RetencionIslrEmitida? retIslr = null;
+            RetencionIvaEmitida? retIva = null;
+            if (cfg.ProveedorCasheaId.HasValue)
+            {
+                (compra, retIslr, retIva) = await RegistrarFacturaCompraYRetencionesAsync(
+                    empresaId, cfg, dto.FechaFacturaCashea, dto.TasaFacturaCasheaBCV,
+                    dto.NumeroFacturaCashea.Trim(),
+                    string.IsNullOrWhiteSpace(dto.NumeroControlCashea) ? "SNAT/2024/000102" : dto.NumeroControlCashea.Trim(),
+                    baseFactBs, ivaFactBs, retIvaSeniatBs, retIslrSeniatBs);
+            }
+
+            var lineasAsiento = desglose
+                .Select(d => (d.ConceptoCodigo, d.Naturaleza, d.MontoBs))
+                .ToList();
+
+            var asientoM2 = await _motor.GenerarAsientoMomento2CasheaAsync(
+                empresaId, cfg, lote.PoliticaMomento1Aplicada,
+                baseFactBs, ivaFactBs,
+                lote.MontoAnticipoComisionBs, baseAnticipadaBs, ivaAnticipadoBs,
+                provRetIvaBs, provRetIslrBs,
+                retIvaSeniatBs, retIslrSeniatBs,
+                lineasAsiento,
+                dto.FechaFacturaCashea,
+                dto.NumeroFacturaCashea.Trim(),
+                $"CIERRE FISCAL CASHEA {lote.NumeroLote} · Fact. {dto.NumeroFacturaCashea.Trim()} (T2={dto.TasaFacturaCasheaBCV:0.0000})",
+                usuarioId);
+
+            if (!asientoM2.Generada)
+                throw new InvalidOperationException(asientoM2.Advertencia ?? asientoM2.Mensaje);
+
+            if (compra != null) compra.AsientoContableId = asientoM2.AsientoId;
+            if (retIslr != null) retIslr.AsientoContableId = asientoM2.AsientoId;
+            if (retIva != null) retIva.AsientoContableId = asientoM2.AsientoId;
+
+            lote.TieneFacturaFiscal = true;
+            lote.NumeroFacturaCashea = dto.NumeroFacturaCashea.Trim();
+            lote.NumeroControlCashea = string.IsNullOrWhiteSpace(dto.NumeroControlCashea) ? "SNAT/2024/000102" : dto.NumeroControlCashea.Trim();
+            lote.FechaFacturaCashea = dto.FechaFacturaCashea.Date;
+            lote.TasaFacturaCasheaBCV = dto.TasaFacturaCasheaBCV;
+            lote.BaseImponibleFacturaBs = baseFactBs;
+            lote.IvaFacturaBs = ivaFactBs;
+            lote.RetencionIvaSeniatBs = retIvaSeniatBs;
+            lote.RetencionIslrSeniatBs = retIslrSeniatBs;
+            lote.MontoIvaRetenidoBs = retIvaSeniatBs;
+            lote.MontoIslrRetenidoBs = retIslrSeniatBs;
+            lote.CompraCasheaId = compra?.Id;
+            lote.AsientoCierreFiscalId = asientoM2.AsientoId;
+            if (lote.TieneCertificadoBursatil)
+                lote.Estado = "CERRADO_FISCAL";
+
+            foreach (var d in desglose)
+            {
+                lote.Diferencias.Add(new CasheaLoteDiferencia
+                {
+                    CasheaLoteId = lote.Id,
+                    ConceptoCodigo = d.ConceptoCodigo,
+                    Naturaleza = d.Naturaleza,
+                    MontoBs = d.MontoBs,
+                    EquivalenteUSD = d.EquivalenteUSD,
+                    SuperoUmbral = !pasaAutomatico,
+                    ConfirmadoPorUsuarioId = !pasaAutomatico ? usuarioId : null,
+                    FechaRegistro = DateHelper.GetVenezuelaTime()
+                });
+            }
+
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return (lote, null);
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
+    }
 
-            var cxcIds = ordenes.Where(o => o.CuentaPorCobrarId.HasValue).Select(o => o.CuentaPorCobrarId!.Value).ToList();
-            var cxcs = await _context.CuentasPorCobrar.Where(c => cxcIds.Contains(c.Id)).ToListAsync();
+    /// <summary>
+    /// Momento 2B Cashea: Cierre del Certificado Bursátil emitido por la Casa de Bolsa.
+    /// </summary>
+    public async Task<LoteLiquidacionCashea> CerrarFactoringAsync(
+        int empresaId,
+        int loteId,
+        CerrarFactoringCasheaDto dto,
+        int usuarioId)
+    {
+        var lote = await _context.LotesLiquidacionCashea
+            .FirstOrDefaultAsync(l => l.Id == loteId && l.EmpresaId == empresaId)
+            ?? throw new InvalidOperationException("El lote Cashea no existe en esta empresa.");
 
-            foreach (var o in ordenes)
+        if (lote.TieneCertificadoBursatil)
+            throw new InvalidOperationException("Este lote ya posee Certificado Bursátil registrado.");
+        if (string.IsNullOrWhiteSpace(dto.SoporteCasaBolsa))
+            throw new InvalidOperationException("Indique el N° o referencia del Certificado Bursátil.");
+
+        var cfg = await EnsureConfigAsync(empresaId);
+        var fechaCert = dto.FechaCertificadoBursatil == default ? DateHelper.GetVenezuelaTime() : dto.FechaCertificadoBursatil;
+
+        using var transaction = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            int? asientoFactoringId = null;
+            if (lote.MontoAnticipoFactoringBs > 0.005m)
             {
-                o.Estado = "LIQUIDADA";
-                o.MontoPendienteUSD = 0m;
-                o.LoteLiquidacionCasheaId = lote.Id;
-                o.FechaLiquidacion = fechaLiq;
-                o.TasaLiquidacionBCV = t1;
-                o.LiberadoParaMedicos = true;
+                var asientoF = await _motor.GenerarAsientoMomento2BCertificadoAsync(
+                    empresaId, cfg, lote.MontoAnticipoFactoringBs,
+                    fechaCert, dto.SoporteCasaBolsa.Trim(),
+                    $"CERTIFICADO BURSÁTIL CASHEA {lote.NumeroLote} · {dto.SoporteCasaBolsa.Trim()}",
+                    usuarioId);
+                if (!asientoF.Generada)
+                    throw new InvalidOperationException(asientoF.Advertencia ?? asientoF.Mensaje);
+                asientoFactoringId = asientoF.AsientoId;
             }
-            foreach (var c in cxcs)
-            {
-                c.SaldoPendienteUSD = 0m;
-                c.Estado = "Pagada";
-                c.TasaUltimaRevaluacionBCV = t1;
-                c.SaldoRevaluadoBs = 0m;
-            }
+
+            lote.TieneCertificadoBursatil = true;
+            lote.SoporteCasaBolsa = dto.SoporteCasaBolsa.Trim();
+            lote.FechaCertificadoBursatil = fechaCert.Date;
+            lote.AsientoFactoringId = asientoFactoringId;
+            if (lote.TieneFacturaFiscal)
+                lote.Estado = "CERRADO_FISCAL";
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
@@ -675,7 +1296,8 @@ public class CasheaService
     public async Task<object> GetReporteRentabilidadAsync(int empresaId, DateTime? desde, DateTime? hasta)
     {
         var ordenesQ = _context.OrdenesCashea.AsNoTracking().Where(o => o.EmpresaId == empresaId && o.Estado != "CANCELADA");
-        var lotesQ = _context.LotesLiquidacionCashea.AsNoTracking().Where(l => l.EmpresaId == empresaId && l.Estado == "LIQUIDADO");
+        var lotesQ = _context.LotesLiquidacionCashea.AsNoTracking().Where(l => l.EmpresaId == empresaId
+            && (l.Estado == "LIQUIDADO" || l.Estado == "LIQUIDADO_PENDIENTE_FISCAL" || l.Estado == "CERRADO_FISCAL"));
         if (desde.HasValue)
         {
             ordenesQ = ordenesQ.Where(o => o.FechaEmision >= desde.Value.Date);
@@ -744,20 +1366,36 @@ public class LineaReporteCasheaInput
 public class LiquidarLoteCasheaDto
 {
     public int EmpresaId { get; set; }
+    public int? LoteBorradorId { get; set; }
     public string? NumeroLote { get; set; }
     public DateTime FechaInicioSemana { get; set; }
     public DateTime FechaFinSemana { get; set; }
+    public DateTime? FechaInicioPeriodo { get; set; }
+    public DateTime? FechaFinPeriodo { get; set; }
     public DateTime FechaLiquidacion { get; set; }
     public decimal TasaLiquidacionBCV { get; set; }
     public int CuentaBancariaId { get; set; }
     public string? ReferenciaBancaria { get; set; }
+    public bool? TieneFacturaFiscal { get; set; }
+    public bool? TieneCertificadoBursatil { get; set; }
     public string? NumeroFacturaCashea { get; set; }
     public string? NumeroControlCashea { get; set; }
     public string? SoporteCasaBolsa { get; set; }
     public decimal? MontoNetoBancarioBs { get; set; }
+    public decimal? MontoBrutoFinanciadoExcelUSD { get; set; }
+    public decimal? MontoComisionTecExcelUSD { get; set; }
+    public decimal? MontoIvaExcelUSD { get; set; }
+    public decimal? MontoRetIvaExcelUSD { get; set; }
+    public decimal? MontoRetIslrExcelUSD { get; set; }
+    public decimal? MontoFactoringExcelUSD { get; set; }
+    public decimal? MontoNetoBancarioExcelUSD { get; set; }
+    public decimal? MontoAjustesCancelacionesUSD { get; set; }
+    public decimal? MontoCuponesUSD { get; set; }
+    public decimal? MontoErroresBancariosUSD { get; set; }
     public bool CompensacionDescontoRetenciones { get; set; } = false;
     public bool RegistrarDiferencialTerceros { get; set; } = false;
     public List<int> OrdenIds { get; set; } = new();
+    public List<VinculoVentaManualCasheaDto>? VentasVinculadas { get; set; }
     public List<OverrideLineaLoteCasheaDto>? Lineas { get; set; }
     public List<LineaReporteCasheaInput>? Ajustes { get; set; }
 }

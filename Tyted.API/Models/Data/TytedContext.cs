@@ -58,6 +58,7 @@ namespace Tyted.API.Data
         public DbSet<OrdenCashea> OrdenesCashea { get; set; } = default!;
         public DbSet<LoteLiquidacionCashea> LotesLiquidacionCashea { get; set; } = default!;
         public DbSet<LoteCasheaDetalle> LotesCasheaDetalles { get; set; } = default!;
+        public DbSet<CasheaLoteDiferencia> CasheaLotesDiferencias { get; set; } = default!;
 
         // --- TESORERÍA CLÍNICA: ANTICIPOS DE PACIENTES ---
         public DbSet<AnticipoPaciente> AnticiposPacientes { get; set; } = default!;
@@ -525,6 +526,15 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 entity.HasOne(d => d.Lote)
                     .WithMany(l => l.Detalles)
                     .HasForeignKey(d => d.LoteLiquidacionCasheaId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<CasheaLoteDiferencia>(entity =>
+            {
+                entity.HasIndex(d => d.CasheaLoteId);
+                entity.HasOne(d => d.Lote)
+                    .WithMany(l => l.Diferencias)
+                    .HasForeignKey(d => d.CasheaLoteId)
                     .OnDelete(DeleteBehavior.Cascade);
             });
 

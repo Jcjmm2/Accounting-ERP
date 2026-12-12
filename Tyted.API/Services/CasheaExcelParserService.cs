@@ -1,0 +1,583 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using ClosedXML.Excel;
+using Microsoft.EntityFrameworkCore;
+using Tyted.API.Data;
+using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
+
+namespace Tyted.API.Services
+{
+    /// <summary>
+    /// Lector nativo (.xlsx con ClosedXML) para los reportes oficiales semanales de Cashea
+    /// ("Reporte_Factoring Casa de Bolsa_*.xlsx"): parsea Reporte Semanal, Servicios Prestados,
+    /// Órdenes_FCB (agrupando por N° de orden para evitar triple conteo de cuotas), Ajustes y
+    /// Órdenes Canceladas, validando cuadre con tolerancia de $0,01 y sugiriendo candidatos ERP.
+    /// </summary>
+    public class CasheaExcelParserService
+    {
+        private readonly TytedContext _context;
+
+        public CasheaExcelParserService(TytedContext context)
+        {
+            _context = context;
+        }
+
+        private static string Normalizar(string? texto)
+        {
+            if (string.IsNullOrWhiteSpace(texto)) return string.Empty;
+            var formD = texto.Trim().Normalize(NormalizationForm.FormD);
+            var sb = new StringBuilder(formD.Length);
+            foreach (var ch in formD)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
+                    sb.Append(ch);
+            }
+            return Regex.Replace(sb.ToString().ToUpperInvariant(), @"\s+", " ");
+        }
+
+        private static bool TryParseDecimal(IXLCell cell, out decimal valor)
+        {
+            valor = 0m;
+            if (cell == null || cell.IsEmpty()) return false;
+            if (cell.DataType == XLDataType.Number)
+            {
+                valor = Convert.ToDecimal(cell.GetDouble(), CultureInfo.InvariantCulture);
+                return true;
+            }
+            var raw = cell.GetFormattedString()?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+
+            var negativo = raw.StartsWith("(") && raw.EndsWith(")");
+            raw = raw.Replace("$", "").Replace("USD", "", StringComparison.OrdinalIgnoreCase)
+                .Replace("%", "").Replace("(", "").Replace(")", "").Trim();
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+
+            // Maneja 1,234.56 y 1.234,56 / 2,40
+            if (raw.Contains(',') && raw.Contains('.'))
+            {
+                if (raw.LastIndexOf(',') > raw.LastIndexOf('.'))
+                    raw = raw.Replace(".", "").Replace(',', '.');
+                else
+                    raw = raw.Replace(",", "");
+            }
+            else if (raw.Contains(','))
+            {
+                var partes = raw.Split(',');
+                raw = partes.Length == 2 && partes[1].Length <= 4
+                    ? raw.Replace(',', '.')
+                    : raw.Replace(",", "");
+            }
+
+            if (decimal.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out valor))
+            {
+                if (negativo) valor = -Math.Abs(valor);
+                return true;
+            }
+            return false;
+        }
+
+        private static bool TryParseFecha(IXLCell cell, out DateTime fecha)
+        {
+            fecha = default;
+            if (cell == null || cell.IsEmpty()) return false;
+            if (cell.DataType == XLDataType.DateTime)
+            {
+                fecha = cell.GetDateTime().Date;
+                return true;
+            }
+            if (cell.DataType == XLDataType.Number)
+            {
+                try
+                {
+                    fecha = DateTime.FromOADate(cell.GetDouble()).Date;
+                    return true;
+                }
+                catch { }
+            }
+            var txt = cell.GetFormattedString()?.Trim() ?? string.Empty;
+            var formatos = new[] { "dd/MM/yyyy", "d/M/yyyy", "yyyy-MM-dd", "dd-MM-yyyy", "MM/dd/yyyy" };
+            return DateTime.TryParseExact(txt, formatos, CultureInfo.InvariantCulture, DateTimeStyles.None, out fecha)
+                || DateTime.TryParse(txt, new CultureInfo("es-VE"), DateTimeStyles.None, out fecha);
+        }
+
+        private static decimal? ExtraerPrimerDecimalEnFila(IXLRow row, int colInicio = 2)
+        {
+            var maxCol = Math.Max(colInicio + 8, row.LastCellUsed()?.Address.ColumnNumber ?? colInicio);
+            for (int c = colInicio; c <= maxCol; c++)
+            {
+                if (TryParseDecimal(row.Cell(c), out var val))
+                    return val;
+            }
+            return null;
+        }
+
+        private static IXLWorksheet? BuscarHoja(XLWorkbook wb, params string[] patrones)
+        {
+            foreach (var p in patrones)
+            {
+                var normP = Normalizar(p);
+                var exact = wb.Worksheets.FirstOrDefault(w => Normalizar(w.Name) == normP);
+                if (exact != null) return exact;
+            }
+            foreach (var p in patrones)
+            {
+                var normP = Normalizar(p);
+                var partial = wb.Worksheets.FirstOrDefault(w => Normalizar(w.Name).Contains(normP));
+                if (partial != null) return partial;
+            }
+            return null;
+        }
+
+        public async Task<AnalisisExcelCasheaResponseDto> AnalizarExcelAsync(
+            Stream archivoStream,
+            string nombreArchivo,
+            int empresaId,
+            int margenDias = 3)
+        {
+            if (archivoStream == null)
+                throw new InvalidOperationException("El archivo Excel es obligatorio.");
+
+            var resultado = new AnalisisExcelCasheaResponseDto
+            {
+                NombreArchivo = nombreArchivo ?? "Reporte_Cashea.xlsx"
+            };
+
+            using var wb = new XLWorkbook(archivoStream);
+
+            // -----------------------------------------------------------------
+            // 1. HOJA "Reporte Semanal"
+            // -----------------------------------------------------------------
+            var hojaResumen = BuscarHoja(wb, "Reporte Semanal", "Resumen Semanal")
+                ?? wb.Worksheets.FirstOrDefault()
+                ?? throw new InvalidOperationException("El libro Excel no contiene hojas.");
+
+            var lastRow = hojaResumen.LastRowUsed()?.RowNumber() ?? 1;
+            var lastCol = hojaResumen.LastColumnUsed()?.ColumnNumber() ?? 10;
+
+            for (int r = 1; r <= lastRow; r++)
+            {
+                var row = hojaResumen.Row(r);
+                // Detectar período en cualquier celda de cabecera (ej: "Del 02/11/2026 Hasta 08/11/2026")
+                for (int c = 1; c <= lastCol; c++)
+                {
+                    var rawCell = row.Cell(c).GetFormattedString()?.Trim();
+                    if (string.IsNullOrWhiteSpace(rawCell)) continue;
+                    var matches = Regex.Matches(rawCell, @"(\d{1,2}/\d{1,2}/\d{4})");
+                    if (matches.Count >= 2 && !resultado.FechaInicioPeriodo.HasValue)
+                    {
+                        if (DateTime.TryParseExact(matches[0].Value, new[] { "d/M/yyyy", "dd/MM/yyyy" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fIni)
+                            && DateTime.TryParseExact(matches[1].Value, new[] { "d/M/yyyy", "dd/MM/yyyy" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fFin))
+                        {
+                            resultado.FechaInicioPeriodo = fIni.Date;
+                            resultado.FechaFinPeriodo = fFin.Date;
+                            resultado.TextoPeriodo = rawCell;
+                        }
+                    }
+                }
+
+                // Buscar etiqueta en primeras 3 columnas
+                int colEtiqueta = 0;
+                string etiqueta = string.Empty;
+                for (int c = 1; c <= Math.Min(3, lastCol); c++)
+                {
+                    var txt = Normalizar(row.Cell(c).GetFormattedString());
+                    if (!string.IsNullOrWhiteSpace(txt))
+                    {
+                        colEtiqueta = c;
+                        etiqueta = txt;
+                        break;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(etiqueta)) continue;
+
+                var val = ExtraerPrimerDecimalEnFila(row, colEtiqueta + 1);
+                if (!val.HasValue) continue;
+
+                var v = val.Value;
+                if (etiqueta.Contains("VENTAS TOTALES"))
+                    resultado.VentasTotalesUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("MONTO PAGADO EN CAJA"))
+                    resultado.MontoPagadoCajaUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("PORCENTAJE FINANCIADO") || etiqueta.Contains("% FINANCIADO"))
+                    resultado.PorcentajeFinanciado = v > 0m && v <= 1m ? Math.Round(v * 100m, 2) : Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("MONTO FINANCIADO A DESEMBOLSAR"))
+                    resultado.MontoFinanciadoADesembolsarUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("DESCUENTO SOBRE MONTO FINANCIADO"))
+                    resultado.DescuentoFactoringUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("MONTO FINANCIADO"))
+                    resultado.MontoFinanciadoUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("SERVICIOS PRESTADOS") && !etiqueta.Contains("TOTAL"))
+                    resultado.ServiciosPrestadosUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("IVA 16") || etiqueta == "IVA" || etiqueta.Contains("IVA (16%)"))
+                    resultado.Iva16USD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("IVA RETENIDO POR ALIADO") || etiqueta.Contains("IVA RETENIDO"))
+                    resultado.IvaRetenidoAliadoUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("IVA A PAGAR A CASHEA"))
+                    resultado.IvaAPagarCasheaInformativoUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("ISLR RETENIDO POR ALIADO") || etiqueta.Contains("ISLR RETENIDO"))
+                    resultado.IslrRetenidoAliadoUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("TOTAL SERVICIOS TECNOLOGICOS"))
+                    resultado.TotalServiciosTecnologicosUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("COMPRA DE ORDENES"))
+                    resultado.CompraOrdenesPeriodoUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("TOTAL A DESEMBOLSAR DE ORDENES"))
+                    resultado.TotalADesembolsarOrdenesUSD = Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("AJUSTES PERIODOS ANTERIORES"))
+                    resultado.AjustesPeriodosAnterioresUSD = Math.Round(v, 2);
+                else if (etiqueta.Contains("CUPONES"))
+                    resultado.CuponesUSD = Math.Round(v, 2);
+                else if (etiqueta.Contains("ERRORES BANCARIOS"))
+                    resultado.ErroresBancariosUSD = Math.Round(v, 2);
+                else if (etiqueta.Contains("TOTAL A PAGAR CASHEA"))
+                    resultado.TotalAPagarCasheaNetoUSD = Math.Round(Math.Abs(v), 2);
+            }
+
+            if (resultado.PorcentajeFinanciado <= 0m && resultado.VentasTotalesUSD > 0m && resultado.MontoFinanciadoUSD > 0m)
+                resultado.PorcentajeFinanciado = Math.Round((resultado.MontoFinanciadoUSD / resultado.VentasTotalesUSD) * 100m, 2);
+
+            if (resultado.MontoFinanciadoADesembolsarUSD <= 0m && resultado.MontoFinanciadoUSD > 0m)
+                resultado.MontoFinanciadoADesembolsarUSD = resultado.MontoFinanciadoUSD;
+
+            // Cuadre obligatorio Servicios Tecnológicos con tolerancia $0,01 (ignora "IVA a pagar a CASHEA")
+            var esperadoServicios = Math.Round(
+                resultado.ServiciosPrestadosUSD
+                + resultado.Iva16USD
+                - resultado.IvaRetenidoAliadoUSD
+                - resultado.IslrRetenidoAliadoUSD, 2);
+            resultado.DiferenciaCuadreServiciosUSD = Math.Round(esperadoServicios - resultado.TotalServiciosTecnologicosUSD, 2);
+            resultado.CuadreServiciosTecnologicosOk = Math.Abs(resultado.DiferenciaCuadreServiciosUSD) <= 0.01m;
+            resultado.RetencionesYaDescontadasPorCashea = resultado.IvaRetenidoAliadoUSD > 0m || resultado.IslrRetenidoAliadoUSD > 0m;
+
+            // -----------------------------------------------------------------
+            // 2. HOJA "Servicios Prestados"
+            // -----------------------------------------------------------------
+            var hojaServicios = BuscarHoja(wb, "Servicios Prestados", "Servicios");
+            decimal? tasaHojaServicios = null;
+            if (hojaServicios != null)
+            {
+                var rMax = hojaServicios.LastRowUsed()?.RowNumber() ?? 1;
+                var cMax = hojaServicios.LastColumnUsed()?.ColumnNumber() ?? 1;
+                int colTasa = 0;
+                for (int r = 1; r <= Math.Min(10, rMax); r++)
+                {
+                    for (int c = 1; c <= cMax; c++)
+                    {
+                        var h = Normalizar(hojaServicios.Cell(r, c).GetFormattedString());
+                        if (h.Contains("TASA") || h.Contains("% COMISION") || h.Contains("PORCENTAJE COMISION") || h == "%")
+                            colTasa = c;
+                    }
+                    if (colTasa > 0)
+                    {
+                        for (int rr = r + 1; rr <= rMax; rr++)
+                        {
+                            if (TryParseDecimal(hojaServicios.Cell(rr, colTasa), out var tv) && tv > 0m)
+                            {
+                                tasaHojaServicios = tv <= 1m ? Math.Round(tv * 100m, 2) : Math.Round(tv, 2);
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+                for (int r = 1; r <= rMax; r++)
+                {
+                    var filaTxt = string.Join(" ", Enumerable.Range(1, cMax).Select(c => hojaServicios.Cell(r, c).GetFormattedString().Trim()).Where(x => x != ""));
+                    var normFila = Normalizar(filaTxt);
+                    if (normFila.Contains("DEVOLUCION") || normFila.Contains("INCIDENCIA") || normFila.Contains("REVERSO"))
+                        resultado.IncidenciasServiciosPrestados.Add(filaTxt);
+                }
+            }
+
+            resultado.TasaComisionEfectivaPct = tasaHojaServicios
+                ?? (resultado.VentasTotalesUSD > 0m
+                    ? Math.Round((resultado.ServiciosPrestadosUSD / resultado.VentasTotalesUSD) * 100m, 2)
+                    : 0m);
+            resultado.TasaFactoringEfectivaPct = resultado.MontoFinanciadoADesembolsarUSD > 0m
+                ? Math.Round((resultado.DescuentoFactoringUSD / resultado.MontoFinanciadoADesembolsarUSD) * 100m, 2)
+                : 0m;
+
+            // -----------------------------------------------------------------
+            // 3. HOJA "Órdenes_FCB" (REGLA CRÍTICA ANTI-TRIPLE CONTEO POR CUOTAS)
+            // -----------------------------------------------------------------
+            var hojaOrdenes = BuscarHoja(wb, "Órdenes_FCB", "Ordenes_FCB", "Ordenes FCB", "Ordenes");
+            if (hojaOrdenes != null)
+            {
+                var rMax = hojaOrdenes.LastRowUsed()?.RowNumber() ?? 1;
+                var cMax = hojaOrdenes.LastColumnUsed()?.ColumnNumber() ?? 1;
+
+                int headerRow = 0;
+                int colOrden = 0, colFecha = 0, colCedula = 0, colTotal = 0, colFinanciado = 0;
+
+                for (int r = 1; r <= Math.Min(15, rMax); r++)
+                {
+                    for (int c = 1; c <= cMax; c++)
+                    {
+                        var h = Normalizar(hojaOrdenes.Cell(r, c).GetFormattedString());
+                        if (string.IsNullOrWhiteSpace(h)) continue;
+                        if (h.Contains("NUMERO DE ORDEN") || h.Contains("NRO ORDEN") || h == "ORDEN" || h.Contains("ID ORDEN"))
+                            colOrden = c;
+                        else if (h.Contains("FECHA"))
+                            colFecha = c;
+                        else if (h.Contains("CEDULA") || h.Contains("DOCUMENTO") || h.Contains("RIF"))
+                            colCedula = c;
+                        else if (h.Contains("MONTO TOTAL"))
+                            colTotal = c;
+                        else if (h.Contains("MONTO FINANCIADO") || h == "FINANCIADO")
+                            colFinanciado = c;
+                    }
+                    if (colOrden > 0 && (colFinanciado > 0 || colTotal > 0))
+                    {
+                        headerRow = r;
+                        break;
+                    }
+                }
+
+                if (headerRow > 0)
+                {
+                    var filasCrudas = new List<(string Orden, DateTime? Fecha, string Cedula, decimal Total, decimal Financiado)>();
+                    for (int r = headerRow + 1; r <= rMax; r++)
+                    {
+                        var numOrden = hojaOrdenes.Cell(r, colOrden).GetFormattedString()?.Trim();
+                        if (string.IsNullOrWhiteSpace(numOrden)) continue;
+                        if (Normalizar(numOrden).Contains("TOTAL")) continue;
+
+                        DateTime? fecha = null;
+                        if (colFecha > 0 && TryParseFecha(hojaOrdenes.Cell(r, colFecha), out var fParsed))
+                            fecha = fParsed;
+                        var cedula = colCedula > 0 ? hojaOrdenes.Cell(r, colCedula).GetFormattedString()?.Trim() ?? string.Empty : string.Empty;
+                        decimal total = 0m;
+                        if (colTotal > 0) TryParseDecimal(hojaOrdenes.Cell(r, colTotal), out total);
+                        decimal fin = 0m;
+                        if (colFinanciado > 0) TryParseDecimal(hojaOrdenes.Cell(r, colFinanciado), out fin);
+
+                        filasCrudas.Add((numOrden, fecha, cedula, Math.Round(total, 2), Math.Round(fin, 2)));
+                    }
+
+                    resultado.OrdenesAgrupadas = filasCrudas
+                        .GroupBy(x => x.Orden, StringComparer.OrdinalIgnoreCase)
+                        .Select(g =>
+                        {
+                            var totalOrden = g.Max(x => x.Total);
+                            var financiado = Math.Round(g.Sum(x => x.Financiado), 2);
+                            var inicial = Math.Max(0m, Math.Round(totalOrden - financiado, 2));
+                            var pctIni = totalOrden > 0m ? Math.Round((inicial / totalOrden) * 100m, 2) : 0m;
+                            var pctFin = totalOrden > 0m ? Math.Round((financiado / totalOrden) * 100m, 2) : 0m;
+                            return new OrdenAgrupadaExcelDto
+                            {
+                                NumeroOrdenCashea = g.Key,
+                                FechaCompra = g.Select(x => x.Fecha).FirstOrDefault(f => f.HasValue),
+                                CedulaUsuario = g.Select(x => x.Cedula).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? string.Empty,
+                                CantidadCuotas = g.Count(),
+                                MontoTotalOrdenUSD = totalOrden,
+                                MontoInicialUSD = inicial,
+                                MontoFinanciadoUSD = financiado,
+                                PorcentajeInicial = pctIni,
+                                PorcentajeFinanciado = pctFin
+                            };
+                        })
+                        .ToList();
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 4. HOJAS "Ajustes" y "Ordenes Canceladas dentro del p"
+            // -----------------------------------------------------------------
+            var hojaAjustes = BuscarHoja(wb, "Ajustes");
+            if (hojaAjustes != null)
+            {
+                resultado.Ajustes = LeerFilasAjustesOCanceladas(hojaAjustes, "AJUSTE", "Verificar impacto en liquidación semanal");
+                if (resultado.Ajustes.Count > 0)
+                    resultado.AlertasOperativas.Add($"Se detectaron {resultado.Ajustes.Count} ajuste(s) de períodos anteriores en el Excel.");
+            }
+
+            var hojaCanceladas = BuscarHoja(wb, "Ordenes Canceladas dentro del p", "Ordenes Canceladas", "Canceladas");
+            if (hojaCanceladas != null)
+            {
+                resultado.OrdenesCanceladas = LeerFilasAjustesOCanceladas(hojaCanceladas, "CANCELACION", "Proponer reverso administrativo de orden Cashea/CxC");
+                if (resultado.OrdenesCanceladas.Count > 0)
+                    resultado.AlertasOperativas.Add($"Se detectaron {resultado.OrdenesCanceladas.Count} orden(es) cancelada(s) dentro del período.");
+            }
+
+            if (resultado.CuponesUSD != 0m)
+                resultado.AlertasOperativas.Add($"Cupones aplicados en el período: ${resultado.CuponesUSD:0.00} USD.");
+            if (resultado.ErroresBancariosUSD != 0m)
+                resultado.AlertasOperativas.Add($"Errores bancarios reportados: ${resultado.ErroresBancariosUSD:0.00} USD.");
+            if (!resultado.CuadreServiciosTecnologicosOk)
+                resultado.AlertasOperativas.Add($"Advertencia de cuadre en Servicios Tecnológicos (dif: ${resultado.DiferenciaCuadreServiciosUSD:0.00} USD).");
+
+            // -----------------------------------------------------------------
+            // 5. VALIDACIÓN PLAN EFECTIVO VS MAESTRO
+            // -----------------------------------------------------------------
+            var planesActivos = await _context.PlanesCashea
+                .AsNoTracking()
+                .Where(p => p.EmpresaId == empresaId && p.Activo)
+                .ToListAsync();
+
+            var planMatch = planesActivos.FirstOrDefault(p =>
+                Math.Abs(p.PorcentajeComisionTec - resultado.TasaComisionEfectivaPct) <= 0.25m
+                && Math.Abs(p.PorcentajeDescuentoFactoring - resultado.TasaFactoringEfectivaPct) <= 0.25m);
+
+            if (planMatch != null)
+            {
+                resultado.PlanCoincide = true;
+                resultado.PlanSugeridoId = planMatch.Id;
+                resultado.PlanSugeridoNombre = planMatch.Nombre;
+            }
+            else
+            {
+                resultado.PlanCoincide = false;
+                resultado.AlertasPlan.Add(
+                    $"Las tasas detectadas en el Excel (Comisión {resultado.TasaComisionEfectivaPct:0.##}% · Factoring {resultado.TasaFactoringEfectivaPct:0.##}%) no coinciden exactamente con ningún plan activo del maestro.");
+            }
+
+            // -----------------------------------------------------------------
+            // 6. CANDIDATOS DEL ERP PARA CONCILIACIÓN MANUAL (sin bloquear ni forzar match)
+            // -----------------------------------------------------------------
+            var qOrdenes = _context.OrdenesCashea
+                .AsNoTracking()
+                .Include(o => o.Venta)
+                    .ThenInclude(v => v!.Cliente)
+                .Where(o => o.EmpresaId == empresaId && (o.Estado == "PENDIENTE_LIQUIDAR" || o.Estado == "AJUSTADA"));
+
+            DateTime? rangoIni = resultado.FechaInicioPeriodo?.AddDays(-Math.Max(0, margenDias));
+            DateTime? rangoFinExcl = resultado.FechaFinPeriodo?.AddDays(Math.Max(0, margenDias) + 1);
+            if (rangoIni.HasValue && rangoFinExcl.HasValue)
+                qOrdenes = qOrdenes.Where(o => o.FechaEmision >= rangoIni.Value && o.FechaEmision < rangoFinExcl.Value);
+
+            var ordenesErp = await qOrdenes.OrderBy(o => o.FechaEmision).ThenBy(o => o.Id).ToListAsync();
+            var ventaIdsYaCashea = ordenesErp.Select(o => o.VentaId).ToHashSet();
+
+            foreach (var o in ordenesErp)
+            {
+                var sugExacta = resultado.OrdenesAgrupadas.FirstOrDefault(x =>
+                    string.Equals(x.NumeroOrdenCashea, o.NumeroOrdenCashea, StringComparison.OrdinalIgnoreCase));
+                var sugMonto = sugExacta ?? resultado.OrdenesAgrupadas.FirstOrDefault(x =>
+                    Math.Abs(x.MontoFinanciadoUSD - o.MontoPendienteUSD) <= 0.05m
+                    && Math.Abs(x.MontoTotalOrdenUSD - o.MontoFacturaUSD) <= 0.05m);
+
+                resultado.CandidatosErp.Add(new VentaSugerenciaErpDto
+                {
+                    TipoRegistro = "ORDEN_CASHEA",
+                    OrdenCasheaId = o.Id,
+                    VentaId = o.VentaId,
+                    NumeroFactura = o.NumeroFactura ?? o.Venta?.NumeroFactura ?? $"#{o.VentaId}",
+                    NumeroOrdenCashea = o.NumeroOrdenCashea,
+                    FechaEmision = o.FechaEmision,
+                    ClienteNombre = o.Venta?.Cliente?.Nombre ?? "Cliente",
+                    ClienteRif = o.Venta?.Cliente?.Rif ?? string.Empty,
+                    TasaEmisionBCV = o.TasaEmisionBCV,
+                    MontoTotalUSD = o.MontoFacturaUSD,
+                    MontoInicialUSD = o.MontoInicialUSD,
+                    MontoFinanciadoUSD = o.MontoPendienteUSD,
+                    OrdenExcelSugerida = sugExacta?.NumeroOrdenCashea ?? sugMonto?.NumeroOrdenCashea,
+                    MotivoSugerencia = sugExacta != null
+                        ? "Coincide N° Orden Cashea"
+                        : (sugMonto != null ? "Coincide Total/Financiado USD" : null)
+                });
+            }
+
+            if (rangoIni.HasValue && rangoFinExcl.HasValue)
+            {
+                var ventasSinOrden = await _context.Ventas
+                    .AsNoTracking()
+                    .Include(v => v.Cliente)
+                    .Where(v => v.EmpresaId == empresaId
+                        && !v.IsAnulada
+                        && v.Origen != "Fiscal"
+                        && v.FechaVenta >= rangoIni.Value
+                        && v.FechaVenta < rangoFinExcl.Value
+                        && !ventaIdsYaCashea.Contains(v.VentaId))
+                    .OrderBy(v => v.FechaVenta)
+                    .Take(50)
+                    .ToListAsync();
+
+                foreach (var v in ventasSinOrden)
+                {
+                    var sugPorMonto = resultado.OrdenesAgrupadas.FirstOrDefault(x =>
+                        Math.Abs(x.MontoTotalOrdenUSD - v.TotalMonedaBase) <= 0.05m);
+                    resultado.CandidatosErp.Add(new VentaSugerenciaErpDto
+                    {
+                        TipoRegistro = "VENTA_SIN_ORDEN",
+                        OrdenCasheaId = null,
+                        VentaId = v.VentaId,
+                        NumeroFactura = v.NumeroFactura,
+                        NumeroOrdenCashea = v.NumeroOrdenCashea,
+                        FechaEmision = v.FechaVenta,
+                        ClienteNombre = v.Cliente?.Nombre ?? "Cliente",
+                        ClienteRif = v.Cliente?.Rif ?? string.Empty,
+                        TasaEmisionBCV = v.TasaDeCambio,
+                        MontoTotalUSD = v.TotalMonedaBase,
+                        MontoInicialUSD = v.MontoInicialPagadoUSD,
+                        MontoFinanciadoUSD = Math.Max(0m, Math.Round(v.TotalMonedaBase - v.MontoInicialPagadoUSD, 2)),
+                        OrdenExcelSugerida = sugPorMonto?.NumeroOrdenCashea,
+                        MotivoSugerencia = sugPorMonto != null ? "Posible venta Cashea sin N° Orden asignado (coincide Total USD)" : null
+                    });
+                }
+            }
+
+            return resultado;
+        }
+
+        private static List<AjusteCancelacionExcelDto> LeerFilasAjustesOCanceladas(
+            IXLWorksheet hoja, string tipo, string accion)
+        {
+            var lista = new List<AjusteCancelacionExcelDto>();
+            var rMax = hoja.LastRowUsed()?.RowNumber() ?? 0;
+            var cMax = hoja.LastColumnUsed()?.ColumnNumber() ?? 0;
+            if (rMax <= 1 || cMax == 0) return lista;
+
+            int headerRow = 0;
+            int colOrden = 0, colFecha = 0, colMonto = 0, colDesc = 0;
+            for (int r = 1; r <= Math.Min(10, rMax); r++)
+            {
+                for (int c = 1; c <= cMax; c++)
+                {
+                    var h = Normalizar(hoja.Cell(r, c).GetFormattedString());
+                    if (string.IsNullOrWhiteSpace(h)) continue;
+                    if (h.Contains("ORDEN")) colOrden = c;
+                    else if (h.Contains("FECHA")) colFecha = c;
+                    else if (h.Contains("MONTO") || h.Contains("FINANCIADO") || h.Contains("IMPORTE")) colMonto = c;
+                    else if (h.Contains("MOTIVO") || h.Contains("DESCRIPCION") || h.Contains("OBSERVACION")) colDesc = c;
+                }
+                if (colOrden > 0 || colMonto > 0)
+                {
+                    headerRow = r;
+                    break;
+                }
+            }
+
+            if (headerRow == 0) return lista;
+            for (int r = headerRow + 1; r <= rMax; r++)
+            {
+                var ord = colOrden > 0 ? hoja.Cell(r, colOrden).GetFormattedString()?.Trim() ?? string.Empty : string.Empty;
+                decimal monto = 0m;
+                if (colMonto > 0) TryParseDecimal(hoja.Cell(r, colMonto), out monto);
+                DateTime? fecha = null;
+                if (colFecha > 0 && TryParseFecha(hoja.Cell(r, colFecha), out var fp)) fecha = fp;
+                var desc = colDesc > 0 ? hoja.Cell(r, colDesc).GetFormattedString()?.Trim() ?? string.Empty : string.Empty;
+
+                if (string.IsNullOrWhiteSpace(ord) && monto == 0m && string.IsNullOrWhiteSpace(desc))
+                    continue;
+                if (Normalizar(ord).Contains("TOTAL")) continue;
+
+                lista.Add(new AjusteCancelacionExcelDto
+                {
+                    Tipo = tipo,
+                    NumeroOrdenCashea = ord,
+                    Fecha = fecha,
+                    MontoUSD = Math.Round(monto, 2),
+                    Descripcion = desc,
+                    AccionSugerida = accion
+                });
+            }
+            return lista;
+        }
+    }
+}
