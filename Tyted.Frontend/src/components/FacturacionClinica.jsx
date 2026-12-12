@@ -224,6 +224,15 @@ export default function FacturacionClinica() {
   const [pestana, setPestana] = useState('todos');
   const [busquedaItems, setBusquedaItems] = useState('');
   const [indiceSel, setIndiceSel] = useState(-1);
+  const [mostrarResultados, setMostrarResultados] = useState(false);
+
+  // --- ergonomía de layout (cabecera colapsable, menús compactos) ---
+  const [cabeceraColapsada, setCabeceraColapsada] = useState(false);
+  const [mostrarMenuHc, setMostrarMenuHc] = useState(false);
+  const [mostrarSelectorCaja, setMostrarSelectorCaja] = useState(false);
+  const buscadorRef = useRef(null);
+  const menuHcRef = useRef(null);
+  const skipFocusOpenRef = useRef(false);
 
   // Estado de cuentas en espera e impresión
   const [pedidosEspera, setPedidosEspera] = useState([]);
@@ -428,7 +437,11 @@ export default function FacturacionClinica() {
     });
     setBusquedaItems('');
     setIndiceSel(-1);
-    if (inpRef.current) inpRef.current.focus();
+    setMostrarResultados(false);
+    if (inpRef.current) {
+      skipFocusOpenRef.current = true;
+      inpRef.current.focus();
+    }
   };
 
   const quitarLinea = (uid) => setCarrito((prev) => prev.filter((x) => x.uid !== uid));
@@ -1378,10 +1391,15 @@ export default function FacturacionClinica() {
     }, 150);
   };
 
-  // ATAJOS DE TECLADO
+  // ATAJOS DE TECLADO Y CIERRE DE DESPLEGABLES POR CLIC EXTERNO
   useEffect(() => {
     const h = (e) => {
-      if (e.key === 'F2') { e.preventDefault(); inpRef.current?.focus(); }
+      if (e.key === 'F2') {
+        e.preventDefault();
+        setMostrarResultados(true);
+        setIndiceSel(resultados.length > 0 ? 0 : -1);
+        inpRef.current?.focus();
+      }
       else if (e.key === 'F4') { e.preventDefault(); cargarPedidosEspera(); }
       else if (e.key === 'F10') { e.preventDefault(); finalizarVenta(); }
     };
@@ -1389,200 +1407,422 @@ export default function FacturacionClinica() {
     return () => window.removeEventListener('keydown', h);
   });
 
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (buscadorRef.current && !buscadorRef.current.contains(e.target)) {
+        setMostrarResultados(false);
+      }
+      if (menuHcRef.current && !menuHcRef.current.contains(e.target)) {
+        setMostrarMenuHc(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  useEffect(() => {
+    if (mostrarResultados) {
+      setIndiceSel(resultados.length > 0 ? 0 : -1);
+    }
+  }, [busquedaItems, pestana, mostrarResultados, resultados.length]);
+
   const onKeyBusqueda = (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setIndiceSel((i) => (i < resultados.length - 1 ? i + 1 : i)); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setIndiceSel((i) => (i > 0 ? i - 1 : 0)); }
-    else if (e.key === 'Enter') { e.preventDefault(); if (indiceSel >= 0 && resultados[indiceSel]) agregarLinea(resultados[indiceSel]); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setMostrarResultados(false);
+      setIndiceSel(-1);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!mostrarResultados) {
+        setMostrarResultados(true);
+        setIndiceSel(resultados.length > 0 ? 0 : -1);
+      } else {
+        setIndiceSel((i) => (i < resultados.length - 1 ? i + 1 : i));
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setIndiceSel((i) => (i > 0 ? i - 1 : 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const idx = indiceSel >= 0 ? indiceSel : 0;
+      if (resultados[idx]) agregarLinea(resultados[idx]);
+    }
   };
 
   if (cargando) {
     return <div style={{ padding: '40px', color: C.mute, textAlign: 'center' }}>⏳ Cargando catálogo clínico…</div>;
   }
 
+  const totalUnidades = carrito.reduce((sum, l) => sum + num(l.cantidad), 0);
+  const ctaCajaSel = cuentasCaja.find((c) => String(c.id) === String(cuentaCajaId));
+  const codigoCajaTexto = ctaCajaSel ? ctaCajaSel.codigoCuenta : '1.1.1.1.01';
+  const folioLabel = tipoFolio === 'HOSPITALIZACION'
+    ? `Hospitalización${habitacionCama ? ` (${habitacionCama})` : ''}`
+    : (tipoFolio === 'EMERGENCIA' ? 'Emergencia' : 'Consulta');
+
   return (
-    <div style={{ padding: '14px', color: C.text, background: C.bg, minHeight: '100vh', boxSizing: 'border-box' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-        <div>
-          <h2 style={{ margin: 0, color: C.rojo, fontSize: '1.15rem' }}>🏥 Facturación Clínica</h2>
-          <span style={{ color: C.mute, fontSize: '0.8rem' }}>{empresaActiva?.razonSocial || empresaActiva?.nombre || ''}</span>
+    <div style={{ padding: '10px 14px', color: C.text, background: C.bg, minHeight: '100vh', boxSizing: 'border-box' }}>
+      {/* BARRA SUPERIOR */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '10px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>
+          <h2 style={{ margin: 0, color: C.rojo, fontSize: '1.1rem' }}>🏥 Facturación Clínica</h2>
+          <span style={{ color: C.mute, fontSize: '0.78rem' }}>{empresaActiva?.razonSocial || empresaActiva?.nombre || ''}</span>
         </div>
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-          <span style={{ color: C.azul, fontWeight: 'bold', fontSize: '0.85rem' }}>Tasa BCV: {fmtBs(num(tasa))} Bs/$</span>
+        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <button onClick={cargarPedidosEspera} style={{ ...bEstilo(C.verde), padding: '5px 9px', fontSize: '0.74rem' }} title="Cuentas en Espera (F4)">
+            📋 Espera (F4)
+          </button>
+          <button onClick={guardarEnEspera} style={{ ...bEstilo(C.ambar), padding: '5px 9px', fontSize: '0.74rem' }} title="Guardar cuenta actual en espera">
+            ⏸️ Pausar
+          </button>
+          {esClinica && (
+            <div ref={menuHcRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => setMostrarMenuHc((v) => !v)}
+                style={{ background: C.panel, color: C.text, border: '1px solid ' + C.border, borderRadius: '6px', padding: '5px 9px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}
+                title="Opciones de Historia Clínica"
+              >
+                ⚙️ HC ▾
+              </button>
+              {mostrarMenuHc && (
+                <div style={{ position: 'absolute', right: 0, top: 'calc(100% + 4px)', zIndex: 70, minWidth: '195px', background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', boxShadow: '0 10px 24px rgba(0,0,0,0.55)', padding: '4px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  <button
+                    type="button"
+                    onClick={() => { setMostrarMenuHc(false); abrirModalCorregirHc(); }}
+                    style={{ textAlign: 'left', background: 'transparent', color: C.ambar, border: 'none', borderRadius: '5px', padding: '7px 9px', cursor: 'pointer', fontSize: '0.76rem', fontWeight: 'bold' }}
+                    title="Corregir error de cédula o fusionar con Historia existente (requiere supervisor)"
+                  >
+                    🔗 Corregir Cédula / HC
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setMostrarMenuHc(false); verAuditoriaHc(); }}
+                    style={{ textAlign: 'left', background: 'transparent', color: C.text, border: 'none', borderRadius: '5px', padding: '7px 9px', cursor: 'pointer', fontSize: '0.76rem' }}
+                  >
+                    📜 Auditoría HC
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          <span style={{ color: C.azul, fontWeight: 'bold', fontSize: '0.82rem', padding: '0 4px' }}>Tasa BCV: {fmtBs(num(tasa))} Bs/$</span>
           <button onClick={() => setMostrarControlCaja(true)} title="Abrir Control de Caja"
-            style={{ background: cajaAbierta ? C.verde : C.rojo, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '5px 10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.75rem' }}>
+            style={{ background: cajaAbierta ? C.verde : C.rojo, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '5px 10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}>
             {cajaAbierta ? '🔓 Caja Abierta' : '🔒 Caja Cerrada — Abrir Turno'}
           </button>
         </div>
       </div>
 
-      {/* CABECERA CLINICA */}
-      <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '12px 16px', marginBottom: '14px' }}>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' }}>
-          <label style={{ fontSize: '0.75rem', color: C.mute }}>Cliente Fiscal (Pagador/Aseguradora):</label>
-          <select
-            value={clienteFiscal?.id || ''}
-            onChange={(e) => { const id = Number(e.target.value); setClienteFiscal(clientes.find((c) => c.id === id) || null); }}
-            style={{ ...inputEstilo, minWidth: '260px' }}
-          >
-            <option value="">— Cliente Eventual —</option>
-            {clientes.map((c) => <option key={c.id} value={c.id}>{c.nombre} ({c.rif})</option>)}
-          </select>
-          <button onClick={() => setModalCliente(true)} style={bEstilo(C.azul)}>➕ Nuevo</button>
-          <button onClick={cargarPedidosEspera} style={bEstilo(C.verde)}>📋 Cuentas en Espera (F4)</button>
-          <button onClick={guardarEnEspera} style={{ ...bEstilo(C.ambar), marginLeft: 'auto' }}>⏸️ Guardar en Espera</button>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
-          <div>
-            <label style={{ fontSize: '0.72rem', color: C.mute }}>Paciente (desde BD)</label>
-            <select value={pacienteId} onChange={(e) => seleccionarPaciente(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
-              <option value="">— Buscar paciente —</option>
-              {pacientes.filter((p) => !esJuridico(p.rif)).map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.rif || 'S/RIF'}){p.numeroHistoriaClinica ? ' · HC ' + p.numeroHistoriaClinica : ''}</option>)}
-            </select>
-            <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
-              <button onClick={pacienteIgualPagador} style={{ ...bEstilo(C.azul), fontSize: '0.7rem', padding: '5px 8px' }}>👤 Paciente = Pagador</button>
-              <button onClick={() => { setModalPaciente(true); cargarHistoriasClinicas(''); }} style={{ ...bEstilo(C.verde), fontSize: '0.7rem', padding: '5px 8px' }}>➕ Nuevo Paciente</button>
-              {esClinica && (
-                <>
-                  <button onClick={abrirModalCorregirHc} style={{ ...bEstilo(C.ambar), fontSize: '0.7rem', padding: '5px 8px' }} title="Corregir error de cédula o fusionar con Historia existente (requiere supervisor)">
-                    🔗 Corregir Cédula / HC
-                  </button>
-                  <button onClick={verAuditoriaHc} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', fontSize: '0.7rem', padding: '5px 8px', cursor: 'pointer' }}>
-                    📜 Auditoría HC
-                  </button>
-                </>
-              )}
+      {/* CABECERA CLINICA COMPACTA (2 FILAS / COLAPSABLE) */}
+      <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: cabeceraColapsada ? '7px 12px' : '9px 12px', marginBottom: '10px' }}>
+        {cabeceraColapsada ? (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '0.78rem' }}>
+            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <span><span style={{ color: C.mute }}>Pagador:</span> <b>{clienteFiscal ? `${clienteFiscal.nombre} (${clienteFiscal.rif})` : 'Cliente Eventual'}</b></span>
+              <span style={{ color: C.dim }}>|</span>
+              <span><span style={{ color: C.mute }}>Paciente:</span> <b style={{ color: C.verde }}>{paciente || '—'}</b>{cedulaHistoria ? ` · ${cedulaHistoria}` : ''}</span>
+              <span style={{ color: C.dim }}>|</span>
+              <span><span style={{ color: C.mute }}>Dr.:</span> <b>{medicoTratanteNombre || 'Sin médico'}</b></span>
+              <span style={{ color: C.dim }}>|</span>
+              <span><span style={{ color: C.mute }}>Folio:</span> <b style={{ color: C.azul }}>{folioLabel}</b>{cartaAval ? ` · Aval: ${cartaAval}` : ''}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCabeceraColapsada(false)}
+              style={{ background: C.panel2, color: C.azul, border: '1px solid ' + C.border, borderRadius: '5px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 'bold' }}
+            >
+              ▼ Editar cabecera
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: '8px', alignItems: 'end' }}>
+            {/* FILA 1: Cliente Fiscal (5) + Paciente (5) + Cédula/HC (2) */}
+            <div style={{ gridColumn: 'span 5' }}>
+              <label style={{ fontSize: '0.7rem', color: C.mute, display: 'block', marginBottom: '2px' }}>Cliente Fiscal (Pagador / Aseguradora)</label>
+              <div style={{ display: 'flex', gap: '4px', alignItems: 'stretch' }}>
+                <select
+                  value={clienteFiscal?.id || ''}
+                  onChange={(e) => { const id = Number(e.target.value); setClienteFiscal(clientes.find((c) => c.id === id) || null); }}
+                  style={{ ...inputEstilo, flex: 1, minWidth: 0, padding: '5px 8px', fontSize: '0.8rem', height: '30px' }}
+                >
+                  <option value="">— Cliente Eventual —</option>
+                  {clientes.map((c) => <option key={c.id} value={c.id}>{c.nombre} ({c.rif})</option>)}
+                </select>
+                <button onClick={() => setModalCliente(true)} style={{ ...bEstilo(C.azul), padding: '0 9px', height: '30px', fontSize: '0.78rem', flexShrink: 0 }} title="Nuevo Cliente Fiscal">➕</button>
+              </div>
+            </div>
+
+            <div style={{ gridColumn: 'span 5' }}>
+              <label style={{ fontSize: '0.7rem', color: C.mute, display: 'block', marginBottom: '2px' }}>Paciente (desde BD)</label>
+              <div style={{ display: 'flex', gap: '4px', alignItems: 'stretch' }}>
+                <select
+                  value={pacienteId}
+                  onChange={(e) => seleccionarPaciente(e.target.value)}
+                  style={{ ...inputEstilo, flex: 1, minWidth: 0, padding: '5px 8px', fontSize: '0.8rem', height: '30px' }}
+                >
+                  <option value="">— Buscar paciente —</option>
+                  {pacientes.filter((p) => !esJuridico(p.rif)).map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.rif || 'S/RIF'}){p.numeroHistoriaClinica ? ' · HC ' + p.numeroHistoriaClinica : ''}</option>)}
+                </select>
+                <button onClick={pacienteIgualPagador} style={{ ...bEstilo(C.azul), padding: '0 8px', height: '30px', fontSize: '0.78rem', flexShrink: 0 }} title="Paciente = Pagador">👤</button>
+                <button onClick={() => { setModalPaciente(true); cargarHistoriasClinicas(''); }} style={{ ...bEstilo(C.verde), padding: '0 9px', height: '30px', fontSize: '0.78rem', flexShrink: 0 }} title="Nuevo Paciente">➕</button>
+              </div>
+            </div>
+
+            <div style={{ gridColumn: 'span 2' }}>
+              <label style={{ fontSize: '0.7rem', color: C.mute, display: 'block', marginBottom: '2px' }}>Cédula / HC</label>
+              <input value={cedulaHistoria} onChange={(e) => setCedulaHistoria(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px 8px', fontSize: '0.8rem', height: '30px' }} placeholder="V-0000 / HC-0001" />
+            </div>
+
+            {/* FILA 2: Médico (4) + Carta Aval (3/2) + Tipo Folio (3/2) + Habitación (2 if hosp) + Toggle (2) */}
+            <div style={{ gridColumn: 'span 4' }}>
+              <label style={{ fontSize: '0.7rem', color: C.mute, display: 'block', marginBottom: '2px' }}>Médico Tratante</label>
+              <div style={{ display: 'flex', gap: '4px', alignItems: 'stretch' }}>
+                <select value={medicoTratanteId} onChange={(e) => setMedicoTratanteId(e.target.value)} style={{ ...inputEstilo, flex: 1, minWidth: 0, padding: '5px 8px', fontSize: '0.8rem', height: '30px' }}>
+                  <option value="">— Sin médico —</option>
+                  {medicos.map((m) => <option key={m.id} value={m.id}>{m.nombreCompleto} ({m.rif})</option>)}
+                </select>
+                <button onClick={() => setModalMedico(true)} style={{ ...bEstilo(C.morado), padding: '0 9px', height: '30px', fontSize: '0.78rem', flexShrink: 0 }} title="Nuevo Médico">➕</button>
+              </div>
+            </div>
+
+            <div style={{ gridColumn: tipoFolio === 'HOSPITALIZACION' ? 'span 2' : 'span 3' }}>
+              <label style={{ fontSize: '0.7rem', color: C.mute, display: 'block', marginBottom: '2px' }}>N° Carta Aval / Póliza</label>
+              <input value={cartaAval} onChange={(e) => setCartaAval(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px 8px', fontSize: '0.8rem', height: '30px' }} placeholder="Opcional" />
+            </div>
+
+            <div style={{ gridColumn: tipoFolio === 'HOSPITALIZACION' ? 'span 2' : 'span 3' }}>
+              <label style={{ fontSize: '0.7rem', color: C.mute, display: 'block', marginBottom: '2px' }}>Tipo de Folio</label>
+              <select value={tipoFolio} onChange={(e) => setTipoFolio(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px 8px', fontSize: '0.8rem', height: '30px' }}>
+                <option value="CONSULTA">Consulta</option>
+                <option value="EMERGENCIA">Emergencia</option>
+                <option value="HOSPITALIZACION">Hospitalización</option>
+              </select>
+            </div>
+
+            {tipoFolio === 'HOSPITALIZACION' && (
+              <div style={{ gridColumn: 'span 2' }}>
+                <label style={{ fontSize: '0.7rem', color: C.mute, display: 'block', marginBottom: '2px' }}>Habitación / Cama</label>
+                <input value={habitacionCama} onChange={(e) => setHabitacionCama(e.target.value)} style={{ ...inputEstilo, width: '100%', padding: '5px 8px', fontSize: '0.8rem', height: '30px' }} placeholder="Hab. 204 / B" />
+              </div>
+            )}
+
+            <div style={{ gridColumn: 'span 2', display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => setCabeceraColapsada(true)}
+                style={{ width: '100%', height: '30px', background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '0 8px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                title="Colapsar cabecera a una línea resumen"
+              >
+                ▲ Ocultar cabecera
+              </button>
             </div>
           </div>
-          <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Cédula / Historia</label><input value={cedulaHistoria} onChange={(e) => setCedulaHistoria(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="V-0000000 / HC-0001" /></div>
-          <div>
-            <label style={{ fontSize: '0.72rem', color: C.mute }}>Médico Tratante Principal</label>
-            <select value={medicoTratanteId} onChange={(e) => setMedicoTratanteId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
-              <option value="">— Sin médico —</option>
-              {medicos.map((m) => <option key={m.id} value={m.id}>{m.nombreCompleto} ({m.rif})</option>)}
-            </select>
-            <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
-              <button onClick={() => setModalMedico(true)} style={{ ...bEstilo(C.morado), fontSize: '0.7rem', padding: '5px 8px' }}>➕ Nuevo Médico</button>
-            </div>
-          </div>
-          <div><label style={{ fontSize: '0.72rem', color: C.mute }}>N° Carta Aval / Póliza</label><input value={cartaAval} onChange={(e) => setCartaAval(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Opcional" /></div>
-          <div>
-            <label style={{ fontSize: '0.72rem', color: C.mute }}>Tipo de Folio</label>
-            <select value={tipoFolio} onChange={(e) => setTipoFolio(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
-              <option value="CONSULTA">Consulta</option>
-              <option value="EMERGENCIA">Emergencia</option>
-              <option value="HOSPITALIZACION">Hospitalización</option>
-            </select>
-          </div>
-          {tipoFolio === 'HOSPITALIZACION' && (
-            <div><label style={{ fontSize: '0.72rem', color: C.mute }}>Habitación / Cama</label><input value={habitacionCama} onChange={(e) => setHabitacionCama(e.target.value)} style={{ ...inputEstilo, width: '100%' }} placeholder="Ej: Hab. 204 / Cama B" /></div>
-          )}
-        </div>
+        )}
       </div>
 
-      <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
-        {/* COLUMNA IZQUIERDA: items */}
-        <div style={{ flex: 1, minWidth: '440px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '10px' }}>
-            <div style={{ display: 'flex', gap: '6px', marginBottom: '8px', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        {/* COLUMNA IZQUIERDA: buscador flotante + carrito siempre visible */}
+        <div style={{ flex: 1, minWidth: '480px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div ref={buscadorRef} style={{ position: 'relative', background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '8px 10px' }}>
+            <div style={{ display: 'flex', gap: '5px', marginBottom: '6px', flexWrap: 'wrap' }}>
               {PESTANAS.map((t) => {
                 const activo = pestana === t.id;
-                return <button key={t.id} onClick={() => { setPestana(t.id); setIndiceSel(-1); }} style={{ background: activo ? C.verde : C.panel2, color: activo ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '6px 10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}>{t.label}</button>;
-              })}
-            </div>
-            <input ref={inpRef} value={busquedaItems} onChange={(e) => { setBusquedaItems(e.target.value); setIndiceSel(-1); }} onKeyDown={onKeyBusqueda} placeholder="F2 — Buscar ítem…" style={{ ...inputEstilo, width: '100%' }} />
-            <div style={{ maxHeight: '220px', overflowY: 'auto', marginTop: '8px' }}>
-              {resultados.map((p, i) => {
-                const cat = categoriaDe(p);
-                const badge = cat === 'honorario' ? ['👨‍⚕️ Honorario', C.morado] : cat === 'servicio' ? ['🩺 Servicio', C.verde] : (p.porcentajeIva > 0 ? ['💊 IVA ' + p.porcentajeIva + '%', C.azul] : ['💊 Exento', C.ambar]);
                 return (
-                  <div key={p.idProductoUnidad} onClick={() => agregarLinea(p)} onMouseEnter={() => setIndiceSel(i)} style={{ display: 'flex', justifyContent: 'space-between', padding: '7px 8px', cursor: 'pointer', borderRadius: '6px', background: indiceSel === i ? '#1e293b' : 'transparent', borderBottom: '1px solid ' + C.border }}>
-                    <div style={{ flex: 1 }}>
-                      <div style={{ fontWeight: 'bold', fontSize: '0.82rem' }}>{p.descripcion}</div>
-                      <div style={{ fontSize: '0.7rem', color: C.mute }}>{p.codigoProd} · {p.unidad}{!p.esServicio ? ' · Stock: ' + p.stockActual : ''}</div>
-                    </div>
-                    <div style={{ textAlign: 'right' }}>
-                      <div style={{ fontWeight: 'bold' }}>${fmt2(p.precioMonedaBase)} <span style={{ color: C.mute, fontSize: '0.72rem' }}>/ {fmtBs(p.precioMonedaBase * num(tasa))} Bs</span></div>
-                      <span style={{ fontSize: '0.68rem', background: badge[1] + '22', color: badge[1], padding: '1px 6px', borderRadius: '4px' }}>{badge[0]}</span>
-                    </div>
-                  </div>
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setPestana(t.id);
+                      if (t.id !== 'todos') setMostrarResultados(true);
+                    }}
+                    style={{ background: activo ? C.verde : C.panel2, color: activo ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '5px', padding: '4px 9px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem' }}
+                  >
+                    {t.label}
+                  </button>
                 );
               })}
-              {resultados.length === 0 && <div style={{ padding: '14px', color: C.dim, textAlign: 'center' }}>Sin resultados.</div>}
             </div>
-          </div>
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input
+                ref={inpRef}
+                value={busquedaItems}
+                onFocus={() => {
+                  if (skipFocusOpenRef.current) {
+                    skipFocusOpenRef.current = false;
+                    return;
+                  }
+                  setMostrarResultados(true);
+                }}
+                onChange={(e) => {
+                  setBusquedaItems(e.target.value);
+                  setMostrarResultados(true);
+                }}
+                onKeyDown={onKeyBusqueda}
+                placeholder="F2 — Buscar ítem por nombre o código…"
+                style={{ ...inputEstilo, flex: 1, padding: '6px 10px', fontSize: '0.82rem' }}
+              />
+              <button
+                type="button"
+                onClick={() => setMostrarResultados((v) => !v)}
+                style={{
+                  background: mostrarResultados ? C.azul : C.panel2,
+                  color: mostrarResultados ? '#0b1220' : C.text,
+                  border: '1px solid ' + C.border,
+                  borderRadius: '6px',
+                  padding: '6px 10px',
+                  cursor: 'pointer',
+                  fontWeight: 'bold',
+                  fontSize: '0.75rem',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                📂 Catálogo {mostrarResultados ? '▲' : '▼'}
+              </button>
+            </div>
 
-          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', overflow: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-              <thead><tr style={{ background: C.panel2, color: C.azul }}>
-                <th style={{ padding: '8px', textAlign: 'left' }}>Ítem</th>
-                <th style={{ padding: '8px', width: '70px' }}>Cant.</th>
-                <th style={{ padding: '8px', width: '90px' }}>Precio $</th>
-                <th style={{ padding: '8px', textAlign: 'right' }}>Total $</th>
-                <th style={{ width: '34px' }}></th>
-              </tr></thead>
-              <tbody>
-                {carrito.length === 0 ? (
-                  <tr><td colSpan={5} style={{ padding: '18px', textAlign: 'center', color: C.dim }}>Sin ítems. Use las pestañas por categoría o el buscador (F2).</td></tr>
-                ) : carrito.map((l) => {
-                  const cat = categoriaDe(l);
-                  const colorCat = cat === 'honorario' ? C.morado : cat === 'servicio' ? C.verde : C.ambar;
+            {mostrarResultados && (
+              <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 60, maxHeight: '300px', overflowY: 'auto', background: '#0f172a', border: '1px solid #3b82f6', borderRadius: '8px', boxShadow: '0 12px 28px rgba(0,0,0,0.6)' }}>
+                {resultados.map((p, i) => {
+                  const cat = categoriaDe(p);
+                  const badge = cat === 'honorario' ? ['👨‍⚕️ Honorario', C.morado] : cat === 'servicio' ? ['🩺 Servicio', C.verde] : (p.porcentajeIva > 0 ? ['💊 IVA ' + p.porcentajeIva + '%', C.azul] : ['💊 Exento', C.ambar]);
                   return (
-                    <tr key={l.uid} style={{ borderTop: '1px solid ' + C.border }}>
-                      <td style={{ padding: '6px 8px' }}>
-                        <div style={{ fontWeight: 'bold' }}>
-                          {l.descripcion}{' '}
-                          <small style={{ color: colorCat }}>({cat})</small>
-                          {num(l.porcentajeIva) <= 0 && (
-                            <small style={{ color: C.rojo, marginLeft: '4px' }}>(E)</small>
-                          )}
-                        </div>
-                        {cat === 'honorario' && (
-                          <select value={l.medicoId || ''} onChange={(e) => cambiarMedico(l.uid, e.target.value)} style={{ ...inputEstilo, marginTop: '4px', width: '100%', fontSize: '0.72rem' }}>
-                            <option value="">— Médico beneficiario —</option>
-                            {medicos.map((m) => <option key={m.id} value={m.id}>{m.nombreCompleto} ({m.rif})</option>)}
-                          </select>
-                        )}
-                        {cat === 'comida' && (
-                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px', fontSize: '0.72rem', color: C.mute }}>
-                            <span>Costo 3ro $:</span>
-                            <input type="number" step="0.01" min="0" value={l.costoServicioBase ?? 0}
-                              onChange={(e) => cambiarCostoComida(l.uid, e.target.value)}
-                              style={{ ...inputEstilo, width: '68px', padding: '3px 6px', fontSize: '0.72rem' }} />
-                            <span>Margen %:</span>
-                            <input type="number" step="0.5" min="0" value={l.porcentajeMargen ?? 0}
-                              onChange={(e) => cambiarMargenComida(l.uid, e.target.value)}
-                              style={{ ...inputEstilo, width: '54px', padding: '3px 6px', fontSize: '0.72rem' }} />
-                            <button type="button" onClick={() => cambiarMargenComida(l.uid, 0)}
-                              style={{ background: C.panel2, color: C.ambar, border: '1px solid ' + C.border, borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '0.68rem' }}
-                              title="Facturar al costo (0% ganancia)">0% Costo</button>
-                          </div>
-                        )}
-                      </td>
-                      <td style={{ padding: '6px' }}><input type="number" value={l.cantidad} onChange={(e) => cambiarCantidad(l.uid, e.target.value)} style={{ ...inputEstilo, width: '60px' }} /></td>
-                      <td style={{ padding: '6px' }}><input type="number" step="0.01" value={l.precioMonedaBase} onChange={(e) => cambiarPrecio(l.uid, e.target.value)} style={{ ...inputEstilo, width: '80px' }} /></td>
-                      <td style={{ padding: '6px', textAlign: 'right', fontWeight: 'bold' }}>${fmt2(l.precioMonedaBase * l.cantidad)}</td>
-                      <td style={{ padding: '6px', textAlign: 'center' }}><button onClick={() => quitarLinea(l.uid)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer', fontSize: '1rem' }}>✕</button></td>
-                    </tr>
+                    <div
+                      key={p.idProductoUnidad}
+                      onClick={() => agregarLinea(p)}
+                      onMouseEnter={() => setIndiceSel(i)}
+                      style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', padding: '5px 8px', cursor: 'pointer', fontSize: '0.78rem', background: indiceSel === i ? '#1e3a5f' : 'transparent', borderBottom: '1px solid ' + C.border }}
+                    >
+                      <div style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <span style={{ fontWeight: 'bold', color: C.text }}>{p.descripcion}</span>
+                        <span style={{ color: C.mute, fontSize: '0.71rem' }}> · {p.codigoProd}{!p.esServicio ? ' · Stock: ' + p.stockActual : ''}</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                        <span style={{ fontWeight: 'bold', fontVariantNumeric: 'tabular-nums' }}>
+                          ${fmt2(p.precioMonedaBase)} <span style={{ color: C.mute, fontWeight: 'normal', fontSize: '0.71rem' }}>/ {fmtBs(p.precioMonedaBase * num(tasa))} Bs</span>
+                        </span>
+                        <span style={{ fontSize: '0.67rem', background: badge[1] + '22', color: badge[1], padding: '1px 6px', borderRadius: '4px', fontWeight: 'bold', minWidth: '82px', textAlign: 'center' }}>{badge[0]}</span>
+                      </div>
+                    </div>
                   );
                 })}
-              </tbody>
-            </table>
+                {resultados.length === 0 && <div style={{ padding: '12px', color: C.dim, textAlign: 'center', fontSize: '0.78rem' }}>Sin resultados para esta búsqueda.</div>}
+              </div>
+            )}
+          </div>
+
+          {/* TABLA CARRITO SIEMPRE VISIBLE */}
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: C.panel2, borderBottom: '1px solid ' + C.border, fontSize: '0.77rem' }}>
+              <span style={{ fontWeight: 'bold', color: C.text }}>
+                🧾 Ítems en Factura <span style={{ color: C.azul }}>({carrito.length} {carrito.length === 1 ? 'línea' : 'líneas'} · {totalUnidades} uds)</span>
+              </span>
+              {carrito.length > 0 && (
+                <span style={{ fontSize: '0.7rem', background: C.panel, color: modoEmision === 'FORMA_LIBRE' ? C.ambar : C.verde, border: '1px solid ' + C.border, borderRadius: '999px', padding: '2px 8px', fontWeight: 'bold' }}>
+                  {modoEmision === 'FORMA_LIBRE'
+                    ? `🧾 ${facturasPlanificadas.length} ${facturasPlanificadas.length === 1 ? 'hoja' : 'hojas'} Forma Libre`
+                    : '📄 Emisión Digital'}
+                </span>
+              )}
+            </div>
+            <div style={{ minHeight: '360px', maxHeight: 'calc(100vh - 250px)', overflowY: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.79rem' }}>
+                <thead style={{ position: 'sticky', top: 0, zIndex: 5 }}>
+                  <tr style={{ background: C.panel2, color: C.azul, boxShadow: '0 1px 0 ' + C.border }}>
+                    <th style={{ padding: '7px 8px', textAlign: 'left' }}>Ítem</th>
+                    <th style={{ padding: '7px 6px', width: '68px' }}>Cant.</th>
+                    <th style={{ padding: '7px 6px', width: '88px' }}>Precio $</th>
+                    <th style={{ padding: '7px 8px', textAlign: 'right', width: '115px' }}>Total $ / Bs.</th>
+                    <th style={{ width: '32px' }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {carrito.length === 0 ? (
+                    <tr><td colSpan={5} style={{ padding: '32px 18px', textAlign: 'center', color: C.dim }}>Sin ítems facturados. Presione <b>F2</b> para buscar o abra <b>📂 Catálogo</b>.</td></tr>
+                  ) : carrito.map((l) => {
+                    const cat = categoriaDe(l);
+                    const colorCat = cat === 'honorario' ? C.morado : cat === 'servicio' ? C.verde : C.ambar;
+                    const totalLineaUsd = round2(l.precioMonedaBase * l.cantidad);
+                    return (
+                      <tr key={l.uid} style={{ borderTop: '1px solid ' + C.border }}>
+                        <td style={{ padding: '5px 8px' }}>
+                          <div style={{ fontWeight: 'bold' }}>
+                            {l.descripcion}{' '}
+                            <small style={{ color: colorCat }}>({cat})</small>
+                            {num(l.porcentajeIva) <= 0 && (
+                              <small style={{ color: C.rojo, marginLeft: '4px' }}>(E)</small>
+                            )}
+                          </div>
+                          {cat === 'honorario' && (
+                            <select value={l.medicoId || ''} onChange={(e) => cambiarMedico(l.uid, e.target.value)} style={{ ...inputEstilo, marginTop: '3px', width: '100%', fontSize: '0.72rem', padding: '4px 6px' }}>
+                              <option value="">— Médico beneficiario —</option>
+                              {medicos.map((m) => <option key={m.id} value={m.id}>{m.nombreCompleto} ({m.rif})</option>)}
+                            </select>
+                          )}
+                          {cat === 'comida' && (
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '3px', fontSize: '0.72rem', color: C.mute }}>
+                              <span>Costo 3ro $:</span>
+                              <input type="number" step="0.01" min="0" value={l.costoServicioBase ?? 0}
+                                onChange={(e) => cambiarCostoComida(l.uid, e.target.value)}
+                                style={{ ...inputEstilo, width: '68px', padding: '3px 6px', fontSize: '0.72rem' }} />
+                              <span>Margen %:</span>
+                              <input type="number" step="0.5" min="0" value={l.porcentajeMargen ?? 0}
+                                onChange={(e) => cambiarMargenComida(l.uid, e.target.value)}
+                                style={{ ...inputEstilo, width: '54px', padding: '3px 6px', fontSize: '0.72rem' }} />
+                              <button type="button" onClick={() => cambiarMargenComida(l.uid, 0)}
+                                style={{ background: C.panel2, color: C.ambar, border: '1px solid ' + C.border, borderRadius: '4px', padding: '2px 6px', cursor: 'pointer', fontSize: '0.68rem' }}
+                                title="Facturar al costo (0% ganancia)">0% Costo</button>
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '5px 6px' }}><input type="number" value={l.cantidad} onChange={(e) => cambiarCantidad(l.uid, e.target.value)} style={{ ...inputEstilo, width: '58px', padding: '4px 6px', fontSize: '0.8rem' }} /></td>
+                        <td style={{ padding: '5px 6px' }}><input type="number" step="0.01" value={l.precioMonedaBase} onChange={(e) => cambiarPrecio(l.uid, e.target.value)} style={{ ...inputEstilo, width: '78px', padding: '4px 6px', fontSize: '0.8rem' }} /></td>
+                        <td style={{ padding: '5px 8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                          <div style={{ fontWeight: 'bold' }}>${fmt2(totalLineaUsd)}</div>
+                          <div style={{ fontSize: '0.68rem', color: C.mute }}>{fmtBs(totalLineaUsd * num(tasa))} Bs</div>
+                        </td>
+                        <td style={{ padding: '5px', textAlign: 'center' }}><button onClick={() => quitarLinea(l.uid)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer', fontSize: '0.95rem' }}>✕</button></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
-        {/* COLUMNA DERECHA: LIQUIDACIÓN Y TESORERÍA */}
-        <div style={{ width: '330px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
-            <h3 style={{ margin: '0 0 8px 0', fontSize: '0.85rem', color: C.azul }}>💵 Liquidación Multimoneda</h3>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}><span style={{ color: C.mute }}>Subtotal Exento</span><span>${fmt2(subtotalExento)}</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}><span style={{ color: C.mute }}>Base Gravada 16%</span><span>${fmt2(baseGravada)}</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}><span style={{ color: C.mute }}>IVA</span><span>${fmt2(ivaBase)}</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '0.95rem', borderTop: '1px solid ' + C.border, paddingTop: '8px', marginTop: '4px' }}><span>Total USD</span><span>${fmt2(totalBase)}</span></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', color: C.verde, fontSize: '0.95rem' }}><span>Total Bs. (BCV)</span><span>{fmtBs(totalExt)}</span></div>
+        {/* COLUMNA DERECHA: LIQUIDACIÓN Y TESORERÍA COMPACTA */}
+        <div style={{ width: '340px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '9px 11px' }}>
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '0.82rem', color: C.azul }}>💵 Liquidación Multimoneda</h3>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', background: C.panel2, borderRadius: '6px', padding: '5px 8px', marginBottom: '6px', fontSize: '0.73rem' }}>
+              <div>
+                <div style={{ color: C.mute, fontSize: '0.66rem' }}>Exento</div>
+                <div style={{ fontWeight: 'bold', fontVariantNumeric: 'tabular-nums' }}>${fmt2(subtotalExento)}</div>
+              </div>
+              <div>
+                <div style={{ color: C.mute, fontSize: '0.66rem' }}>Base 16%</div>
+                <div style={{ fontWeight: 'bold', fontVariantNumeric: 'tabular-nums' }}>${fmt2(baseGravada)}</div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ color: C.mute, fontSize: '0.66rem' }}>IVA</div>
+                <div style={{ fontWeight: 'bold', fontVariantNumeric: 'tabular-nums' }}>${fmt2(ivaBase)}</div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '5px', borderTop: '1px solid ' + C.border }}>
+              <div>
+                <div style={{ fontSize: '0.67rem', color: C.mute }}>Total USD</div>
+                <div style={{ fontWeight: 'bold', fontSize: '1.02rem', fontVariantNumeric: 'tabular-nums' }}>${fmt2(totalBase)}</div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ fontSize: '0.67rem', color: C.mute }}>Total Bs. (BCV)</div>
+                <div style={{ fontWeight: 'bold', color: C.verde, fontSize: '1.02rem', fontVariantNumeric: 'tabular-nums' }}>{fmtBs(totalExt)} Bs</div>
+              </div>
+            </div>
           </div>
 
-          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px', marginBottom: '8px' }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '9px 11px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px', marginBottom: '6px' }}>
               <button
                 onClick={() => { setCondicion('contado'); setFinanciadorTipo('PACIENTE'); }}
                 style={{ background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
@@ -1774,46 +2014,57 @@ export default function FacturacionClinica() {
                   );
                 })}
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', marginTop: '4px', padding: '4px 2px', borderTop: '1px solid ' + C.border }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.73rem', marginTop: '3px', padding: '3px 2px', borderTop: '1px solid ' + C.border }}>
                   <span style={{ color: C.mute }}>Total aplicado + recibido:</span>
                   <b style={{ color: totalPagadoBase >= totalBase - 0.005 ? C.verde : C.ambar }}>
                     ${fmt2(totalPagadoBase)} USD ({fmtBs(totalPagadoBase * num(tasa))} Bs.)
                   </b>
                 </div>
 
-                <label style={{ fontSize: '0.72rem', color: C.mute, display: 'block', marginTop: '8px' }}>Cuenta Caja Puente (1.1.1.1.*)</label>
-                <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '100%' }}>
-                  <option value="">— Caja predefinida (1.1.1.1.01) —</option>
-                  {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
-                </select>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', fontSize: '0.72rem' }}>
+                  <span style={{ color: C.mute }}>⚙️ Caja puente: <b style={{ color: C.text }}>{codigoCajaTexto}</b></span>
+                  <button
+                    type="button"
+                    onClick={() => setMostrarSelectorCaja((v) => !v)}
+                    style={{ background: 'transparent', color: C.azul, border: 'none', cursor: 'pointer', fontSize: '0.71rem', padding: 0, textDecoration: 'underline' }}
+                  >
+                    {mostrarSelectorCaja ? 'Ocultar' : 'Cambiar'}
+                  </button>
+                </div>
+                {mostrarSelectorCaja && (
+                  <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '100%', marginTop: '4px', padding: '5px', fontSize: '0.74rem' }}>
+                    <option value="">— Caja predefinida (1.1.1.1.01) —</option>
+                    {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
+                  </select>
+                )}
               </>
             ) : (
-              <div style={{ fontSize: '0.75rem', color: C.ambar, lineHeight: '1.5' }}>Crédito / Carta Aval: genera <b>Cuenta por Cobrar</b> con vencimiento a 15 días. No requiere desglose de pago.</div>
+              <div style={{ fontSize: '0.74rem', color: C.ambar, lineHeight: '1.45' }}>Crédito / Carta Aval: genera <b>Cuenta por Cobrar</b> con vencimiento a 15 días. No requiere desglose de pago.</div>
             )}
 
             {modoEmision === 'FORMA_LIBRE' && (
-              <div style={{ background: C.panel2, border: '1px solid ' + (esControlValido && controlConfirmado ? C.verde : C.ambar), borderRadius: '8px', padding: '10px', marginTop: '10px', fontSize: '0.76rem' }}>
-                <div style={{ fontWeight: 'bold', color: C.ambar, marginBottom: '6px' }}>🧾 Control Preimpreso Forma Libre (Art. 33 PA 0071)</div>
-                <label style={{ display: 'block', color: C.mute, marginBottom: '4px' }}>N° de Control de la primera hoja en impresora *</label>
-                <input value={numeroControlInicial} onChange={(e) => { setNumeroControlInicial(e.target.value.toUpperCase()); setControlConfirmado(false); }} placeholder="Ej: 00-016160" style={{ ...inputEstilo, width: '100%', fontWeight: 'bold', letterSpacing: '0.05em' }} />
+              <div style={{ background: C.panel2, border: '1px solid ' + (esControlValido && controlConfirmado ? C.verde : C.ambar), borderRadius: '8px', padding: '7px 9px', marginTop: '7px', fontSize: '0.73rem' }}>
+                <div style={{ fontWeight: 'bold', color: C.ambar, marginBottom: '4px' }}>🧾 Control Preimpreso Forma Libre (Art. 33 PA 0071)</div>
+                <label style={{ display: 'block', color: C.mute, marginBottom: '3px', fontSize: '0.7rem' }}>N° de Control de la primera hoja en impresora *</label>
+                <input value={numeroControlInicial} onChange={(e) => { setNumeroControlInicial(e.target.value.toUpperCase()); setControlConfirmado(false); }} placeholder="Ej: 00-016160" style={{ ...inputEstilo, width: '100%', padding: '5px 8px', fontSize: '0.78rem', fontWeight: 'bold', letterSpacing: '0.05em' }} />
                 {carrito.length > 0 && (
-                  <div style={{ marginTop: '8px', padding: '6px', background: '#1e293b', borderRadius: '6px' }}>
-                    <div style={{ color: C.text, fontWeight: 'bold', marginBottom: '4px' }}>Se emitirán {facturasPlanificadas.length} {facturasPlanificadas.length === 1 ? 'factura independiente' : 'facturas independientes'}:</div>
+                  <div style={{ marginTop: '6px', padding: '5px 7px', background: '#1e293b', borderRadius: '6px' }}>
+                    <div style={{ color: C.text, fontWeight: 'bold', marginBottom: '3px', fontSize: '0.71rem' }}>Se emitirán {facturasPlanificadas.length} {facturasPlanificadas.length === 1 ? 'factura independiente' : 'facturas independientes'}:</div>
                     {facturasPlanificadas.map((f, idx) => (
-                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', color: C.mute, padding: '2px 0' }}>
+                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', color: C.mute, padding: '1px 0', fontSize: '0.7rem' }}>
                         <span>Factura #{idx + 1} → Control <b style={{ color: C.azul }}>{esControlValido ? incrementarControl(numeroControlInicial, idx) : '??-??????'}</b></span>
                         <span style={{ color: C.verde, fontWeight: 'bold' }}>${fmt2(f.totalBase)}</span>
                       </div>
                     ))}
                   </div>
                 )}
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', marginTop: '8px', cursor: 'pointer', color: C.text }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', marginTop: '6px', cursor: 'pointer', color: C.text, fontSize: '0.71rem' }}>
                   <input type="checkbox" checked={controlConfirmado} disabled={!esControlValido} onChange={(e) => setControlConfirmado(e.target.checked)} style={{ marginTop: '2px' }} />
                   <span>Confirmo que las hojas físicas desde <b>{numeroControlInicial || '00-XXXXXX'}</b> hasta <b>{esControlValido ? incrementarControl(numeroControlInicial, Math.max(0, facturasPlanificadas.length - 1)) : '00-XXXXXX'}</b> están alineadas en la impresora.</span>
                 </label>
               </div>
             )}
-            <button onClick={finalizarVenta} disabled={enviando || carrito.length === 0} style={{ width: '100%', marginTop: '10px', background: C.rojo, color: '#fff', border: 'none', borderRadius: '8px', padding: '12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.9rem', opacity: (enviando || carrito.length === 0) ? 0.5 : 1 }}>{enviando ? 'PROCESANDO…' : '💳 Finalizar Venta (F10)'}</button>
+            <button onClick={finalizarVenta} disabled={enviando || carrito.length === 0} style={{ width: '100%', marginTop: '8px', background: C.rojo, color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.88rem', opacity: (enviando || carrito.length === 0) ? 0.5 : 1 }}>{enviando ? 'PROCESANDO…' : '💳 Finalizar Venta (F10)'}</button>
           </div>
         </div>
       </div>
