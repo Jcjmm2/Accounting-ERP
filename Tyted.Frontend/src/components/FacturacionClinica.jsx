@@ -217,6 +217,7 @@ export default function FacturacionClinica() {
   const [planesCashea, setPlanesCashea] = useState([]);
   const [planCasheaId, setPlanCasheaId] = useState('');
   const [numeroOrdenCashea, setNumeroOrdenCashea] = useState('');
+  const [casheaSinInicial, setCasheaSinInicial] = useState(false);
   const [pagosLista, setPagosLista] = useState(() => [crearFilaPago('EFECTIVO_USD', '')]);
   const [cuentaCajaId, setCuentaCajaId] = useState('');
 
@@ -420,18 +421,29 @@ export default function FacturacionClinica() {
       const esHonorario = categoriaDe(prod) === 'honorario';
       if (!esHonorario) {
         const existente = prev.find((x) => x.idProductoUnidad === prod.idProductoUnidad);
-        if (existente) return prev.map((x) => (x.idProductoUnidad === prod.idProductoUnidad ? { ...x, cantidad: x.cantidad + 1 } : x));
+        if (existente) {
+          return prev.map((x) => {
+            if (x.idProductoUnidad !== prod.idProductoUnidad) return x;
+            const nuevaCant = round2(num(x.cantidad) + 1);
+            return { ...x, cantidad: nuevaCant, cantidadTexto: String(nuevaCant) };
+          });
+        }
       }
       // Honorarios: uid único por fila (varios médicos en la misma factura).
       const defecto = medicoDefecto();
+      const precioIni = num(prod.precioMonedaBase);
       return [...prev, {
         uid: nuevoUid(),
         idProductoUnidad: prod.idProductoUnidad, codigoProd: prod.codigoProd,
         descripcion: prod.descripcion, unidad: prod.unidad,
         esServicio: prod.esServicio, conceptoOperacionalId: prod.conceptoOperacionalId,
         naturalezaItem: prod.naturalezaItem, costoServicioBase: prod.costoServicioBase, porcentajeMargen: prod.porcentajeMargen,
-        precioMonedaBase: prod.precioMonedaBase, porcentajeIva: prod.porcentajeIva,
-        stockActual: prod.stockActual, cantidad: 1,
+        precioMonedaBase: precioIni,
+        precioTexto: precioIni > 0 ? String(precioIni) : '',
+        porcentajeIva: prod.porcentajeIva,
+        stockActual: prod.stockActual,
+        cantidad: 1,
+        cantidadTexto: '1',
         ...defecto
       }];
     });
@@ -445,12 +457,33 @@ export default function FacturacionClinica() {
   };
 
   const quitarLinea = (uid) => setCarrito((prev) => prev.filter((x) => x.uid !== uid));
-  const cambiarCantidad = (uid, v) => {
-    const n = num(v);
-    if (n <= 0) { quitarLinea(uid); return; }
-    setCarrito((prev) => prev.map((x) => (x.uid === uid ? { ...x, cantidad: n } : x)));
+  const normalizarDecimalInput = (raw) => String(raw ?? '').replace(',', '.');
+  const cambiarCantidad = (uid, raw) => {
+    const v = normalizarDecimalInput(raw);
+    if (v !== '' && !/^\d*\.?\d*$/.test(v)) return;
+    setCarrito((prev) => prev.map((x) => (x.uid === uid ? { ...x, cantidadTexto: v, cantidad: num(v) } : x)));
   };
-  const cambiarPrecio = (uid, v) => setCarrito((prev) => prev.map((x) => (x.uid === uid ? { ...x, precioMonedaBase: num(v) } : x)));
+  const onBlurCantidad = (uid) => {
+    setCarrito((prev) => prev.map((x) => {
+      if (x.uid !== uid) return x;
+      const n = num(x.cantidadTexto);
+      return n > 0
+        ? { ...x, cantidad: n, cantidadTexto: String(n) }
+        : { ...x, cantidad: 1, cantidadTexto: '1' };
+    }));
+  };
+  const cambiarPrecio = (uid, raw) => {
+    const v = normalizarDecimalInput(raw);
+    if (v !== '' && !/^\d*\.?\d*$/.test(v)) return;
+    setCarrito((prev) => prev.map((x) => (x.uid === uid ? { ...x, precioTexto: v, precioMonedaBase: num(v) } : x)));
+  };
+  const onBlurPrecio = (uid) => {
+    setCarrito((prev) => prev.map((x) => {
+      if (x.uid !== uid) return x;
+      const n = num(x.precioTexto);
+      return { ...x, precioMonedaBase: n, precioTexto: n > 0 ? String(n) : '' };
+    }));
+  };
   const cambiarMedico = (uid, medicoId) => setCarrito((prev) => prev.map((x) => {
     if (x.uid !== uid) return x;
     const m = medicos.find((mm) => Number(mm.id) === Number(medicoId));
@@ -459,12 +492,14 @@ export default function FacturacionClinica() {
   const cambiarCostoComida = (uid, v) => setCarrito((prev) => prev.map((x) => {
     if (x.uid !== uid) return x;
     const costo = num(v);
-    return { ...x, costoServicioBase: costo, precioMonedaBase: round2(costo * (1 + num(x.porcentajeMargen) / 100)) };
+    const nuevoPrecio = round2(costo * (1 + num(x.porcentajeMargen) / 100));
+    return { ...x, costoServicioBase: costo, precioMonedaBase: nuevoPrecio, precioTexto: nuevoPrecio > 0 ? String(nuevoPrecio) : '' };
   }));
   const cambiarMargenComida = (uid, v) => setCarrito((prev) => prev.map((x) => {
     if (x.uid !== uid) return x;
     const margen = num(v);
-    return { ...x, porcentajeMargen: margen, precioMonedaBase: round2(num(x.costoServicioBase) * (1 + margen / 100)) };
+    const nuevoPrecio = round2(num(x.costoServicioBase) * (1 + margen / 100));
+    return { ...x, porcentajeMargen: margen, precioMonedaBase: nuevoPrecio, precioTexto: nuevoPrecio > 0 ? String(nuevoPrecio) : '' };
   }));
 
   const lineaSubtotalBase = (l) => round2(l.precioMonedaBase * l.cantidad);
@@ -798,6 +833,8 @@ export default function FacturacionClinica() {
     const nuevas = detalles.map((d) => {
       const prod = productos.find((p) => p.idProductoUnidad === Number(d.idProductoUnidad));
       const defecto = medicoDefecto();
+      const precioIni = num(d.precioUnitarioUSD ?? prod?.precioMonedaBase ?? 0);
+      const cantIni = num(d.cantidad ?? 1);
       return {
         uid: nuevoUid(),
         idProductoUnidad: Number(d.idProductoUnidad),
@@ -806,10 +843,12 @@ export default function FacturacionClinica() {
         unidad: prod?.unidad || 'UND',
         esServicio: prod?.esServicio ?? true,
         conceptoOperacionalId: prod?.conceptoOperacionalId ?? null,
-        precioMonedaBase: num(d.precioUnitarioUSD ?? prod?.precioMonedaBase ?? 0),
+        precioMonedaBase: precioIni,
+        precioTexto: precioIni > 0 ? String(precioIni) : '',
         porcentajeIva: prod?.porcentajeIva ?? 0,
         stockActual: prod?.stockActual ?? 0,
-        cantidad: num(d.cantidad ?? 1),
+        cantidad: cantIni,
+        cantidadTexto: String(cantIni),
         naturalezaItem: prod?.naturalezaItem || (prod?.esServicio ? 'SERVICIO' : 'PRODUCTO'),
         costoServicioBase: num(prod?.costoServicioBase ?? 0),
         porcentajeMargen: num(prod?.porcentajeMargenDefecto ?? 0),
@@ -857,9 +896,15 @@ export default function FacturacionClinica() {
   // y reparte los pagos entre cada factura sin descuadres de céntimos.
   const finalizarVenta = async () => {
     if (carrito.length === 0) { alert('Agregue al menos un ítem.'); return; }
+    const itemInvalido = carrito.find((l) => num(l.precioMonedaBase) <= 0 || num(l.cantidad) <= 0);
+    if (itemInvalido) {
+      alert(`Complete un precio y cantidad mayores a 0 para "${itemInvalido.descripcion}".`);
+      return;
+    }
     if (!cajaAbierta) { alert('La caja está cerrada. Abra el turno en Control de Caja antes de finalizar la venta.'); setMostrarControlCaja(true); return; }
     if (!(num(tasa) > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
     const esCredito = condicion === 'credito';
+    const sinInicialCashea = esCashea && (casheaSinInicial || totalPagadoBase <= 0.005);
     const clienteEventual = buscarClienteEventual();
     const clienteSeleccionado = clienteFiscal || clienteEventual;
     if (!clienteSeleccionado) {
@@ -879,7 +924,7 @@ export default function FacturacionClinica() {
       return;
     }
     if (esMixto) {
-      if (totalPagadoBase <= 0.005) {
+      if (!esCashea && totalPagadoBase <= 0.005) {
         alert('En modo Mixto debe cobrar una cuota inicial o aplicar un anticipo mayor a 0.');
         return;
       }
@@ -888,7 +933,7 @@ export default function FacturacionClinica() {
         return;
       }
     }
-    if (!esCredito) {
+    if (!esCredito && !sinInicialCashea) {
       for (const fila of pagosActivos) {
         const metaMetodo = infoMetodo(fila.metodoPago);
         if (metaMetodo.requiereBanco && cuentasBancarias.length > 0 && !fila.cuentaBancariaId) {
@@ -996,23 +1041,25 @@ export default function FacturacionClinica() {
 
     setEnviando(true);
     const facturasEmitidas = [];
-    const ratioMixto = (esMixto && totalBase > 0) ? Math.min(1, totalPagadoBase / totalBase) : 1;
+    const ratioMixto = (esMixto && !sinInicialCashea && totalBase > 0) ? Math.min(1, totalPagadoBase / totalBase) : (sinInicialCashea ? 0 : 1);
 
     try {
       for (let idx = 0; idx < facturasPlanificadas.length; idx++) {
         const lote = facturasPlanificadas[idx];
         const controlAsignado = modoEmision === 'FORMA_LIBRE' ? incrementarControl(numeroControlInicial, idx) : null;
 
-        const inicialObjetivoLote = esCredito
+        const inicialObjetivoLote = (esCredito || sinInicialCashea)
           ? 0
           : (esMixto ? round2(lote.totalBase * ratioMixto) : lote.totalBase);
-        const { apps: aplicacionesLote, asignados: pagosLote } = esCredito
+        const { apps: aplicacionesLote, asignados: pagosLote } = (esCredito || sinInicialCashea)
           ? { apps: [], asignados: [] }
           : emitirAsignacionLote(inicialObjetivoLote);
-        const inicialRealLoteUSD = round2(
-          pagosLote.reduce((s, x) => s + num(x.montoMonedaBase), 0)
-          + aplicacionesLote.reduce((s, x) => s + num(x.montoUSD), 0)
-        );
+        const inicialRealLoteUSD = sinInicialCashea
+          ? 0
+          : round2(
+            pagosLote.reduce((s, x) => s + num(x.montoMonedaBase), 0)
+            + aplicacionesLote.reduce((s, x) => s + num(x.montoUSD), 0)
+          );
         const financiadoLoteUSD = esMixto ? round2(Math.max(0, lote.totalBase - inicialRealLoteUSD)) : 0;
         const metodosLote = pagosLote.map((p) => p.metodoPago);
         const metodoPagoLote = esCredito
@@ -1091,7 +1138,7 @@ export default function FacturacionClinica() {
           cedulaHistoria: cedulaFinal || null,
           medicoTratanteId: medicoTratanteId ? Number(medicoTratanteId) : null,
           numeroCartaAval: cartaAval || null,
-          cuentaCajaId: (!esCredito && cuentaCajaId) ? Number(cuentaCajaId) : null,
+          cuentaCajaId: (!esCredito && !sinInicialCashea && cuentaCajaId) ? Number(cuentaCajaId) : null,
           contieneTerceros: lote.contieneTerceros,
           formatoEmision: modoEmision,
           esVentaMixta: esMixto,
@@ -1099,10 +1146,10 @@ export default function FacturacionClinica() {
           esVentaCashea: esCashea,
           planCasheaId: esCashea && planCasheaSel ? Number(planCasheaSel.id) : null,
           numeroOrdenCashea: numeroOrdenCasheaLote,
-          montoInicialCasheaUSD: esCashea ? inicialRealLoteUSD : 0,
-          montoFinanciadoCasheaUSD: esCashea ? financiadoLoteUSD : 0,
-          aplicacionesAnticipo: aplicacionesLote,
-          pagos: pagosLote,
+          montoInicialCasheaUSD: esCashea ? (sinInicialCashea ? 0 : inicialRealLoteUSD) : 0,
+          montoFinanciadoCasheaUSD: esCashea ? (sinInicialCashea ? lote.totalBase : financiadoLoteUSD) : 0,
+          aplicacionesAnticipo: sinInicialCashea ? [] : aplicacionesLote,
+          pagos: sinInicialCashea ? [] : pagosLote,
           detalles: detallesPayload
         };
 
@@ -1148,6 +1195,7 @@ export default function FacturacionClinica() {
       setAnticiposAplicados([]);
       setCuentaCajaId('');
       setNumeroOrdenCashea('');
+      setCasheaSinInicial(false);
       setFinanciadorTipo('PACIENTE');
       setCondicion('contado');
     } catch {
@@ -1173,10 +1221,11 @@ export default function FacturacionClinica() {
     const htmlHojas = listaEmitidas.map(({ venta, lote, controlAsignado, pagosLote = [], aplicacionesLote = [], financiadoLoteUSD = 0, numeroOrdenCasheaLote = null }, idx) => {
       const esUltimaHoja = idx === listaEmitidas.length - 1;
       const fechaEmision = new Date(venta.fechaVenta || Date.now()).toLocaleDateString('es-VE');
+      const sinInicialEnLote = cab.esCashea && pagosLote.length === 0 && aplicacionesLote.length === 0;
       const formaPagoTxt = cab.esCredito
         ? 'Crédito (15 días)'
         : cab.esCashea
-          ? `Cashea · Orden ${numeroOrdenCasheaLote || venta.numeroOrdenCashea || 'S/N'}`
+          ? `${sinInicialEnLote ? 'Cashea (Sin inicial)' : 'Cashea'} · Orden ${numeroOrdenCasheaLote || venta.numeroOrdenCashea || 'S/N'}`
           : cab.esMixto
             ? `Mixto (${cab.financiadorTipo || 'PACIENTE'})`
             : 'Contado';
@@ -1775,8 +1824,29 @@ export default function FacturacionClinica() {
                             </div>
                           )}
                         </td>
-                        <td style={{ padding: '5px 6px' }}><input type="number" value={l.cantidad} onChange={(e) => cambiarCantidad(l.uid, e.target.value)} style={{ ...inputEstilo, width: '58px', padding: '4px 6px', fontSize: '0.8rem' }} /></td>
-                        <td style={{ padding: '5px 6px' }}><input type="number" step="0.01" value={l.precioMonedaBase} onChange={(e) => cambiarPrecio(l.uid, e.target.value)} style={{ ...inputEstilo, width: '78px', padding: '4px 6px', fontSize: '0.8rem' }} /></td>
+                        <td style={{ padding: '5px 6px' }}>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={l.cantidadTexto ?? String(l.cantidad ?? 1)}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => cambiarCantidad(l.uid, e.target.value)}
+                            onBlur={() => onBlurCantidad(l.uid)}
+                            style={{ ...inputEstilo, width: '58px', padding: '4px 6px', fontSize: '0.8rem', textAlign: 'right' }}
+                          />
+                        </td>
+                        <td style={{ padding: '5px 6px' }}>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="0.00"
+                            value={l.precioTexto ?? (num(l.precioMonedaBase) > 0 ? String(l.precioMonedaBase) : '')}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => cambiarPrecio(l.uid, e.target.value)}
+                            onBlur={() => onBlurPrecio(l.uid)}
+                            style={{ ...inputEstilo, width: '78px', padding: '4px 6px', fontSize: '0.8rem', textAlign: 'right' }}
+                          />
+                        </td>
                         <td style={{ padding: '5px 8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                           <div style={{ fontWeight: 'bold' }}>${fmt2(totalLineaUsd)}</div>
                           <div style={{ fontSize: '0.68rem', color: C.mute }}>{fmtBs(totalLineaUsd * num(tasa))} Bs</div>
@@ -1824,32 +1894,32 @@ export default function FacturacionClinica() {
           <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '9px 11px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px', marginBottom: '6px' }}>
               <button
-                onClick={() => { setCondicion('contado'); setFinanciadorTipo('PACIENTE'); }}
+                onClick={() => { setCondicion('contado'); setFinanciadorTipo('PACIENTE'); setCasheaSinInicial(false); }}
                 style={{ background: condicion === 'contado' ? C.verde : C.panel2, color: condicion === 'contado' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
               >
                 Contado
               </button>
               <button
-                onClick={() => { setCondicion('mixto'); setFinanciadorTipo('CASHEA'); }}
+                onClick={() => { setCondicion('mixto'); setFinanciadorTipo('CASHEA'); setCasheaSinInicial(false); }}
                 style={{ background: (condicion === 'mixto' && financiadorTipo === 'CASHEA') ? C.morado : C.panel2, color: (condicion === 'mixto' && financiadorTipo === 'CASHEA') ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
               >
                 🟣 Cashea
               </button>
               <button
-                onClick={() => { setCondicion('mixto'); setFinanciadorTipo('PACIENTE'); }}
+                onClick={() => { setCondicion('mixto'); setFinanciadorTipo('PACIENTE'); setCasheaSinInicial(false); }}
                 style={{ background: (condicion === 'mixto' && financiadorTipo !== 'CASHEA') ? C.azul : C.panel2, color: (condicion === 'mixto' && financiadorTipo !== 'CASHEA') ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
               >
                 Mixto / Seguro
               </button>
               <button
-                onClick={() => { setCondicion('credito'); setFinanciadorTipo('PACIENTE'); }}
+                onClick={() => { setCondicion('credito'); setFinanciadorTipo('PACIENTE'); setCasheaSinInicial(false); }}
                 style={{ background: condicion === 'credito' ? C.ambar : C.panel2, color: condicion === 'credito' ? '#0b1220' : C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.72rem' }}
               >
                 Crédito Total
               </button>
             </div>
 
-            {anticiposDisponibles.length > 0 && condicion !== 'credito' && (
+            {anticiposDisponibles.length > 0 && condicion !== 'credito' && !(esCashea && casheaSinInicial) && (
               <div style={{ background: '#0f2922', border: '1px solid ' + C.verde, borderRadius: '8px', padding: '8px', marginBottom: '8px', fontSize: '0.74rem' }}>
                 <div style={{ fontWeight: 'bold', color: C.verde, marginBottom: '4px' }}>
                   💰 Anticipos disponibles del paciente: ${fmt2(anticiposDisponibles.reduce((s, a) => s + num(a.saldoDisponibleUSD), 0))} USD
@@ -1913,23 +1983,45 @@ export default function FacturacionClinica() {
                       placeholder="N° Orden Cashea * (ej: CSH-90421)"
                       style={{ ...inputEstilo, width: '100%', padding: '5px', fontSize: '0.74rem' }}
                     />
-                    <div style={{ fontSize: '0.7rem', color: C.mute }}>
-                      Cuota inicial sugerida ({pctInicialCashea}%): <b>${fmt2(montoInicialSugeridoCasheaUSD)} USD</b> (puede cobrar cualquier inicial real)
-                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', color: C.text, fontSize: '0.73rem', fontWeight: 'bold' }}>
+                      <input
+                        type="checkbox"
+                        checked={casheaSinInicial}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setCasheaSinInicial(checked);
+                          if (checked) {
+                            setPagosLista([crearFilaPago('EFECTIVO_USD', '')]);
+                            setAnticiposAplicados([]);
+                            setCuentaCajaId('');
+                          }
+                        }}
+                      />
+                      <span>Convenio Cashea sin inicial (0%)</span>
+                    </label>
+                    {casheaSinInicial ? (
+                      <div style={{ background: '#1e1b4b', border: '1px solid ' + C.morado, borderRadius: '5px', padding: '5px 7px', fontSize: '0.71rem', color: C.morado, fontWeight: 'bold' }}>
+                        100% financiado por Cashea ($0.00 en caja hoy)
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: '0.7rem', color: C.mute }}>
+                        Cuota inicial sugerida ({pctInicialCashea}%): <b>${fmt2(montoInicialSugeridoCasheaUSD)} USD</b> (puede cobrar cualquier inicial real o $0.00)
+                      </div>
+                    )}
                   </>
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: C.verde }}>
                   <span>Inicial cobrada hoy (pagos + anticipos):</span>
-                  <b>${fmt2(totalPagadoBase)} ({fmtBs(totalPagadoBase * num(tasa))} Bs)</b>
+                  <b>${fmt2((esCashea && casheaSinInicial) ? 0 : totalPagadoBase)} ({fmtBs(((esCashea && casheaSinInicial) ? 0 : totalPagadoBase) * num(tasa))} Bs)</b>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: C.morado }}>
                   <span>Saldo enviado a CxC ({financiadorTipo}):</span>
-                  <b>${fmt2(saldoFinanciadoMixtoUSD)} ({fmtBs(saldoFinanciadoMixtoUSD * num(tasa))} Bs)</b>
+                  <b>${fmt2((esCashea && casheaSinInicial) ? totalBase : saldoFinanciadoMixtoUSD)} ({fmtBs(((esCashea && casheaSinInicial) ? totalBase : saldoFinanciadoMixtoUSD) * num(tasa))} Bs)</b>
                 </div>
               </div>
             )}
 
-            {condicion !== 'credito' ? (
+            {condicion !== 'credito' && !(esCashea && casheaSinInicial) ? (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                   <span style={{ fontSize: '0.72rem', color: C.mute, fontWeight: 'bold' }}>Formas de Pago Recibidas</span>
@@ -2039,7 +2131,11 @@ export default function FacturacionClinica() {
                 )}
               </>
             ) : (
-              <div style={{ fontSize: '0.74rem', color: C.ambar, lineHeight: '1.45' }}>Crédito / Carta Aval: genera <b>Cuenta por Cobrar</b> con vencimiento a 15 días. No requiere desglose de pago.</div>
+              <div style={{ fontSize: '0.74rem', color: esCashea ? C.morado : C.ambar, lineHeight: '1.45' }}>
+                {esCashea
+                  ? '🟣 Convenio Cashea sin inicial (0%): 100% financiado por Cashea ($0.00 en caja hoy). No requiere formas de pago.'
+                  : <>Crédito / Carta Aval: genera <b>Cuenta por Cobrar</b> con vencimiento a 15 días. No requiere desglose de pago.</>}
+              </div>
             )}
 
             {modoEmision === 'FORMA_LIBRE' && (
