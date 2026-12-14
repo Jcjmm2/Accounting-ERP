@@ -143,29 +143,37 @@ public class MotorAsientosAutomaticos
         var codigoIngresos = await ResolverCodigoCuentaAsync(venta.EmpresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas);
         var faltantes = new List<string>();
 
-        // Debe: Caja (contado) o CxC (crédito). Si la venta del módulo clínico
-        // trae CuentaCajaId informada, se usa ESA caja/banco específica en los
-        // pagos de contado (en lugar de la caja por defecto del mapping).
-        CuentaContable? cuentaDebe;
-        if (!venta.EsCredito && venta.CuentaCajaId.HasValue)
+        var esCasheaSinInicial = venta.EsVentaCashea
+            && !esNotaCredito
+            && venta.MontoInicialCasheaUSD <= 0.005m
+            && venta.MontoInicialPagadoUSD <= 0.005m
+            && venta.TotalAplicadoAnticiposUSD <= 0.005m;
+
+        // Debe: Caja (contado) o CxC (crédito). En Cashea sin inicial (0%) no se requiere
+        // ni se debita ninguna cuenta de Caja/Banco.
+        CuentaContable? cuentaDebe = null;
+        if (!esCasheaSinInicial)
         {
-            cuentaDebe = await _context.CuentasContables
-                .AsNoTracking()
-                .FirstOrDefaultAsync(c => c.Id == venta.CuentaCajaId.Value && c.EmpresaId == venta.EmpresaId);
-            if (cuentaDebe == null || !cuentaDebe.Activa || !cuentaDebe.EsMovimiento)
+            if (!venta.EsCredito && venta.CuentaCajaId.HasValue)
             {
-                if (cuentaDebe != null)
-                    faltantes.Add(cuentaDebe.CodigoCuenta + " - no es una cuenta de movimiento");
-                cuentaDebe = await BuscarCuentaActivaAsync(venta.EmpresaId,
-                    await ResolverCodigoCuentaAsync(venta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
+                cuentaDebe = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == venta.CuentaCajaId.Value && c.EmpresaId == venta.EmpresaId);
+                if (cuentaDebe == null || !cuentaDebe.Activa || !cuentaDebe.EsMovimiento)
+                {
+                    if (cuentaDebe != null)
+                        faltantes.Add(cuentaDebe.CodigoCuenta + " - no es una cuenta de movimiento");
+                    cuentaDebe = await BuscarCuentaActivaAsync(venta.EmpresaId,
+                        await ResolverCodigoCuentaAsync(venta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
+                }
             }
-        }
-        else
-        {
-            var codigoDebe = venta.EsCredito
-                ? await ResolverCodigoCuentaAsync(venta.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar)
-                : await ResolverCodigoCuentaAsync(venta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
-            cuentaDebe = await BuscarCuentaActivaAsync(venta.EmpresaId, codigoDebe, faltantes);
+            else
+            {
+                var codigoDebe = venta.EsCredito
+                    ? await ResolverCodigoCuentaAsync(venta.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar)
+                    : await ResolverCodigoCuentaAsync(venta.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
+                cuentaDebe = await BuscarCuentaActivaAsync(venta.EmpresaId, codigoDebe, faltantes);
+            }
         }
         CuentaContable? cuentaCxcCashea = null;
         if (venta.EsVentaCashea && !esNotaCredito)
@@ -325,10 +333,14 @@ public class MotorAsientosAutomaticos
             {
                 if (venta.EsVentaCashea && cuentaCxcCashea != null && venta.MontoFinanciadoCasheaUSD > 0m)
                 {
-                    var debeTramoBBs = Math.Min(restanteBs, Math.Round(venta.MontoFinanciadoCasheaUSD * tasaVenta, 2, MidpointRounding.AwayFromZero));
-                    var debeTramoABs = Math.Round(restanteBs - debeTramoBBs, 2, MidpointRounding.AwayFromZero);
-                    if (debeTramoABs > 0m)
-                        lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = debeTramoABs, Haber = 0m });
+                    var debeTramoBBs = esCasheaSinInicial
+                        ? restanteBs
+                        : Math.Min(restanteBs, Math.Round(venta.MontoFinanciadoCasheaUSD * tasaVenta, 2, MidpointRounding.AwayFromZero));
+                    var debeTramoABs = esCasheaSinInicial
+                        ? 0m
+                        : Math.Round(restanteBs - debeTramoBBs, 2, MidpointRounding.AwayFromZero);
+                    if (debeTramoABs > 0m && cuentaDebe != null)
+                        lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe.Id, Debe = debeTramoABs, Haber = 0m });
                     if (debeTramoBBs > 0m)
                         lineas.Add(new AsientoDetalle { CuentaContableId = cuentaCxcCashea.Id, Debe = debeTramoBBs, Haber = 0m });
                 }

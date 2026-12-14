@@ -194,7 +194,8 @@ namespace Tyted.API.Services
                 if (venta.Pagos != null && venta.Pagos.Count > 0)
                 {
                     var pagosReales = venta.Pagos
-                        .Where(p => !string.Equals(p.MetodoPago?.Trim(), "APLICACION_ANTICIPO", StringComparison.OrdinalIgnoreCase))
+                        .Where(p => !string.Equals(p.MetodoPago?.Trim(), "APLICACION_ANTICIPO", StringComparison.OrdinalIgnoreCase)
+                            && (p.MontoMonedaBase > 0m || p.MontoMonedaExt > 0m))
                         .ToList();
                     venta.Pagos.Clear();
                     foreach (var p in pagosReales)
@@ -315,15 +316,13 @@ namespace Tyted.API.Services
 
                     if (venta.MontoInicialCasheaUSD <= 0m)
                     {
-                        venta.MontoInicialCasheaUSD = pagadoTramoA > 0m
-                            ? pagadoTramoA
-                            : Math.Round(venta.TotalMonedaBase * (planCashea.PorcentajeInicial / 100m), 2);
+                        venta.MontoInicialCasheaUSD = pagadoTramoA > 0m ? pagadoTramoA : 0m;
                     }
                     if (venta.MontoFinanciadoCasheaUSD <= 0m)
                         venta.MontoFinanciadoCasheaUSD = Math.Round(venta.TotalMonedaBase - venta.MontoInicialCasheaUSD, 2);
 
-                    if (venta.MontoInicialCasheaUSD <= 0m || venta.MontoFinanciadoCasheaUSD <= 0m)
-                        throw new InvalidOperationException("En ventas con Cashea debe especificarse el Tramo A (inicial) y el Tramo B (saldo financiado).");
+                    if (venta.MontoInicialCasheaUSD < 0m || venta.MontoFinanciadoCasheaUSD <= 0m)
+                        throw new InvalidOperationException("En ventas con Cashea el Tramo B (saldo financiado) debe ser mayor a cero.");
 
                     var sumaTramos = Math.Round(venta.MontoInicialCasheaUSD + venta.MontoFinanciadoCasheaUSD, 2);
                     if (Math.Abs(sumaTramos - venta.TotalMonedaBase) > 0.02m)
@@ -332,6 +331,8 @@ namespace Tyted.API.Services
                     if (pagadoTramoA + 0.01m < venta.MontoInicialCasheaUSD)
                         throw new InvalidOperationException($"El pago en caja/anticipos ({pagadoTramoA:0.00} USD) es menor a la cuota inicial Cashea ({venta.MontoInicialCasheaUSD:0.00} USD).");
                     venta.MontoInicialPagadoUSD = pagadoCajaDirecto;
+                    if (venta.MontoInicialCasheaUSD <= 0m && pagadoCajaDirecto <= 0m)
+                        venta.CuentaCajaId = null;
                 }
                 else if (venta.EsVentaMixta)
                 {
@@ -347,8 +348,9 @@ namespace Tyted.API.Services
                 }
 
                 // Si la venta pertenece a una sesión de caja y no trae CuentaCajaId explícita,
-                // hereda la cuenta de caja de la sesión (o la cuenta puente 1.1.1.1.01 por defecto).
-                if (venta.CajaSesionId.HasValue && !venta.CuentaCajaId.HasValue)
+                // hereda la cuenta de caja de la sesión (solo si hubo cobro directo en caja).
+                var tienePagosCajaDirectos = venta.Pagos != null && venta.Pagos.Any(p => p.MontoMonedaBase > 0m || p.MontoMonedaExt > 0m);
+                if (venta.CajaSesionId.HasValue && !venta.CuentaCajaId.HasValue && !venta.EsCredito && tienePagosCajaDirectos)
                 {
                     var ctaSesion = await _context.CajaSesiones
                         .AsNoTracking()
@@ -386,6 +388,7 @@ namespace Tyted.API.Services
                             var montoVes = pago.MontoMonedaExt > 0m
                                 ? pago.MontoMonedaExt
                                 : Math.Round(montoUsd * tasaEfec, 2);
+                            if (montoUsd <= 0m && montoVes <= 0m) continue;
 
                             _context.MovimientosCaja.Add(new MovimientoCaja
                             {
@@ -418,6 +421,7 @@ namespace Tyted.API.Services
                                 var montoBsPago = pago.MontoMonedaExt > 0m
                                     ? pago.MontoMonedaExt
                                     : Math.Round(pago.MontoMonedaBase * tasaEfec, 2);
+                                if (montoBsPago <= 0m) continue;
                                 await _bancos.RegistrarMovimientoAutomaticoAsync(
                                     venta.EmpresaId,
                                     pago.CuentaBancariaId,
@@ -959,26 +963,30 @@ namespace Tyted.API.Services
                             .FirstOrDefaultAsync();
                     }
 
-                    if (venta.MontoInicialCasheaUSD <= 0m && planCashea != null)
-                        venta.MontoInicialCasheaUSD = Math.Round(venta.TotalMonedaBase * (planCashea.PorcentajeInicial / 100m), 2);
+                    var pagadoTramoA = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
+                    if (venta.MontoInicialCasheaUSD <= 0m)
+                        venta.MontoInicialCasheaUSD = pagadoTramoA > 0m ? pagadoTramoA : 0m;
                     if (venta.MontoFinanciadoCasheaUSD <= 0m)
                         venta.MontoFinanciadoCasheaUSD = Math.Round(venta.TotalMonedaBase - venta.MontoInicialCasheaUSD, 2);
 
-                    if (venta.MontoInicialCasheaUSD <= 0m || venta.MontoFinanciadoCasheaUSD <= 0m)
-                        throw new InvalidOperationException("En ventas con Cashea debe especificarse el Tramo A (inicial) y el Tramo B (saldo financiado).");
+                    if (venta.MontoInicialCasheaUSD < 0m || venta.MontoFinanciadoCasheaUSD <= 0m)
+                        throw new InvalidOperationException("En ventas con Cashea el Tramo B (saldo financiado) debe ser mayor a cero.");
 
                     var sumaTramos = Math.Round(venta.MontoInicialCasheaUSD + venta.MontoFinanciadoCasheaUSD, 2);
                     if (Math.Abs(sumaTramos - venta.TotalMonedaBase) > 0.02m)
                         throw new InvalidOperationException($"Los tramos Cashea ({sumaTramos:0.00}) deben sumar el total de la factura ({venta.TotalMonedaBase:0.00} USD).");
 
-                    var pagadoTramoA = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
                     if (pagadoTramoA + 0.01m < venta.MontoInicialCasheaUSD)
                         throw new InvalidOperationException($"El pago en caja ({pagadoTramoA:0.00} USD) es menor a la cuota inicial Cashea ({venta.MontoInicialCasheaUSD:0.00} USD).");
+                    venta.MontoInicialPagadoUSD = pagadoTramoA;
+                    if (venta.MontoInicialCasheaUSD <= 0m && pagadoTramoA <= 0m)
+                        venta.CuentaCajaId = null;
                 }
 
                 // Si la venta pertenece a una sesión de caja y no trae CuentaCajaId explícita,
-                // hereda la cuenta de caja de la sesión (o la cuenta puente 1.1.1.1.01 por defecto).
-                if (venta.CajaSesionId.HasValue && !venta.CuentaCajaId.HasValue)
+                // hereda la cuenta de caja de la sesión (solo si hubo cobro directo en caja).
+                var tienePagosFiscalesCaja = venta.Pagos != null && venta.Pagos.Any(p => p.MontoMonedaBase > 0m || p.MontoMonedaExt > 0m);
+                if (venta.CajaSesionId.HasValue && !venta.CuentaCajaId.HasValue && !venta.EsCredito && tienePagosFiscalesCaja)
                 {
                     var ctaSesion = await _context.CajaSesiones
                         .AsNoTracking()
@@ -1016,6 +1024,7 @@ namespace Tyted.API.Services
                             var montoVes = pago.MontoMonedaExt > 0m
                                 ? pago.MontoMonedaExt
                                 : Math.Round(montoUsd * tasaEfec, 2);
+                            if (montoUsd <= 0m && montoVes <= 0m) continue;
 
                             _context.MovimientosCaja.Add(new MovimientoCaja
                             {
@@ -1048,6 +1057,7 @@ namespace Tyted.API.Services
                                 var montoBsPago = pago.MontoMonedaExt > 0m
                                     ? pago.MontoMonedaExt
                                     : Math.Round(pago.MontoMonedaBase * tasaEfec, 2);
+                                if (montoBsPago <= 0m) continue;
                                 await _bancos.RegistrarMovimientoAutomaticoAsync(
                                     venta.EmpresaId,
                                     pago.CuentaBancariaId,
