@@ -361,21 +361,36 @@ namespace Tyted.API.Services
         /// Completa el plan de cada empresa que ya tenga cuentas con la cuenta genérica de PASIVO
         /// «Honorarios médicos por pagar» (2.1.1.1.08) para facturación por cuenta de terceros.
         /// </summary>
-        private static void AsegurarCuentaHonorariosMedicos(TytedContext context)
+        public static void AsegurarCuentaHonorariosMedicos(TytedContext context)
         {
-            foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
+            var empresas = context.Empresa
+                .Select(e => new { e.Id, e.TipoPerfil })
+                .ToList();
+
+            foreach (var emp in empresas)
             {
-                if (!context.CuentasContables.Any(c => c.EmpresaId == empresaId))
+                var esClinica = string.Equals(emp.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase);
+                if (!esClinica && !context.CuentasContables.Any(c => c.EmpresaId == emp.Id))
                     continue;
 
-                if (context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == "2.1.1.1.08"))
+                var cuentaExistente = context.CuentasContables
+                    .FirstOrDefault(c => c.EmpresaId == emp.Id && c.CodigoCuenta == "2.1.1.1.08");
+                if (cuentaExistente != null)
+                {
+                    if (esClinica)
+                    {
+                        cuentaExistente.Activa = true;
+                        cuentaExistente.EsMovimiento = true;
+                        cuentaExistente.AceptaTerceros = true;
+                    }
                     continue;
+                }
 
-                if (!context.CuentasContables.Any(c => c.EmpresaId == empresaId && c.CodigoCuenta == "2.1.1.1"))
+                if (!context.CuentasContables.Any(c => c.EmpresaId == emp.Id && c.CodigoCuenta == "2.1.1.1"))
                 {
                     context.CuentasContables.Add(new CuentaContable
                     {
-                        EmpresaId = empresaId,
+                        EmpresaId = emp.Id,
                         CodigoCuenta = "2.1.1.1",
                         NombreCuenta = "Cuentas por pagar comerciales y terceros",
                         TipoCuenta = "Pasivo",
@@ -388,9 +403,9 @@ namespace Tyted.API.Services
 
                 context.CuentasContables.Add(new CuentaContable
                 {
-                    EmpresaId = empresaId,
+                    EmpresaId = emp.Id,
                     CodigoCuenta = "2.1.1.1.08",
-                    NombreCuenta = "Honorarios médicos por pagar",
+                    NombreCuenta = "Honorarios Médicos por Pagar",
                     TipoCuenta = "Pasivo",
                     Naturaleza = "C",
                     EsMovimiento = true,
@@ -408,6 +423,28 @@ namespace Tyted.API.Services
                     .FirstOrDefault(c => c.EmpresaId == cuenta.EmpresaId && c.CodigoCuenta == "2.1.1.1");
                 if (padre != null && padre.Id != cuenta.Id)
                     cuenta.PadreCuentaId = padre.Id;
+            }
+            context.SaveChanges();
+
+            foreach (var emp in empresas.Where(e => string.Equals(e.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase)))
+            {
+                var yaTieneConceptoVenta = context.ConceptosOperacionales.Any(c =>
+                    c.EmpresaId == emp.Id
+                    && c.TipoOperacion == "VENTA"
+                    && c.CuentaContable == "2.1.1.1.08");
+                if (yaTieneConceptoVenta) continue;
+
+                var nombreBase = "Honorarios Médicos (Art. 10 LIVA)";
+                if (context.ConceptosOperacionales.Any(c => c.EmpresaId == emp.Id && c.NombreConcepto == nombreBase))
+                    nombreBase = "Honorarios Médicos (VENTA Art. 10 LIVA)";
+
+                context.ConceptosOperacionales.Add(new ConceptoOperacional
+                {
+                    EmpresaId = emp.Id,
+                    NombreConcepto = nombreBase,
+                    TipoOperacion = "VENTA",
+                    CuentaContable = "2.1.1.1.08"
+                });
             }
             context.SaveChanges();
         }

@@ -105,9 +105,9 @@ namespace Tyted.API.Controllers
                     c.IdCategoria == dto.IdCategoria && c.EmpresaId == dto.EmpresaId))
                 return BadRequest(new { message = "La categoría seleccionada no pertenece a la empresa activa." });
 
-            if (!await _context.ConceptosOperacionales.AnyAsync(c =>
-                    c.Id == dto.ConceptoOperacionalId.Value && c.EmpresaId == dto.EmpresaId))
-                return BadRequest(new { message = "El concepto contable seleccionado no pertenece a la empresa activa." });
+            var errorConcepto = await ValidarConceptoPorNaturalezaAsync(dto.EmpresaId, naturaleza, dto.ConceptoOperacionalId);
+            if (errorConcepto != null)
+                return BadRequest(new { message = errorConcepto });
 
             if (dto.Unidades == null || dto.Unidades.Count == 0)
                 return BadRequest(new { message = "Debe agregar al menos una presentación de venta y precio." });
@@ -181,26 +181,26 @@ namespace Tyted.API.Controllers
                 PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto
             };
 
-            _context.Productos.Add(producto);
-            var tasaActual = await ObtenerTasaVigenteAsync(dto.EmpresaId);
-            var errorUnidad = SincronizarUnidadesProducto(producto, dto.Unidades, tasaActual, esCreacion: true);
-            if (errorUnidad != null)
-                return BadRequest(new { message = errorUnidad });
-
             try
             {
+                _context.Productos.Add(producto);
+                var tasaActual = await ObtenerTasaVigenteAsync(dto.EmpresaId);
+                var errorUnidad = SincronizarUnidadesProducto(producto, dto.Unidades, tasaActual, esCreacion: true);
+                if (errorUnidad != null)
+                    return BadRequest(new { message = errorUnidad });
+
                 await _context.SaveChangesAsync();
-                return CreatedAtAction("GetProducto", new { id = producto.CodigoProd, empresaId = producto.EmpresaId }, producto);
-            }
-            catch (DbUpdateException ex)
-            {
-                var detalle = ex.InnerException?.Message ?? ex.Message;
-                return BadRequest(new { message = $"No se pudo guardar el ítem en la base de datos: {detalle}" });
+                return CreatedAtAction("GetProducto", new { id = producto.CodigoProd, empresaId = producto.EmpresaId }, new
+                {
+                    message = "✅ Producto/Servicio creado correctamente.",
+                    codigoProd = producto.CodigoProd,
+                    empresaId = producto.EmpresaId
+                });
             }
             catch (Exception ex)
             {
                 var detalle = ex.InnerException?.Message ?? ex.Message;
-                return StatusCode(500, new { message = $"Error interno al guardar el ítem: {detalle}" });
+                return StatusCode(500, new { message = "Error al guardar en base de datos: " + detalle });
             }
         }
 
@@ -505,7 +505,7 @@ namespace Tyted.API.Controllers
             }
         }
 
-        [HttpPost("unidades")]
+        [HttpPost("unidades-legacy")]
         public async Task<ActionResult<UnidadMedida>> PostUnidad(
             UnidadMedida unidad,
             [FromQuery] int empresaId)
@@ -542,7 +542,7 @@ namespace Tyted.API.Controllers
                     producto.IdTasaIVA = dto.IdTasaIVA;
                 producto.TipoArt = dto.TipoArt ?? "Bien";
                 producto.StockMinimo = dto.StockMinimo;
-                producto.CodigoBarras = dto.CodigoBarras;
+                producto.CodigoBarras = string.IsNullOrWhiteSpace(dto.CodigoBarras) ? null : dto.CodigoBarras.Trim();
                 if (dto.CostoUnitarioBase.HasValue && dto.CostoUnitarioBase.Value >= 0m)
                     producto.CostoUnitarioBase = Math.Round(dto.CostoUnitarioBase.Value, 4);
                 if (dto.ManejaImpuestoLicor.HasValue)
@@ -562,10 +562,12 @@ namespace Tyted.API.Controllers
                 producto.ControlaInventario = naturaleza == "PRODUCTO";
                 producto.EsServicio = naturaleza != "PRODUCTO";
                 producto.ConceptoOperacionalId = dto.ConceptoOperacionalId;
-                if (dto.ConceptoOperacionalId.HasValue &&
-                    !await _context.ConceptosOperacionales.AnyAsync(c =>
-                        c.Id == dto.ConceptoOperacionalId.Value && c.EmpresaId == producto.EmpresaId))
-                    return BadRequest(new { message = "El concepto operacional no pertenece a la empresa activa." });
+                if (dto.ConceptoOperacionalId.HasValue || naturaleza == "HONORARIO")
+                {
+                    var errorConceptoAct = await ValidarConceptoPorNaturalezaAsync(producto.EmpresaId, naturaleza, dto.ConceptoOperacionalId);
+                    if (errorConceptoAct != null)
+                        return BadRequest(new { message = errorConceptoAct });
+                }
                 producto.CostoServicioBase = dto.CostoServicioBase;
                 producto.PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto;
 
@@ -587,6 +589,38 @@ namespace Tyted.API.Controllers
                 var detalle = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
                 return BadRequest(new { message = "Error interno: " + detalle });
             }
+        }
+
+        private async Task<string?> ValidarConceptoPorNaturalezaAsync(int empresaId, string naturaleza, int? conceptoOperacionalId)
+        {
+            if (!conceptoOperacionalId.HasValue || conceptoOperacionalId.Value <= 0)
+            {
+                return naturaleza == "HONORARIO"
+                    ? "Los honorarios médicos (cuenta de terceros Art. 10 LIVA) deben vincularse a un concepto operacional de pasivo (2.1.1.1.08), no a una cuenta de ingresos propios."
+                    : "ConceptoOperacionalId es obligatorio.";
+            }
+
+            var concepto = await _context.ConceptosOperacionales
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == conceptoOperacionalId.Value && c.EmpresaId == empresaId);
+            if (concepto == null)
+                return "El concepto contable seleccionado no pertenece a la empresa activa.";
+
+            var cta = (concepto.CuentaContable ?? string.Empty).Trim();
+            var esCuentaPasivoTerceros = cta.StartsWith("2.1", StringComparison.OrdinalIgnoreCase)
+                || cta.StartsWith("21", StringComparison.OrdinalIgnoreCase);
+
+            if (naturaleza == "HONORARIO" && !esCuentaPasivoTerceros)
+            {
+                return "Los honorarios médicos (cuenta de terceros Art. 10 LIVA) deben vincularse a un concepto operacional de pasivo (2.1.1.1.08), no a una cuenta de ingresos propios.";
+            }
+
+            if (naturaleza != "HONORARIO" && esCuentaPasivoTerceros)
+            {
+                return "Solo los ítems con naturaleza 'Honorario Médico' pueden vincularse a una cuenta de pasivo por cuenta de terceros (2.1.*). Seleccione una cuenta de ingresos (4.1.*).";
+            }
+
+            return null;
         }
 
         private static string? NormalizarNaturaleza(string? raw)
@@ -636,6 +670,7 @@ namespace Tyted.API.Controllers
                 var p2 = uDto.Precio2.HasValue ? Math.Round(uDto.Precio2.Value, 2) : (decimal?)null;
                 var p3 = uDto.Precio3.HasValue ? Math.Round(uDto.Precio3.Value, 2) : (decimal?)null;
                 var costoExt = Math.Round(producto.CostoUnitarioBase * tasaActual, 4);
+                var codigoBarrasUnidad = string.IsNullOrWhiteSpace(uDto.CodigoBarras) ? null : uDto.CodigoBarras.Trim();
 
                 var unidad = !esCreacion && uDto.IdProductoUnidad > 0
                     ? producto.UnidadesDeVenta.FirstOrDefault(u => u.IdProductoUnidad == uDto.IdProductoUnidad)
@@ -653,7 +688,7 @@ namespace Tyted.API.Controllers
                     unidad.CostoUnitarioMonedaExt = costoExt;
                     unidad.IdUnidad = uDto.IdUnidad;
                     unidad.NombreUnidad = uDto.NombreUnidad;
-                    unidad.CodigoBarras = uDto.CodigoBarras;
+                    unidad.CodigoBarras = codigoBarrasUnidad;
                     unidad.CantidadEquivalente = uDto.CantidadEquivalente;
                     _context.Entry(unidad).State = EntityState.Modified;
                 }
@@ -662,10 +697,11 @@ namespace Tyted.API.Controllers
                     var nuevaUnidad = new ProductosUnidad
                     {
                         CodigoProd = producto.CodigoProd,
+                        Producto = producto,
                         IdUnidad = uDto.IdUnidad,
                         NombreUnidad = uDto.NombreUnidad,
                         CantidadEquivalente = uDto.CantidadEquivalente > 0 ? uDto.CantidadEquivalente : 1m,
-                        CodigoBarras = uDto.CodigoBarras,
+                        CodigoBarras = codigoBarrasUnidad,
                         CostoUnitarioMonedaBase = producto.CostoUnitarioBase,
                         CostoUnitarioMonedaExt = costoExt,
                         PrecioMonedaBase = p1,

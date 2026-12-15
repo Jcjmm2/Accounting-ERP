@@ -88,7 +88,7 @@ public class ProductosYUnidadesTests
             }
         });
         var created = Assert.IsType<CreatedAtActionResult>(resCrear.Result);
-        var prod = Assert.IsType<Producto>(created.Value);
+        var prod = await context.Productos.SingleAsync(p => p.CodigoProd == "MED-001");
         Assert.Equal(2.50m, prod.CostoUnitarioBase);
 
         var unidad = await context.ProductosUnidad.SingleAsync(u => u.CodigoProd == "MED-001");

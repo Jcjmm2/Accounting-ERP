@@ -543,7 +543,7 @@ const Productos = () => {
         idTasaIVA: parseInt(productoForm.idTasaIVA, 10),
         costoUnitarioBase: parseFloat(productoForm.costoUnitarioBase || 0),
         stockMinimo: parseFloat(productoForm.stockMinimo || 0),
-        codigoBarras: productoForm.codigoBarras || '',
+        codigoBarras: productoForm.codigoBarras.trim() || null,
         manejaImpuestoLicor: Boolean(productoForm.manejaImpuestoLicor),
         impuestoLicorPorcentaje: parseFloat(productoForm.impuestoLicorPorcentaje || 0),
         permiteDesglose: Boolean(productoForm.permiteDesglose),
@@ -558,7 +558,7 @@ const Productos = () => {
           idUnidad: parseInt(u.idUnidad, 10),
           nombreUnidad: (u.nombreUnidad || u.NombreUnidad || '').toUpperCase(),
           cantidadEquivalente: parseFloat(u.cantidadEquivalente || 1) || 1,
-          CodigoBarras: u.CodigoBarras || '',
+          CodigoBarras: String(u.CodigoBarras || '').trim() || null,
           precio1: round2(u.precio1 || 0),
           precio2: round2(u.precio2 || 0),
           precio3: round2(u.precio3 || 0)
@@ -834,13 +834,18 @@ const Productos = () => {
     && Number(p.stockActual || 0) <= Number(p.stockMinimo || 0)
   ).length;
 
+  const esCuentaPasivoHonorario = (cta) => {
+    const c = String(cta || '').trim();
+    return c.startsWith('2.1') || c.startsWith('21');
+  };
+
   const conceptosFiltradosModal = conceptosOperacionales.filter((c) => {
-    const cta = String(c.cuentaContable || '');
-    return productoForm.naturalezaItem === 'HONORARIO'
-      ? (cta.startsWith('2.1') || cta.startsWith('21'))
-      : (cta.startsWith('4.1') || cta.startsWith('41'));
+    const esPasivo = esCuentaPasivoHonorario(c.cuentaContable);
+    return productoForm.naturalezaItem === 'HONORARIO' ? esPasivo : !esPasivo;
   });
-  const conceptosAMostrar = conceptosFiltradosModal.length > 0 ? conceptosFiltradosModal : conceptosOperacionales;
+  const conceptosAMostrar = productoForm.naturalezaItem === 'HONORARIO'
+    ? conceptosFiltradosModal
+    : (conceptosFiltradosModal.length > 0 ? conceptosFiltradosModal : conceptosOperacionales);
 
   const todasMarcadas = filasPrecios.length > 0 && filasPrecios.every((f) => seleccionMasiva[f.unidad.idProductoUnidad]);
 
@@ -1354,12 +1359,26 @@ const Productos = () => {
                   value={productoForm.naturalezaItem}
                   onChange={(e) => {
                     const naturaleza = e.target.value;
-                    setProductoForm((prev) => ({
-                      ...prev,
-                      naturalezaItem: naturaleza,
-                      controlaInventario: naturaleza === 'PRODUCTO',
-                      tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio'
-                    }));
+                    setProductoForm((prev) => {
+                      let conceptoId = prev.conceptoOperacionalId;
+                      if (naturaleza === 'HONORARIO') {
+                        const exacto = conceptosOperacionales.find((c) => String(c.cuentaContable || '').trim() === '2.1.1.1.08');
+                        const primero21 = exacto || conceptosOperacionales.find((c) => esCuentaPasivoHonorario(c.cuentaContable));
+                        conceptoId = primero21 ? String(primero21.id) : '';
+                      } else {
+                        const actualObj = conceptosOperacionales.find((c) => String(c.id) === String(conceptoId));
+                        if (prev.naturalezaItem === 'HONORARIO' || esCuentaPasivoHonorario(actualObj?.cuentaContable)) {
+                          conceptoId = '';
+                        }
+                      }
+                      return {
+                        ...prev,
+                        naturalezaItem: naturaleza,
+                        controlaInventario: naturaleza === 'PRODUCTO',
+                        tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio',
+                        conceptoOperacionalId: conceptoId
+                      };
+                    });
                   }}
                   style={inputStyle}
                 >
@@ -1383,6 +1402,20 @@ const Productos = () => {
                     </option>
                   ))}
                 </select>
+                {productoForm.naturalezaItem === 'HONORARIO' && conceptosAMostrar.length === 0 && (
+                  <div style={{
+                    marginTop: '6px',
+                    padding: '6px 8px',
+                    background: 'rgba(217, 119, 6, 0.14)',
+                    border: '1px solid #d97706',
+                    borderRadius: '6px',
+                    color: '#fbbf24',
+                    fontSize: '0.73rem',
+                    lineHeight: '1.35'
+                  }}>
+                    ⚠️ Falta un concepto tipo <b>VENTA</b> con cuenta <b>2.1.1.1.08</b> (Honorarios Médicos por Pagar). Créelo en 🧮 Conceptos → VENTA.
+                  </div>
+                )}
               </div>
 
               <div>
