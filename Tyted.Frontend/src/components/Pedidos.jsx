@@ -6,7 +6,8 @@ import { Html5Qrcode } from "html5-qrcode";
 const CLIENTE_DEFECTO = { id: 1, nombre: "CLIENTE EVENTUAL", rif: "V00000000" };
 
 const Pedidos = () => {
-    const { API_URL, tasa } = useContext(ConfigContext);
+    const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
+    const empresaId = Number(empresaActiva?.id ?? 0);
     const getAuthHeaders = () => ({
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${localStorage.getItem("token")}`
@@ -303,8 +304,11 @@ const Pedidos = () => {
             return;
         }
         
+        if (!empresaId) return alert("Seleccione una empresa activa antes de guardar el pedido.");
+
         // 1. Construcción del Objeto EXACTA según tu modelo C#
         const pedidoData = {
+            empresaId,
             clienteId: Number(cliente.id), 
             nombreCliente: cliente.nombre,
             rifCliente: cliente.rif,
@@ -366,14 +370,15 @@ const Pedidos = () => {
     };
 
     const cargarListaPedidos = async () => {
+        if (!empresaId) return;
         try {
             setCargandoLista(true);
-            const res = await fetch(`${API_URL}/Pedidos`, {
+            const res = await fetch(`${API_URL}/Pedidos?empresaId=${empresaId}`, {
                 headers: getAuthHeaders()
             });
             if (res.ok) {
                 const data = await res.json();
-                setListaPedidos(data);
+                setListaPedidos(Array.isArray(data) ? data : (data?.$values || []));
             }
         } catch (e) { console.error(e); } 
         finally { setCargandoLista(false); }
@@ -382,12 +387,13 @@ const Pedidos = () => {
     // Al cambiar a vista lista, cargamos los datos
     useEffect(() => {
         if (vista === 'lista') cargarListaPedidos();
-    }, [vista]);
+    }, [vista, empresaId]);
 
     const facturarPedido = async (id, metodo, credito) => {
+        if (!empresaId) return alert("Seleccione una empresa activa.");
         if(!window.confirm("¿Convertir pedido en factura?")) return;
         try {
-            const res = await fetch(`${API_URL}/Pedidos/${id}/facturar?metodoPago=${metodo}&esCredito=${credito}`, { 
+            const res = await fetch(`${API_URL}/Pedidos/${id}/facturar?empresaId=${empresaId}&metodoPago=${metodo}&esCredito=${credito}`, { 
                 method: 'POST',
                 headers: getAuthHeaders()
                 });
@@ -624,8 +630,8 @@ const Pedidos = () => {
                                         <tr key={p.id} className="hover:bg-blue-50 transition">
                                             <td className="p-4 font-mono font-bold text-blue-600">#{p.id}</td>
                                             <td className="p-4">
-                                                <div className="font-bold text-sm text-gray-800">{p.cliente ? p.cliente.nombre : 'Sin Cliente'}</div>
-                                                <div className="text-xs text-gray-400">{p.rifCliente}</div>
+                                                <div className="font-bold text-sm text-gray-800">{p.clienteNombre || p.cliente?.nombre || 'Sin Cliente'}</div>
+                                                <div className="text-xs text-gray-400">{p.clienteRif || p.rifCliente || ''}</div>
                                             </td>
                                             <td className="p-4 text-xs text-gray-500">{new Date(p.fecha).toLocaleString()}</td>
                                             <td className="p-4 text-right font-black text-gray-800">${p.montoTotalUSD.toFixed(2)}</td>

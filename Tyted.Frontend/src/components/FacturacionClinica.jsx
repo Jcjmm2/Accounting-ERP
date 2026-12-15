@@ -238,6 +238,8 @@ export default function FacturacionClinica() {
   // Estado de cuentas en espera e impresión
   const [pedidosEspera, setPedidosEspera] = useState([]);
   const [mostrarEspera, setMostrarEspera] = useState(false);
+  const [pedidoActivoId, setPedidoActivoId] = useState(null);
+  const [cargandoPedidoId, setCargandoPedidoId] = useState(null);
   const [enviando, setEnviando] = useState(false);
 
   // --- Control de Caja (apertura/cierre y reportes en archivo separado ControlCaja.jsx) ---
@@ -828,38 +830,123 @@ export default function FacturacionClinica() {
     } catch (e) { console.error('Error cargando pedidos en espera', e); }
   };
 
-  const cargarPedido = (ped) => {
-    const detalles = ped.detalles?.$values || ped.detalles || [];
-    const nuevas = detalles.map((d) => {
-      const prod = productos.find((p) => p.idProductoUnidad === Number(d.idProductoUnidad));
-      const defecto = medicoDefecto();
-      const precioIni = num(d.precioUnitarioUSD ?? prod?.precioMonedaBase ?? 0);
-      const cantIni = num(d.cantidad ?? 1);
-      return {
-        uid: nuevoUid(),
-        idProductoUnidad: Number(d.idProductoUnidad),
-        codigoProd: prod?.codigoProd || d.codigoProd,
-        descripcion: prod?.descripcion || d.codigoProd,
-        unidad: prod?.unidad || 'UND',
-        esServicio: prod?.esServicio ?? true,
-        conceptoOperacionalId: prod?.conceptoOperacionalId ?? null,
-        precioMonedaBase: precioIni,
-        precioTexto: precioIni > 0 ? String(precioIni) : '',
-        porcentajeIva: prod?.porcentajeIva ?? 0,
-        stockActual: prod?.stockActual ?? 0,
-        cantidad: cantIni,
-        cantidadTexto: String(cantIni),
-        naturalezaItem: prod?.naturalezaItem || (prod?.esServicio ? 'SERVICIO' : 'PRODUCTO'),
-        costoServicioBase: num(prod?.costoServicioBase ?? 0),
-        porcentajeMargen: num(prod?.porcentajeMargenDefecto ?? 0),
-        ...defecto
-      };
-    });
-    setCarrito((prev) => [...prev, ...nuevas]);
-    if (ped.cliente) setClienteFiscal({ id: ped.cliente.id, rif: ped.cliente.rif, nombre: ped.cliente.nombre });
-    setTipoFolio(ped.tipoFolio || 'CONSULTA');
-    setHabitacionCama(ped.habitacionCama || '');
-    setMostrarEspera(false);
+  const cargarPedido = async (ped) => {
+    if (!ped?.id) return;
+    if (carrito.length > 0 && !window.confirm(`El carrito actual tiene ${carrito.length} línea(s). ¿Desea reemplazarlo con el Pedido #${ped.id}?`)) {
+      return;
+    }
+    setCargandoPedidoId(ped.id);
+    try {
+      const r = await fetch(`${API_URL}/Pedidos/${ped.id}?empresaId=${empresaId}`, { headers: headers() });
+      if (!r.ok) {
+        const msg = await r.text();
+        alert(`No se pudo cargar el Pedido #${ped.id}: ${msg}`);
+        return;
+      }
+      const data = await r.json();
+      const detalles = Array.isArray(data?.detalles) ? data.detalles : (data?.detalles?.$values || []);
+      const nuevas = detalles.map((d) => {
+        const prod = productos.find((p) => Number(p.idProductoUnidad) === Number(d.idProductoUnidad));
+        const precioIni = num(d.precioUnitarioUSD ?? prod?.precioMonedaBase ?? 0);
+        const cantIni = num(d.cantidad ?? 1);
+        const medEnLista = d.medicoId
+          ? medicos.find((m) => Number(m.id) === Number(d.medicoId))
+          : null;
+        return {
+          uid: nuevoUid(),
+          idProductoUnidad: Number(d.idProductoUnidad),
+          codigoProd: d.codigoProd || prod?.codigoProd || '',
+          descripcion: d.descripcion || prod?.descripcion || d.codigoProd || '',
+          unidad: d.unidad || prod?.unidad || 'UND',
+          esServicio: d.esServicio ?? prod?.esServicio ?? true,
+          conceptoOperacionalId: d.conceptoOperacionalId ?? prod?.conceptoOperacionalId ?? null,
+          precioMonedaBase: precioIni,
+          precioTexto: precioIni > 0 ? String(precioIni) : '',
+          porcentajeIva: num(d.porcentajeIva ?? prod?.porcentajeIva ?? 0),
+          stockActual: num(d.stockActual ?? prod?.stockActual ?? 0),
+          cantidad: cantIni,
+          cantidadTexto: String(cantIni),
+          naturalezaItem: d.naturalezaItem || prod?.naturalezaItem || ((d.esServicio ?? prod?.esServicio) ? 'SERVICIO' : 'PRODUCTO'),
+          costoServicioBase: num(d.costoUnitarioMonedaBase ?? prod?.costoServicioBase ?? 0),
+          porcentajeMargen: num(d.porcentajeMargenAplicado ?? prod?.porcentajeMargen ?? 0),
+          medicoId: d.medicoId ? String(d.medicoId) : '',
+          medicoNombre: d.medicoNombre || medEnLista?.nombreCompleto || '',
+          medicoRif: d.medicoRif || medEnLista?.rif || '',
+          porcentajeComisionClinica: num(d.porcentajeComisionClinica ?? medEnLista?.porcentajeComisionClinica ?? 0)
+        };
+      });
+
+      setCarrito(nuevas);
+
+      const cliDto = data.cliente || clientes.find((c) => Number(c.id) === Number(data.clienteId)) || null;
+      if (cliDto) {
+        const cliCompleto = {
+          id: Number(cliDto.id),
+          rif: cliDto.rif || '',
+          nombre: cliDto.nombre || '',
+          direccion: cliDto.direccion || '',
+          telefono: cliDto.telefono || '',
+          numeroHistoriaClinica: cliDto.numeroHistoriaClinica || ''
+        };
+        setClienteFiscal(cliCompleto);
+        setClientes((prev) => (prev.some((c) => Number(c.id) === Number(cliCompleto.id)) ? prev : [cliCompleto, ...prev]));
+      } else {
+        setClienteFiscal(null);
+      }
+
+      const pacId = data.pacienteId || data.beneficiarioId || null;
+      const pacEnLista = pacId ? pacientes.find((x) => Number(x.id) === Number(pacId)) : null;
+      if (pacEnLista && !esJuridico(pacEnLista.rif)) {
+        setPacienteId(pacEnLista.id);
+        setPaciente(data.paciente || pacEnLista.nombre || '');
+        setCedulaHistoria(data.cedulaHistoria || pacEnLista.numeroHistoriaClinica || pacEnLista.rif || '');
+      } else if (cliDto && !esJuridico(cliDto.rif) && (!pacId || Number(pacId) === Number(cliDto.id))) {
+        setPacienteId(Number(cliDto.id));
+        setPaciente(data.paciente || cliDto.nombre || '');
+        setCedulaHistoria(data.cedulaHistoria || cliDto.numeroHistoriaClinica || cliDto.rif || '');
+      } else {
+        setPacienteId(pacId && (!cliDto || Number(pacId) !== Number(cliDto.id)) ? Number(pacId) : '');
+        setPaciente(data.paciente || '');
+        setCedulaHistoria(data.cedulaHistoria || '');
+      }
+
+      setMedicoTratanteId(data.medicoTratanteId ? String(data.medicoTratanteId) : '');
+      setCartaAval(data.numeroCartaAval || '');
+      setTipoFolio(data.tipoFolio || 'CONSULTA');
+      setHabitacionCama(data.habitacionCama || '');
+      setCondicion(data.condicionPago || 'contado');
+      setFinanciadorTipo(data.financiadorTipo || 'PACIENTE');
+      if (data.planCasheaId) setPlanCasheaId(String(data.planCasheaId));
+      setNumeroOrdenCashea(data.numeroOrdenCashea || '');
+      setCasheaSinInicial(Boolean(data.casheaSinInicial));
+      setPedidoActivoId(data.id);
+      setMostrarEspera(false);
+    } catch {
+      alert('Error de conexión al cargar la cuenta en espera.');
+    } finally {
+      setCargandoPedidoId(null);
+    }
+  };
+
+  const descartarPedidoEspera = async (id) => {
+    if (!window.confirm(`¿Descartar / anular la cuenta en espera #${id}?`)) return;
+    try {
+      const r = await fetch(`${API_URL}/Pedidos/${id}?empresaId=${empresaId}`, {
+        method: 'DELETE',
+        headers: headers()
+      });
+      if (!r.ok) {
+        const msg = await r.text();
+        alert(`No se pudo descartar el Pedido #${id}: ${msg}`);
+        return;
+      }
+      setPedidosEspera((prev) => prev.filter((p) => Number(p.id) !== Number(id)));
+      if (Number(pedidoActivoId) === Number(id)) {
+        setPedidoActivoId(null);
+      }
+    } catch {
+      alert('Error de conexión al descartar el pedido.');
+    }
   };
 
   const buscarClienteEventual = () => clientes.find((c) => esClienteEventual(c)) || null;
@@ -874,21 +961,52 @@ export default function FacturacionClinica() {
     const payload = {
       clienteId: clienteDestino.id,
       montoTotalUSD: totalBase,
-      detalles: carrito.map((l) => ({
-        codigoProd: l.codigoProd, idProductoUnidad: l.idProductoUnidad,
-        cantidad: l.cantidad, precioUnitarioUSD: l.precioMonedaBase,
-        subtotalUSD: round2(l.precioMonedaBase * l.cantidad)
-      })),
+      detalles: carrito.map((l) => {
+        const esTerceros = esCuentaDeTerceros(l);
+        return {
+          codigoProd: l.codigoProd,
+          idProductoUnidad: l.idProductoUnidad,
+          cantidad: num(l.cantidad),
+          precioUnitarioUSD: num(l.precioMonedaBase),
+          subtotalUSD: round2(num(l.precioMonedaBase) * num(l.cantidad)),
+          medicoId: esTerceros && l.medicoId ? Number(l.medicoId) : null,
+          medicoNombre: esTerceros ? (l.medicoNombre || null) : null,
+          medicoRif: esTerceros ? (l.medicoRif || null) : null,
+          porcentajeComisionClinica: esTerceros ? num(l.porcentajeComisionClinica) : 0,
+          costoUnitarioMonedaBase: categoriaDe(l) === 'comida' ? num(l.costoServicioBase) : 0,
+          porcentajeMargenAplicado: categoriaDe(l) === 'comida' ? num(l.porcentajeMargen) : 0
+        };
+      }),
       empresaId,
       tipoFolio,
       habitacionCama: habitacionCama || null,
-      beneficiarioId: clienteDestino.id,
+      beneficiarioId: pacienteId ? Number(pacienteId) : clienteDestino.id,
       fechaIngreso: tipoFolio === 'HOSPITALIZACION' ? new Date().toISOString() : null,
+      pacienteId: pacienteId ? Number(pacienteId) : null,
+      paciente: paciente || null,
+      cedulaHistoria: cedulaHistoria || null,
+      medicoTratanteId: medicoTratanteId ? Number(medicoTratanteId) : null,
+      numeroCartaAval: cartaAval || null,
+      condicionPago: condicion,
+      financiadorTipo,
+      planCasheaId: esCashea && planCasheaSel ? Number(planCasheaSel.id) : null,
+      numeroOrdenCashea: numeroOrdenCashea.trim() || null,
+      casheaSinInicial: Boolean(esCashea && casheaSinInicial)
     };
     try {
-      const r = await fetch(API_URL + '/Pedidos', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
+      const esEdicion = Boolean(pedidoActivoId);
+      const url = esEdicion ? `${API_URL}/Pedidos/${pedidoActivoId}` : `${API_URL}/Pedidos`;
+      const r = await fetch(url, {
+        method: esEdicion ? 'PUT' : 'POST',
+        headers: headers(),
+        body: JSON.stringify(payload)
+      });
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
-      alert('Factura guardada en espera correctamente.');
+      const guardado = await r.json().catch(() => null);
+      if (guardado?.id) setPedidoActivoId(guardado.id);
+      alert(esEdicion
+        ? `✅ Cuenta en espera #${pedidoActivoId} actualizada correctamente.`
+        : `✅ Factura guardada en espera (#${guardado?.id || ''}).`);
     } catch { alert('Error de conexión al guardar en espera.'); }
   };
 
@@ -1133,6 +1251,7 @@ export default function FacturacionClinica() {
           ivaMonedaBase: lote.ivaBase,
           subtotalMonedaExt: round2(lote.subtotalExentoExt + lote.baseGravadaExt),
           ivaMonedaExt: round2(lote.baseGravadaExt * 0.16),
+          pedidoId: pedidoActivoId || null,
           paciente: pacienteFinal || null,
           pacienteId: pacienteFinalId ? Number(pacienteFinalId) : null,
           cedulaHistoria: cedulaFinal || null,
@@ -1196,6 +1315,7 @@ export default function FacturacionClinica() {
       setCuentaCajaId('');
       setNumeroOrdenCashea('');
       setCasheaSinInicial(false);
+      setPedidoActivoId(null);
       setFinanciadorTipo('PACIENTE');
       setCondicion('contado');
     } catch {
@@ -1762,10 +1882,25 @@ export default function FacturacionClinica() {
 
           {/* TABLA CARRITO SIEMPRE VISIBLE */}
           <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: C.panel2, borderBottom: '1px solid ' + C.border, fontSize: '0.77rem' }}>
-              <span style={{ fontWeight: 'bold', color: C.text }}>
-                🧾 Ítems en Factura <span style={{ color: C.azul }}>({carrito.length} {carrito.length === 1 ? 'línea' : 'líneas'} · {totalUnidades} uds)</span>
-              </span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: C.panel2, borderBottom: '1px solid ' + C.border, fontSize: '0.77rem', gap: '8px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 'bold', color: C.text }}>
+                  🧾 Ítems en Factura <span style={{ color: C.azul }}>({carrito.length} {carrito.length === 1 ? 'línea' : 'líneas'} · {totalUnidades} uds)</span>
+                </span>
+                {pedidoActivoId && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.7rem', background: '#1e3a5f', color: C.azul, border: '1px solid ' + C.azul, borderRadius: '999px', padding: '2px 8px', fontWeight: 'bold' }}>
+                    📋 Pedido en espera #{pedidoActivoId}
+                    <button
+                      type="button"
+                      onClick={() => setPedidoActivoId(null)}
+                      style={{ background: 'transparent', color: C.text, border: 'none', cursor: 'pointer', padding: 0, fontSize: '0.72rem', fontWeight: 'bold' }}
+                      title="Desvincular este pedido (la cuenta seguirá en espera)"
+                    >
+                      ✕ Desvincular
+                    </button>
+                  </span>
+                )}
+              </div>
               {carrito.length > 0 && (
                 <span style={{ fontSize: '0.7rem', background: C.panel, color: modoEmision === 'FORMA_LIBRE' ? C.ambar : C.verde, border: '1px solid ' + C.border, borderRadius: '999px', padding: '2px 8px', fontWeight: 'bold' }}>
                   {modoEmision === 'FORMA_LIBRE'
@@ -2394,12 +2529,33 @@ export default function FacturacionClinica() {
       {/* MODAL CUENTAS EN ESPERA */}
       {mostrarEspera && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
-          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '460px', maxHeight: '80vh', overflowY: 'auto' }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '560px', maxWidth: '95vw', maxHeight: '80vh', overflowY: 'auto' }}>
             <h3 style={{ margin: '0 0 12px 0', color: C.azul }}>📋 Cuentas en Espera</h3>
             {pedidosEspera.filter((p) => p.estado === 'Pendiente').map((p) => (
-              <button key={p.id} onClick={() => cargarPedido(p)} style={{ display: 'block', width: '100%', textAlign: 'left', background: C.panel2, color: C.text, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', marginBottom: '8px', cursor: 'pointer' }}>
-                <b>Pedido #{p.id}</b> · {p.cliente?.nombre || 'Cliente'} · ${fmt2(p.montoTotalUSD)}
-              </button>
+              <div key={p.id} style={{ display: 'flex', alignItems: 'stretch', gap: '6px', marginBottom: '8px' }}>
+                <button
+                  onClick={() => cargarPedido(p)}
+                  disabled={cargandoPedidoId === p.id}
+                  style={{ flex: 1, textAlign: 'left', background: C.panel2, color: C.text, border: '1px solid ' + (Number(pedidoActivoId) === Number(p.id) ? C.azul : C.border), borderRadius: '8px', padding: '10px', cursor: 'pointer', fontSize: '0.8rem' }}
+                >
+                  <div>
+                    <b>#{p.id}</b> · {p.clienteNombre || p.cliente?.nombre || 'Cliente'} ({p.clienteRif || p.cliente?.rif || 'S/RIF'}) · <b>{p.cantidadLineas ?? 0} líneas</b> · <b style={{ color: C.verde }}>${fmt2(p.montoTotalUSD)}</b> · <span style={{ color: C.azul }}>{p.tipoFolio || 'CONSULTA'}</span>
+                  </div>
+                  {(p.paciente || p.habitacionCama) && (
+                    <div style={{ fontSize: '0.7rem', color: C.mute, marginTop: '2px' }}>
+                      {p.paciente ? `Paciente: ${p.paciente}` : ''}{p.paciente && p.habitacionCama ? ' · ' : ''}{p.habitacionCama || ''}
+                    </div>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => descartarPedidoEspera(p.id)}
+                  title={`Descartar cuenta en espera #${p.id}`}
+                  style={{ background: C.panel2, color: C.rojo, border: '1px solid ' + C.border, borderRadius: '8px', padding: '0 12px', cursor: 'pointer', fontSize: '0.9rem' }}
+                >
+                  🗑️
+                </button>
+              </div>
             ))}
             {pedidosEspera.filter((p) => p.estado === 'Pendiente').length === 0 && <div style={{ color: C.dim, textAlign: 'center', padding: '20px' }}>No hay cuentas pendientes.</div>}
             <button onClick={() => setMostrarEspera(false)} style={{ width: '100%', marginTop: '8px', background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer' }}>Cerrar</button>
