@@ -78,23 +78,48 @@ namespace Tyted.API.Controllers
             await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "AlmacenCompras");
 
             var codigoNorm = dto.CodigoProd.Trim().ToUpperInvariant();
+            if (codigoNorm.Length > 100)
+                return BadRequest(new { message = "El código del ítem no puede exceder 100 caracteres." });
+
+            var descNorm = dto.Descripcion.Trim();
+            if (descNorm.Length > 510)
+                return BadRequest(new { message = "La descripción no puede exceder 510 caracteres." });
+
             if (await _context.Productos.AnyAsync(p => p.CodigoProd == codigoNorm && p.EmpresaId == dto.EmpresaId))
                 return Conflict(new { message = $"Ya existe un ítem con el código {codigoNorm} en esta empresa." });
+
+            if (await _context.Productos.AnyAsync(p => p.CodigoProd == codigoNorm))
+                return Conflict(new { message = $"El código {codigoNorm} ya está registrado en otra empresa. Use un código único." });
 
             var naturaleza = NormalizarNaturaleza(dto.NaturalezaItem ?? dto.TipoArt);
             if (naturaleza == null)
                 return BadRequest(new { message = "NaturalezaItem no válida." });
+
+            if (dto.IdCategoria <= 0)
+                return BadRequest(new { message = "Debe seleccionar una Categoría válida." });
 
             if (!dto.ConceptoOperacionalId.HasValue || dto.ConceptoOperacionalId.Value <= 0)
                 return BadRequest(new { message = "ConceptoOperacionalId es obligatorio." });
 
             if (!await _context.Categorias.AnyAsync(c =>
                     c.IdCategoria == dto.IdCategoria && c.EmpresaId == dto.EmpresaId))
-                return BadRequest(new { message = "La categoría no pertenece a la empresa activa." });
+                return BadRequest(new { message = "La categoría seleccionada no pertenece a la empresa activa." });
 
-            if (!await _context.ConceptosOperacionales.AnyAsync(c =>
-                    c.Id == dto.ConceptoOperacionalId.Value && c.EmpresaId == dto.EmpresaId))
-                return BadRequest(new { message = "El concepto operacional no pertenece a la empresa activa." });
+            var errorConcepto = await ValidarConceptoPorNaturalezaAsync(dto.EmpresaId, naturaleza, dto.ConceptoOperacionalId);
+            if (errorConcepto != null)
+                return BadRequest(new { message = errorConcepto });
+
+            if (dto.Unidades == null || dto.Unidades.Count == 0)
+                return BadRequest(new { message = "Debe agregar al menos una presentación de venta y precio." });
+
+            var idsUnidadSolicitados = dto.Unidades.Select(u => u.IdUnidad).Distinct().ToList();
+            if (idsUnidadSolicitados.Any(id => id <= 0))
+                return BadRequest(new { message = "Debe seleccionar una unidad de medida válida en todas las presentaciones." });
+
+            var unidadesValidasCount = await _context.UnidadesMedida
+                .CountAsync(u => idsUnidadSolicitados.Contains(u.IdUnidad));
+            if (unidadesValidasCount != idsUnidadSolicitados.Count)
+                return BadRequest(new { message = "Una o más unidades de medida seleccionadas no existen en el catálogo." });
 
             var tasaIvaId = dto.IdTasaIVA;
             if (tasaIvaId <= 0 || !await _context.TasasIVA.AnyAsync(t => t.IdTasaIVA == tasaIvaId))
@@ -105,28 +130,45 @@ namespace Tyted.API.Controllers
             }
 
             var codigoProv = dto.CodigoProv.GetValueOrDefault();
-            if (codigoProv <= 0)
+            if (codigoProv > 0)
+            {
+                if (!await _context.Proveedores.AnyAsync(p => p.CodigoProv == codigoProv))
+                    return BadRequest(new { message = $"El proveedor indicado (ID {codigoProv}) no existe." });
+            }
+            else
             {
                 codigoProv = await _context.Proveedores
                     .Where(p => p.EmpresaId == dto.EmpresaId)
                     .Select(p => p.CodigoProv)
                     .FirstOrDefaultAsync();
-                if (codigoProv <= 0) codigoProv = 1;
+                if (codigoProv <= 0)
+                {
+                    // Servicios/honorarios o empresas sin proveedor previo: crea proveedor genérico por empresa
+                    var provGenerico = new Proveedor
+                    {
+                        EmpresaId = dto.EmpresaId,
+                        Razonsocial = "PROVEEDOR GENERAL / SERVICIOS",
+                        RIF = $"J-GEN-{dto.EmpresaId:D6}"
+                    };
+                    _context.Proveedores.Add(provGenerico);
+                    await _context.SaveChangesAsync();
+                    codigoProv = provGenerico.CodigoProv;
+                }
             }
 
             var costoBase = Math.Round(Math.Max(0m, dto.CostoUnitarioBase ?? 0m), 4);
             var producto = new Producto
             {
                 CodigoProd = codigoNorm,
-                Descripcion = dto.Descripcion.Trim(),
+                Descripcion = descNorm,
                 IdCategoria = dto.IdCategoria,
                 IdTasaIVA = tasaIvaId,
                 CodigoProv = codigoProv,
                 TipoArt = naturaleza == "PRODUCTO" ? "Bien" : "Servicio",
                 CostoUnitarioBase = costoBase,
                 StockActual = 0m,
-                StockMinimo = dto.StockMinimo,
-                CodigoBarras = dto.CodigoBarras,
+                StockMinimo = Math.Max(0m, dto.StockMinimo),
+                CodigoBarras = string.IsNullOrWhiteSpace(dto.CodigoBarras) ? null : dto.CodigoBarras.Trim(),
                 ManejaImpuestoLicor = dto.ManejaImpuestoLicor ?? false,
                 ImpuestoLicorPorcentaje = dto.ImpuestoLicorPorcentaje ?? 0m,
                 PermiteDesglose = dto.PermiteDesglose,
@@ -139,15 +181,27 @@ namespace Tyted.API.Controllers
                 PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto
             };
 
-            _context.Productos.Add(producto);
-            var tasaActual = await ObtenerTasaVigenteAsync(dto.EmpresaId);
-            var errorUnidad = SincronizarUnidadesProducto(producto, dto.Unidades, tasaActual, esCreacion: true);
-            if (errorUnidad != null)
-                return BadRequest(new { message = errorUnidad });
+            try
+            {
+                _context.Productos.Add(producto);
+                var tasaActual = await ObtenerTasaVigenteAsync(dto.EmpresaId);
+                var errorUnidad = SincronizarUnidadesProducto(producto, dto.Unidades, tasaActual, esCreacion: true);
+                if (errorUnidad != null)
+                    return BadRequest(new { message = errorUnidad });
 
-            await _context.SaveChangesAsync();
-
-            return CreatedAtAction("GetProducto", new { id = producto.CodigoProd, empresaId = producto.EmpresaId }, producto);
+                await _context.SaveChangesAsync();
+                return CreatedAtAction("GetProducto", new { id = producto.CodigoProd, empresaId = producto.EmpresaId }, new
+                {
+                    message = "✅ Producto/Servicio creado correctamente.",
+                    codigoProd = producto.CodigoProd,
+                    empresaId = producto.EmpresaId
+                });
+            }
+            catch (Exception ex)
+            {
+                var detalle = ex.InnerException?.Message ?? ex.Message;
+                return StatusCode(500, new { message = "Error al guardar en base de datos: " + detalle });
+            }
         }
 
         // PUT: api/Productos/5
@@ -451,7 +505,7 @@ namespace Tyted.API.Controllers
             }
         }
 
-        [HttpPost]
+        [HttpPost("unidades-legacy")]
         public async Task<ActionResult<UnidadMedida>> PostUnidad(
             UnidadMedida unidad,
             [FromQuery] int empresaId)
@@ -488,7 +542,7 @@ namespace Tyted.API.Controllers
                     producto.IdTasaIVA = dto.IdTasaIVA;
                 producto.TipoArt = dto.TipoArt ?? "Bien";
                 producto.StockMinimo = dto.StockMinimo;
-                producto.CodigoBarras = dto.CodigoBarras;
+                producto.CodigoBarras = string.IsNullOrWhiteSpace(dto.CodigoBarras) ? null : dto.CodigoBarras.Trim();
                 if (dto.CostoUnitarioBase.HasValue && dto.CostoUnitarioBase.Value >= 0m)
                     producto.CostoUnitarioBase = Math.Round(dto.CostoUnitarioBase.Value, 4);
                 if (dto.ManejaImpuestoLicor.HasValue)
@@ -508,10 +562,12 @@ namespace Tyted.API.Controllers
                 producto.ControlaInventario = naturaleza == "PRODUCTO";
                 producto.EsServicio = naturaleza != "PRODUCTO";
                 producto.ConceptoOperacionalId = dto.ConceptoOperacionalId;
-                if (dto.ConceptoOperacionalId.HasValue &&
-                    !await _context.ConceptosOperacionales.AnyAsync(c =>
-                        c.Id == dto.ConceptoOperacionalId.Value && c.EmpresaId == producto.EmpresaId))
-                    return BadRequest(new { message = "El concepto operacional no pertenece a la empresa activa." });
+                if (dto.ConceptoOperacionalId.HasValue || naturaleza == "HONORARIO")
+                {
+                    var errorConceptoAct = await ValidarConceptoPorNaturalezaAsync(producto.EmpresaId, naturaleza, dto.ConceptoOperacionalId);
+                    if (errorConceptoAct != null)
+                        return BadRequest(new { message = errorConceptoAct });
+                }
                 producto.CostoServicioBase = dto.CostoServicioBase;
                 producto.PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto;
 
@@ -533,6 +589,38 @@ namespace Tyted.API.Controllers
                 var detalle = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
                 return BadRequest(new { message = "Error interno: " + detalle });
             }
+        }
+
+        private async Task<string?> ValidarConceptoPorNaturalezaAsync(int empresaId, string naturaleza, int? conceptoOperacionalId)
+        {
+            if (!conceptoOperacionalId.HasValue || conceptoOperacionalId.Value <= 0)
+            {
+                return naturaleza == "HONORARIO"
+                    ? "Los honorarios médicos (cuenta de terceros Art. 10 LIVA) deben vincularse a un concepto operacional de pasivo (2.1.1.1.08), no a una cuenta de ingresos propios."
+                    : "ConceptoOperacionalId es obligatorio.";
+            }
+
+            var concepto = await _context.ConceptosOperacionales
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == conceptoOperacionalId.Value && c.EmpresaId == empresaId);
+            if (concepto == null)
+                return "El concepto contable seleccionado no pertenece a la empresa activa.";
+
+            var cta = (concepto.CuentaContable ?? string.Empty).Trim();
+            var esCuentaPasivoTerceros = cta.StartsWith("2.1", StringComparison.OrdinalIgnoreCase)
+                || cta.StartsWith("21", StringComparison.OrdinalIgnoreCase);
+
+            if (naturaleza == "HONORARIO" && !esCuentaPasivoTerceros)
+            {
+                return "Los honorarios médicos (cuenta de terceros Art. 10 LIVA) deben vincularse a un concepto operacional de pasivo (2.1.1.1.08), no a una cuenta de ingresos propios.";
+            }
+
+            if (naturaleza != "HONORARIO" && esCuentaPasivoTerceros)
+            {
+                return "Solo los ítems con naturaleza 'Honorario Médico' pueden vincularse a una cuenta de pasivo por cuenta de terceros (2.1.*). Seleccione una cuenta de ingresos (4.1.*).";
+            }
+
+            return null;
         }
 
         private static string? NormalizarNaturaleza(string? raw)
@@ -582,6 +670,7 @@ namespace Tyted.API.Controllers
                 var p2 = uDto.Precio2.HasValue ? Math.Round(uDto.Precio2.Value, 2) : (decimal?)null;
                 var p3 = uDto.Precio3.HasValue ? Math.Round(uDto.Precio3.Value, 2) : (decimal?)null;
                 var costoExt = Math.Round(producto.CostoUnitarioBase * tasaActual, 4);
+                var codigoBarrasUnidad = string.IsNullOrWhiteSpace(uDto.CodigoBarras) ? null : uDto.CodigoBarras.Trim();
 
                 var unidad = !esCreacion && uDto.IdProductoUnidad > 0
                     ? producto.UnidadesDeVenta.FirstOrDefault(u => u.IdProductoUnidad == uDto.IdProductoUnidad)
@@ -599,7 +688,7 @@ namespace Tyted.API.Controllers
                     unidad.CostoUnitarioMonedaExt = costoExt;
                     unidad.IdUnidad = uDto.IdUnidad;
                     unidad.NombreUnidad = uDto.NombreUnidad;
-                    unidad.CodigoBarras = uDto.CodigoBarras;
+                    unidad.CodigoBarras = codigoBarrasUnidad;
                     unidad.CantidadEquivalente = uDto.CantidadEquivalente;
                     _context.Entry(unidad).State = EntityState.Modified;
                 }
@@ -608,10 +697,11 @@ namespace Tyted.API.Controllers
                     var nuevaUnidad = new ProductosUnidad
                     {
                         CodigoProd = producto.CodigoProd,
+                        Producto = producto,
                         IdUnidad = uDto.IdUnidad,
                         NombreUnidad = uDto.NombreUnidad,
                         CantidadEquivalente = uDto.CantidadEquivalente > 0 ? uDto.CantidadEquivalente : 1m,
-                        CodigoBarras = uDto.CodigoBarras,
+                        CodigoBarras = codigoBarrasUnidad,
                         CostoUnitarioMonedaBase = producto.CostoUnitarioBase,
                         CostoUnitarioMonedaExt = costoExt,
                         PrecioMonedaBase = p1,

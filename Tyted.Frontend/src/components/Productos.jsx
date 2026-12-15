@@ -91,6 +91,7 @@ const Productos = () => {
   // Modal CRUD Producto
   const [guardando, setGuardando] = useState(false);
   const [modalAbierto, setModalAbierto] = useState(false);
+  const [errorModal, setErrorModal] = useState('');
   const [modalCategoriasOpen, setModalCategoriasOpen] = useState(false);
   const [categoriaForm, setCategoriaForm] = useState({ idCategoria: 0, nombreCategoria: '', porcentajeMargen: 0 });
   const [loadingCategoria, setLoadingCategoria] = useState(false);
@@ -341,6 +342,7 @@ const Productos = () => {
         precio3: 0
       }];
     }
+    setErrorModal('');
     setProductoForm(form);
     setModalAbierto(true);
   };
@@ -352,6 +354,7 @@ const Productos = () => {
       || p.NaturalezaItem
       || (p.esServicio || p.tipoArt === 'Servicio' ? 'SERVICIO' : 'PRODUCTO');
 
+    setErrorModal('');
     setProductoForm({
       codigoProd: p.codigoProd,
       descripcion: p.descripcion || '',
@@ -461,44 +464,86 @@ const Productos = () => {
     }));
   };
 
+  const extraerMensajeError = (text, status) => {
+    if (!text) return `Error HTTP ${status}: el servidor no devolvió detalles.`;
+    try {
+      const data = JSON.parse(text);
+      if (data?.errors && typeof data.errors === 'object') {
+        const detalles = Object.entries(data.errors)
+          .flatMap(([campo, msgs]) => (Array.isArray(msgs) ? msgs : [msgs]).map((m) => `${campo}: ${m}`))
+          .filter(Boolean);
+        if (detalles.length > 0) return detalles.join(' | ');
+      }
+      return data?.message || data?.Message || data?.detail || data?.title || `Error HTTP ${status}: No se pudo guardar.`;
+    } catch {
+      return text.trim() || `Error HTTP ${status}: No se pudo guardar.`;
+    }
+  };
+
   const guardarCambios = async () => {
     if (!puedeEditar) return;
-    if (!productoForm.codigoProd.trim() || !productoForm.descripcion.trim()) {
-      alert('❌ Código y descripción son obligatorios.');
+    setErrorModal('');
+    const codigo = productoForm.codigoProd.trim().toUpperCase();
+    const descripcion = productoForm.descripcion.trim();
+
+    if (!codigo) {
+      setErrorModal("El campo 'Código' es obligatorio.");
       return;
     }
-    if (!productoForm.idCategoria || productoForm.idCategoria === '0') {
-      alert('❌ Debe seleccionar una categoría válida.');
+    if (codigo.length > 100) {
+      setErrorModal("El campo 'Código' no puede superar los 100 caracteres.");
       return;
     }
-    if (!productoForm.idTasaIVA) {
-      alert('❌ Debe seleccionar una tasa de IVA.');
+    if (!descripcion) {
+      setErrorModal("El campo 'Descripción Comercial' es obligatorio.");
+      return;
+    }
+    if (descripcion.length > 510) {
+      setErrorModal("El campo 'Descripción Comercial' no puede superar los 510 caracteres.");
+      return;
+    }
+    if (!productoForm.idCategoria || String(productoForm.idCategoria) === '0') {
+      setErrorModal("Debe seleccionar una 'Categoría' válida.");
+      return;
+    }
+    if (!productoForm.idTasaIVA || String(productoForm.idTasaIVA) === '0') {
+      setErrorModal("Debe seleccionar una 'Tasa IVA'.");
       return;
     }
     if (!productoForm.conceptoOperacionalId) {
-      alert('❌ Debe seleccionar un Concepto Operacional válido.');
+      setErrorModal("Debe seleccionar un 'Concepto Contable (VENTA)' válido.");
+      return;
+    }
+    if (Number(productoForm.costoUnitarioBase || 0) < 0 || Number(productoForm.stockMinimo || 0) < 0) {
+      setErrorModal("El 'Costo Base' y el 'Stock Mínimo' no pueden ser negativos.");
       return;
     }
     if (!productoForm.unidades || productoForm.unidades.length === 0) {
-      alert('❌ Debe agregar al menos una presentación de venta y precio.');
+      setErrorModal('Debe agregar al menos una presentación de venta y precio.');
       return;
     }
-    if (productoForm.unidades.some((u) => !u.idUnidad)) {
-      alert('❌ Seleccione la unidad de medida en todas las presentaciones.');
+    const presSinUnidad = productoForm.unidades.findIndex((u) => !u.idUnidad);
+    if (presSinUnidad >= 0) {
+      setErrorModal(`Seleccione la 'Presentación / Unidad' en la fila #${presSinUnidad + 1}.`);
+      return;
+    }
+    const presEquivInvalida = productoForm.unidades.findIndex((u) => !(parseFloat(u.cantidadEquivalente) > 0));
+    if (presEquivInvalida >= 0) {
+      setErrorModal(`La equivalencia ('Equiv.') en la fila #${presEquivInvalida + 1} debe ser mayor a 0.`);
       return;
     }
 
     try {
       setGuardando(true);
       const payload = {
-        codigoProd: productoForm.codigoProd.trim().toUpperCase(),
-        descripcion: productoForm.descripcion.trim(),
+        codigoProd: codigo,
+        descripcion,
         tipoArt: productoForm.tipoArt || 'Bien',
         idCategoria: parseInt(productoForm.idCategoria, 10),
         idTasaIVA: parseInt(productoForm.idTasaIVA, 10),
         costoUnitarioBase: parseFloat(productoForm.costoUnitarioBase || 0),
         stockMinimo: parseFloat(productoForm.stockMinimo || 0),
-        codigoBarras: productoForm.codigoBarras || '',
+        codigoBarras: productoForm.codigoBarras.trim() || null,
         manejaImpuestoLicor: Boolean(productoForm.manejaImpuestoLicor),
         impuestoLicorPorcentaje: parseFloat(productoForm.impuestoLicorPorcentaje || 0),
         permiteDesglose: Boolean(productoForm.permiteDesglose),
@@ -513,7 +558,7 @@ const Productos = () => {
           idUnidad: parseInt(u.idUnidad, 10),
           nombreUnidad: (u.nombreUnidad || u.NombreUnidad || '').toUpperCase(),
           cantidadEquivalente: parseFloat(u.cantidadEquivalente || 1) || 1,
-          CodigoBarras: u.CodigoBarras || '',
+          CodigoBarras: String(u.CodigoBarras || '').trim() || null,
           precio1: round2(u.precio1 || 0),
           precio2: round2(u.precio2 || 0),
           precio3: round2(u.precio3 || 0)
@@ -532,21 +577,22 @@ const Productos = () => {
       });
 
       const text = await res.text();
-      let data = {};
-      try { data = text ? JSON.parse(text) : {}; } catch { data = { message: text }; }
+      setGuardando(false);
 
       if (res.ok) {
-        alert(`✅ ${data.message || 'Guardado exitosamente.'}`);
+        let okMsg = 'Guardado exitosamente.';
+        try { okMsg = (text ? JSON.parse(text)?.message : null) || okMsg; } catch { /* noop */ }
         setModalAbierto(false);
         await cargarProductos();
+        alert(`✅ ${okMsg}`);
       } else {
-        alert(`❌ Error del servidor: ${data.message || 'No se pudo guardar.'}`);
+        const msgError = extraerMensajeError(text, res.status);
+        setErrorModal(msgError);
       }
     } catch (error) {
       console.error('Error al guardar el producto:', error);
-      alert('❌ Falló la conexión o el servidor envió una respuesta inválida.');
-    } finally {
       setGuardando(false);
+      setErrorModal('Falló la conexión o el servidor envió una respuesta inválida.');
     }
   };
 
@@ -788,13 +834,18 @@ const Productos = () => {
     && Number(p.stockActual || 0) <= Number(p.stockMinimo || 0)
   ).length;
 
+  const esCuentaPasivoHonorario = (cta) => {
+    const c = String(cta || '').trim();
+    return c.startsWith('2.1') || c.startsWith('21');
+  };
+
   const conceptosFiltradosModal = conceptosOperacionales.filter((c) => {
-    const cta = String(c.cuentaContable || '');
-    return productoForm.naturalezaItem === 'HONORARIO'
-      ? (cta.startsWith('2.1') || cta.startsWith('21'))
-      : (cta.startsWith('4.1') || cta.startsWith('41'));
+    const esPasivo = esCuentaPasivoHonorario(c.cuentaContable);
+    return productoForm.naturalezaItem === 'HONORARIO' ? esPasivo : !esPasivo;
   });
-  const conceptosAMostrar = conceptosFiltradosModal.length > 0 ? conceptosFiltradosModal : conceptosOperacionales;
+  const conceptosAMostrar = productoForm.naturalezaItem === 'HONORARIO'
+    ? conceptosFiltradosModal
+    : (conceptosFiltradosModal.length > 0 ? conceptosFiltradosModal : conceptosOperacionales);
 
   const todasMarcadas = filasPrecios.length > 0 && filasPrecios.every((f) => seleccionMasiva[f.unidad.idProductoUnidad]);
 
@@ -1308,12 +1359,26 @@ const Productos = () => {
                   value={productoForm.naturalezaItem}
                   onChange={(e) => {
                     const naturaleza = e.target.value;
-                    setProductoForm((prev) => ({
-                      ...prev,
-                      naturalezaItem: naturaleza,
-                      controlaInventario: naturaleza === 'PRODUCTO',
-                      tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio'
-                    }));
+                    setProductoForm((prev) => {
+                      let conceptoId = prev.conceptoOperacionalId;
+                      if (naturaleza === 'HONORARIO') {
+                        const exacto = conceptosOperacionales.find((c) => String(c.cuentaContable || '').trim() === '2.1.1.1.08');
+                        const primero21 = exacto || conceptosOperacionales.find((c) => esCuentaPasivoHonorario(c.cuentaContable));
+                        conceptoId = primero21 ? String(primero21.id) : '';
+                      } else {
+                        const actualObj = conceptosOperacionales.find((c) => String(c.id) === String(conceptoId));
+                        if (prev.naturalezaItem === 'HONORARIO' || esCuentaPasivoHonorario(actualObj?.cuentaContable)) {
+                          conceptoId = '';
+                        }
+                      }
+                      return {
+                        ...prev,
+                        naturalezaItem: naturaleza,
+                        controlaInventario: naturaleza === 'PRODUCTO',
+                        tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio',
+                        conceptoOperacionalId: conceptoId
+                      };
+                    });
                   }}
                   style={inputStyle}
                 >
@@ -1337,6 +1402,20 @@ const Productos = () => {
                     </option>
                   ))}
                 </select>
+                {productoForm.naturalezaItem === 'HONORARIO' && conceptosAMostrar.length === 0 && (
+                  <div style={{
+                    marginTop: '6px',
+                    padding: '6px 8px',
+                    background: 'rgba(217, 119, 6, 0.14)',
+                    border: '1px solid #d97706',
+                    borderRadius: '6px',
+                    color: '#fbbf24',
+                    fontSize: '0.73rem',
+                    lineHeight: '1.35'
+                  }}>
+                    ⚠️ Falta un concepto tipo <b>VENTA</b> con cuenta <b>2.1.1.1.08</b> (Honorarios Médicos por Pagar). Créelo en 🧮 Conceptos → VENTA.
+                  </div>
+                )}
               </div>
 
               <div>
@@ -1573,7 +1652,22 @@ const Productos = () => {
               </table>
             </div>
 
-            <div style={{ display: 'flex', gap: '12px', marginTop: '20px', borderTop: '1px solid #334155', paddingTop: '14px' }}>
+            {errorModal && (
+              <div style={{
+                marginTop: '14px',
+                padding: '10px 12px',
+                background: 'rgba(220, 38, 38, 0.16)',
+                border: '1px solid #ef4444',
+                borderRadius: '8px',
+                color: '#fca5a5',
+                fontSize: '0.84rem',
+                fontWeight: 'bold'
+              }}>
+                ❌ {errorModal}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '12px', marginTop: '14px', borderTop: '1px solid #334155', paddingTop: '14px' }}>
               <button
                 type="button"
                 onClick={() => setModalAbierto(false)}
@@ -1584,8 +1678,8 @@ const Productos = () => {
               <button
                 type="button"
                 onClick={guardarCambios}
-                disabled={guardando || !productoForm.codigoProd.trim() || !productoForm.descripcion.trim()}
-                style={{ flex: 2, background: '#059669', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: guardando ? 'wait' : 'pointer', fontWeight: 'bold' }}
+                disabled={guardando}
+                style={{ flex: 2, background: '#059669', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: guardando ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardando ? 0.7 : 1 }}
               >
                 {guardando ? '⏳ Guardando…' : '💾 Guardar Producto / Servicio'}
               </button>
