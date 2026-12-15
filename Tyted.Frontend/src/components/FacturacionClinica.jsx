@@ -81,9 +81,12 @@ const particionarCarritoEnFacturas = (itemsCarrito, categoriaDeFn, tasaVal, esFo
   let lineasUsadas = 0;
   let ultimaCategoria = null;
 
+  const seccionImpresionDe = (cat) => (cat === 'servicio' || cat === 'farmacia' ? 'gastos_clinicos' : cat);
+
   for (const item of ordenados) {
     const cat = categoriaDeFn(item);
-    const esNuevaSeccion = cat !== ultimaCategoria;
+    const seccion = seccionImpresionDe(cat);
+    const esNuevaSeccion = seccion !== ultimaCategoria;
     const pesoEncabezado = esNuevaSeccion ? 1.3 : 0;
     const pesoItem = cat === 'honorario' ? 1.25 : 1.0;
     const reservaCierreSeccion = 0.8;
@@ -95,10 +98,10 @@ const particionarCarritoEnFacturas = (itemsCarrito, categoriaDeFn, tasaVal, esFo
       ultimaCategoria = null;
     }
 
-    const recalcNuevaSeccion = cat !== ultimaCategoria;
+    const recalcNuevaSeccion = seccion !== ultimaCategoria;
     loteActual.push(item);
     lineasUsadas += (recalcNuevaSeccion ? 1.3 : 0) + pesoItem;
-    ultimaCategoria = cat;
+    ultimaCategoria = seccion;
   }
 
   if (loteActual.length > 0) {
@@ -1331,11 +1334,10 @@ export default function FacturacionClinica() {
   const imprimirLoteFacturas = (listaEmitidas, cab) => {
     const tasaVal = num(tasa);
     const secciones = [
-      { key: 'servicio', titulo: 'GASTOS CLÍNICOS Y SERVICIOS' },
-      { key: 'farmacia', titulo: 'MEDICAMENTOS E INSUMOS MÉDICO-QUIRÚRGICOS' },
-      { key: 'hospedaje', titulo: 'HOSPITALIZACIÓN' },
-      { key: 'comida', titulo: 'ALIMENTACIÓN Y DIETAS' },
-      { key: 'honorario', titulo: 'HONORARIOS PROFESIONALES (Factura por Cuenta de Terceros Art. 10 L.I.V.A.)' }
+      { key: 'gastos_clinicos', keys: ['servicio', 'farmacia'], titulo: 'GASTOS CLÍNICOS' },
+      { key: 'hospedaje', keys: ['hospedaje'], titulo: 'HOSPITALIZACIÓN' },
+      { key: 'comida', keys: ['comida'], titulo: 'ALIMENTACIÓN Y DIETAS' },
+      { key: 'honorario', keys: ['honorario'], titulo: 'HONORARIOS PROFESIONALES (Factura por Cuenta de Terceros Art. 10 L.I.V.A.)' }
     ];
 
     const htmlHojas = listaEmitidas.map(({ venta, lote, controlAsignado, pagosLote = [], aplicacionesLote = [], financiadoLoteUSD = 0, numeroOrdenCasheaLote = null }, idx) => {
@@ -1376,7 +1378,7 @@ export default function FacturacionClinica() {
         : '';
 
       const cuerpoSecciones = secciones.map((sec) => {
-        const itemsSec = lote.items.filter((l) => categoriaDe(l) === sec.key);
+        const itemsSec = lote.items.filter((l) => sec.keys.includes(categoriaDe(l)));
         if (!itemsSec.length) return '';
 
         let subSecBs = 0;
