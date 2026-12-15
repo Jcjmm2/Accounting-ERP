@@ -33,6 +33,33 @@ namespace Tyted.API.Models
         public Cliente? Beneficiario { get; set; }
 
         public DateTime? FechaIngreso { get; set; }
+
+        // --- CAMPOS CLÍNICOS Y CONDICIÓN DE PAGO (Cuentas en Espera) ---
+        public int? PacienteId { get; set; }
+
+        [StringLength(200)]
+        public string? Paciente { get; set; }
+
+        [StringLength(60)]
+        public string? CedulaHistoria { get; set; }
+
+        public int? MedicoTratanteId { get; set; }
+
+        [StringLength(80)]
+        public string? NumeroCartaAval { get; set; }
+
+        [StringLength(30)]
+        public string? CondicionPago { get; set; }
+
+        [StringLength(30)]
+        public string? FinanciadorTipo { get; set; }
+
+        public int? PlanCasheaId { get; set; }
+
+        [StringLength(60)]
+        public string? NumeroOrdenCashea { get; set; }
+
+        public bool CasheaSinInicial { get; set; } = false;
     }
 
     public class PedidoDetalle
@@ -53,5 +80,23 @@ namespace Tyted.API.Models
         
         [Required]
         public int IdProductoUnidad { get; set; } // FK a la unidad específica comprada
+
+        // --- HONORARIOS POR CUENTA DE TERCEROS Y COSTOS SERVICIO ---
+        public int? MedicoId { get; set; }
+
+        [StringLength(200)]
+        public string? MedicoNombre { get; set; }
+
+        [StringLength(30)]
+        public string? MedicoRif { get; set; }
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal PorcentajeComisionClinica { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal CostoUnitarioMonedaBase { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal PorcentajeMargenAplicado { get; set; } = 0m;
     }
 }

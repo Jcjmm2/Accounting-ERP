@@ -450,15 +450,15 @@ namespace Tyted.API.Services
                 {
                     var pedido = await _context.Pedidos
                         .FirstOrDefaultAsync(p => p.Id == venta.PedidoId.Value && p.EmpresaId == venta.EmpresaId);
-                    if (pedido != null)
+                    if (pedido != null
+                        && !string.Equals(pedido.Estado, "Anulado", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(pedido.Estado, "Facturado", StringComparison.OrdinalIgnoreCase))
                     {
                         pedido.Estado = "Facturado"; // Cambiamos el estado para que desaparezca del POS
                         _context.Pedidos.Update(pedido);
-                        // No hace falta llamar a SaveChanges aquí, se hará con el CXC o al final
-                        await _context.SaveChangesAsync(); 
-                        Console.WriteLine($"---> Pedido #{pedido.Id} actualizado a Facturado con éxito.");
+                        await _context.SaveChangesAsync();
                     }
-                } 
+                }
 
                 // 5. LÓGICA DE CUENTAS POR COBRAR (CXC — Crédito Total o Mixto no-Cashea)
                 if (venta.EsCredito || (venta.EsVentaMixta && !venta.EsVentaCashea))
