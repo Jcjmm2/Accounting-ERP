@@ -640,11 +640,20 @@ namespace Tyted.API.Controllers
 
         private static void AplicarClasificacionFiscalPorDefecto(Producto p)
         {
-            if (!string.IsNullOrWhiteSpace(p.CategoriaFiscalClinica)) return;
+            var heredaDescartable = (p.Categoria?.EsInsumoDescartable ?? false)
+                || string.Equals(p.Categoria?.ModoImpresionFiscal, "INTEGRADO_A_SERVICIO", StringComparison.OrdinalIgnoreCase);
+
+            if (!string.IsNullOrWhiteSpace(p.CategoriaFiscalClinica))
+            {
+                if (heredaDescartable)
+                    p.EsInsumoDescartable = true;
+                return;
+            }
+
             var pctIva = p.TasaIVA?.Porcentaje ?? 0m;
             var (cat, desc) = ClasificacionFiscalClinicaHelper.Resolver(
                 p.CategoriaFiscalClinica,
-                p.EsInsumoDescartable,
+                p.EsInsumoDescartable || heredaDescartable,
                 p.NaturalezaItem,
                 pctIva,
                 p.EsServicio);

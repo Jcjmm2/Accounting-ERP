@@ -116,7 +116,15 @@ const Productos = () => {
   const [modalAbierto, setModalAbierto] = useState(false);
   const [errorModal, setErrorModal] = useState('');
   const [modalCategoriasOpen, setModalCategoriasOpen] = useState(false);
-  const [categoriaForm, setCategoriaForm] = useState({ idCategoria: 0, nombreCategoria: '', porcentajeMargen: 0 });
+  const [categoriaForm, setCategoriaForm] = useState({
+    idCategoria: 0,
+    nombreCategoria: '',
+    porcentajeMargen: 0,
+    modoImpresionFiscal: 'AGRUPADO_CATEGORIA',
+    etiquetaFiscalResumen: '',
+    categoriaPadreFiscalId: '',
+    esInsumoDescartable: false
+  });
   const [loadingCategoria, setLoadingCategoria] = useState(false);
 
   const [modalUnidadesOpen, setModalUnidadesOpen] = useState(false);
@@ -309,13 +317,25 @@ const Productos = () => {
           idCategoria: categoriaForm.idCategoria,
           empresaId,
           nombre: categoriaForm.nombreCategoria.trim().toUpperCase(),
-          porcentajeMargen: Number(categoriaForm.porcentajeMargen || 0)
+          porcentajeMargen: Number(categoriaForm.porcentajeMargen || 0),
+          modoImpresionFiscal: categoriaForm.modoImpresionFiscal || 'AGRUPADO_CATEGORIA',
+          etiquetaFiscalResumen: categoriaForm.etiquetaFiscalResumen.trim() || null,
+          categoriaPadreFiscalId: categoriaForm.categoriaPadreFiscalId ? Number(categoriaForm.categoriaPadreFiscalId) : null,
+          esInsumoDescartable: Boolean(categoriaForm.esInsumoDescartable || categoriaForm.modoImpresionFiscal === 'INTEGRADO_A_SERVICIO')
         })
       });
 
       if (res.ok) {
         await cargarCategorias();
-        setCategoriaForm({ idCategoria: 0, nombreCategoria: '', porcentajeMargen: 0 });
+        setCategoriaForm({
+          idCategoria: 0,
+          nombreCategoria: '',
+          porcentajeMargen: 0,
+          modoImpresionFiscal: 'AGRUPADO_CATEGORIA',
+          etiquetaFiscalResumen: '',
+          categoriaPadreFiscalId: '',
+          esInsumoDescartable: false
+        });
       } else {
         const txt = await res.text();
         alert(`❌ Error al guardar categoría: ${txt}`);
@@ -345,7 +365,11 @@ const Productos = () => {
     setCategoriaForm({
       idCategoria: cat.idCategoria,
       nombreCategoria: cat.nombreCategoria || cat.nombre || '',
-      porcentajeMargen: cat.porcentajeMargen ?? 0
+      porcentajeMargen: cat.porcentajeMargen ?? 0,
+      modoImpresionFiscal: cat.modoImpresionFiscal || 'AGRUPADO_CATEGORIA',
+      etiquetaFiscalResumen: cat.etiquetaFiscalResumen || '',
+      categoriaPadreFiscalId: cat.categoriaPadreFiscalId ? String(cat.categoriaPadreFiscalId) : '',
+      esInsumoDescartable: Boolean(cat.esInsumoDescartable)
     });
   };
 
@@ -1834,13 +1858,13 @@ const Productos = () => {
       {/* MODAL SECUNDARIO: CATEGORÍAS */}
       {modalCategoriasOpen && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1200, padding: '16px' }}>
-          <div style={{ ...cardStyle, width: '100%', maxWidth: '520px', maxHeight: '85vh', overflowY: 'auto', marginBottom: 0 }}>
+          <div style={{ ...cardStyle, width: '100%', maxWidth: '760px', maxHeight: '88vh', overflowY: 'auto', marginBottom: 0 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
               <h3 style={{ margin: 0, color: '#38bdf8' }}>📂 Categorías Rápidas</h3>
               <button type="button" onClick={() => setModalCategoriasOpen(false)} style={{ border: 'none', background: '#334155', color: '#fff', borderRadius: '6px', padding: '4px 9px', cursor: 'pointer' }}>✕</button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr auto', gap: '8px', marginBottom: '14px', alignItems: 'end' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1.6fr', gap: '8px', marginBottom: '8px', alignItems: 'end' }}>
               <div>
                 <label style={labelStyle}>Nombre</label>
                 <input
@@ -1860,35 +1884,105 @@ const Productos = () => {
                   style={inputStyle}
                 />
               </div>
+              <div>
+                <label style={labelStyle}>Modo Impresión Fiscal</label>
+                <select
+                  value={categoriaForm.modoImpresionFiscal}
+                  onChange={(e) => setCategoriaForm({
+                    ...categoriaForm,
+                    modoImpresionFiscal: e.target.value,
+                    esInsumoDescartable: e.target.value === 'INTEGRADO_A_SERVICIO' ? true : categoriaForm.esInsumoDescartable
+                  })}
+                  style={inputStyle}
+                >
+                  <option value="AGRUPADO_CATEGORIA">AGRUPADO_CATEGORIA</option>
+                  <option value="DETALLADO">DETALLADO</option>
+                  <option value="INTEGRADO_A_SERVICIO">INTEGRADO_A_SERVICIO</option>
+                </select>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1.5fr auto auto', gap: '8px', marginBottom: '14px', alignItems: 'end' }}>
+              <div>
+                <label style={labelStyle}>Etiqueta Fiscal Resumen (Factura)</label>
+                <input
+                  value={categoriaForm.etiquetaFiscalResumen}
+                  onChange={(e) => setCategoriaForm({ ...categoriaForm, etiquetaFiscalResumen: e.target.value })}
+                  placeholder="Ej: Servicio de Enfermería y Atención Clínica Integral"
+                  style={inputStyle}
+                />
+              </div>
+              <div>
+                <label style={labelStyle}>Categoría Padre Fiscal</label>
+                <select
+                  value={categoriaForm.categoriaPadreFiscalId}
+                  onChange={(e) => setCategoriaForm({ ...categoriaForm, categoriaPadreFiscalId: e.target.value })}
+                  style={inputStyle}
+                >
+                  <option value="">— Sin categoría padre —</option>
+                  {categorias
+                    .filter((c) => Number(c.idCategoria) !== Number(categoriaForm.idCategoria))
+                    .map((c) => (
+                      <option key={c.idCategoria} value={c.idCategoria}>{c.nombreCategoria || c.nombre}</option>
+                    ))}
+                </select>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#fbbf24', fontSize: '0.78rem', paddingBottom: '8px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(categoriaForm.esInsumoDescartable)}
+                  onChange={(e) => setCategoriaForm({ ...categoriaForm, esInsumoDescartable: e.target.checked })}
+                />
+                Descartable
+              </label>
               <button
                 type="button"
                 onClick={guardarCategoriaCatalogo}
                 disabled={loadingCategoria}
-                style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 12px', cursor: 'pointer', fontWeight: 'bold' }}
+                style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 14px', cursor: 'pointer', fontWeight: 'bold' }}
               >
                 {loadingCategoria ? '…' : (categoriaForm.idCategoria === 0 ? '➕' : '💾')}
               </button>
             </div>
 
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
               <thead>
                 <tr style={{ background: '#0f172a' }}>
                   <th style={thStyle}>Categoría</th>
                   <th style={{ ...thStyle, textAlign: 'right' }}>Margen %</th>
+                  <th style={thStyle}>Modo Fiscal</th>
+                  <th style={thStyle}>Etiqueta / Padre</th>
                   <th style={{ ...thStyle, textAlign: 'center' }}>Acción</th>
                 </tr>
               </thead>
               <tbody>
-                {categorias.map((cat) => (
-                  <tr key={cat.idCategoria}>
-                    <td style={tdStyle}>{cat.nombreCategoria || cat.nombre}</td>
-                    <td style={{ ...tdStyle, textAlign: 'right', color: '#34d399' }}>{Number(cat.porcentajeMargen || 0).toFixed(2)}%</td>
-                    <td style={{ ...tdStyle, textAlign: 'center' }}>
-                      <button type="button" onClick={() => editarCategoriaCatalogo(cat)} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer', marginRight: '5px' }}>✏️</button>
-                      <button type="button" onClick={() => borrarCategoriaCatalogo(cat.idCategoria)} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer' }}>🗑️</button>
-                    </td>
-                  </tr>
-                ))}
+                {categorias.map((cat) => {
+                  const padre = cat.categoriaPadreFiscalId
+                    ? categorias.find((x) => Number(x.idCategoria) === Number(cat.categoriaPadreFiscalId))
+                    : null;
+                  return (
+                    <tr key={cat.idCategoria}>
+                      <td style={tdStyle}>
+                        <b>{cat.nombreCategoria || cat.nombre}</b>
+                        {cat.esInsumoDescartable && (
+                          <span style={{ display: 'block', fontSize: '0.7rem', color: '#fbbf24' }}>🩹 Insumo Descartable</span>
+                        )}
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'right', color: '#34d399' }}>{Number(cat.porcentajeMargen || 0).toFixed(2)}%</td>
+                      <td style={tdStyle}>
+                        <span style={{ fontSize: '0.73rem', color: '#93c5fd' }}>{cat.modoImpresionFiscal || 'AGRUPADO_CATEGORIA'}</span>
+                      </td>
+                      <td style={tdStyle}>
+                        <div style={{ fontSize: '0.74rem', color: '#cbd5e1' }}>{cat.etiquetaFiscalResumen || '—'}</div>
+                        {padre && <div style={{ fontSize: '0.7rem', color: '#38bdf8' }}>↳ Padre: {padre.nombreCategoria || padre.nombre}</div>}
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>
+                        <button type="button" onClick={() => editarCategoriaCatalogo(cat)} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer', marginRight: '5px' }}>✏️</button>
+                        <button type="button" onClick={() => borrarCategoriaCatalogo(cat.idCategoria)} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer' }}>🗑️</button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

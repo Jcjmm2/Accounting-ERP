@@ -381,6 +381,9 @@ export default function FacturacionClinica() {
         const naturaleza = p.naturalezaItem || (p.esServicio ? 'SERVICIO' : 'PRODUCTO');
         const costoComida = num(p.costoServicioBase ?? 0);
         const margenComida = num(p.porcentajeMargenDefecto ?? 0);
+        const cat = p.categoria || null;
+        const modoImp = cat?.modoImpresionFiscal || null;
+        const esDescCat = Boolean(cat?.esInsumoDescartable || String(modoImp || '').toUpperCase() === 'INTEGRADO_A_SERVICIO');
         res.push({
           idProductoUnidad: Number(u.idProductoUnidad),
           codigoProd: p.codigoProd,
@@ -394,8 +397,14 @@ export default function FacturacionClinica() {
           porcentajeIva: iva,
           stockActual: num(p.stockActual ?? 0),
           naturalezaItem: naturaleza,
+          idCategoria: p.idCategoria ?? cat?.idCategoria ?? null,
+          categoriaId: p.idCategoria ?? cat?.idCategoria ?? null,
+          categoriaNombre: cat?.nombre ?? null,
+          modoImpresionFiscal: modoImp,
+          etiquetaFiscalResumen: cat?.etiquetaFiscalResumen ?? null,
+          categoriaPadreFiscalId: cat?.categoriaPadreFiscalId ?? null,
           categoriaFiscalClinica: p.categoriaFiscalClinica ?? null,
-          esInsumoDescartable: Boolean(p.esInsumoDescartable),
+          esInsumoDescartable: Boolean(p.esInsumoDescartable || esDescCat),
           costoServicioBase: costoComida,
           porcentajeMargen: margenComida
         });
@@ -476,6 +485,12 @@ export default function FacturacionClinica() {
         descripcion: prod.descripcion, unidad: prod.unidad,
         esServicio: prod.esServicio, conceptoOperacionalId: prod.conceptoOperacionalId,
         naturalezaItem: prod.naturalezaItem,
+        idCategoria: prod.idCategoria ?? null,
+        categoriaId: prod.categoriaId ?? prod.idCategoria ?? null,
+        categoriaNombre: prod.categoriaNombre ?? null,
+        modoImpresionFiscal: prod.modoImpresionFiscal ?? null,
+        etiquetaFiscalResumen: prod.etiquetaFiscalResumen ?? null,
+        categoriaPadreFiscalId: prod.categoriaPadreFiscalId ?? null,
         categoriaFiscalClinica: prod.categoriaFiscalClinica ?? null,
         esInsumoDescartable: Boolean(prod.esInsumoDescartable),
         costoServicioBase: prod.costoServicioBase, porcentajeMargen: prod.porcentajeMargen,
@@ -906,6 +921,12 @@ export default function FacturacionClinica() {
           cantidad: cantIni,
           cantidadTexto: String(cantIni),
           naturalezaItem: d.naturalezaItem || prod?.naturalezaItem || ((d.esServicio ?? prod?.esServicio) ? 'SERVICIO' : 'PRODUCTO'),
+          idCategoria: prod?.idCategoria ?? null,
+          categoriaId: prod?.categoriaId ?? prod?.idCategoria ?? null,
+          categoriaNombre: prod?.categoriaNombre ?? null,
+          modoImpresionFiscal: prod?.modoImpresionFiscal ?? null,
+          etiquetaFiscalResumen: prod?.etiquetaFiscalResumen ?? null,
+          categoriaPadreFiscalId: prod?.categoriaPadreFiscalId ?? null,
           categoriaFiscalClinica: prod?.categoriaFiscalClinica ?? null,
           esInsumoDescartable: Boolean(prod?.esInsumoDescartable),
           costoServicioBase: num(d.costoUnitarioMonedaBase ?? prod?.costoServicioBase ?? 0),
@@ -1138,7 +1159,8 @@ export default function FacturacionClinica() {
 
     // Candado de Accesoriedad Fiscal (LIVA Art. 18 num. 3 y Art. 19 num. 5):
     // los insumos descartables exentos (E) solo pueden facturarse junto a un servicio asistencial u honorario vinculado a Historia Clínica.
-    if (esClinica && carrito.some((l) => Boolean(l.esInsumoDescartable) && num(l.porcentajeIva) <= 0)) {
+    const esDescartableLinea = (l) => Boolean(l.esInsumoDescartable) || String(l.modoImpresionFiscal || '').toUpperCase() === 'INTEGRADO_A_SERVICIO';
+    if (esClinica && carrito.some((l) => esDescartableLinea(l) && num(l.porcentajeIva) <= 0)) {
       const tienePacienteYHistoria = Boolean(pacienteFinalId) && String(cedulaFinal || '').trim().length > 0;
       const tieneServicioAsistencial = carrito.some((l) => {
         if (esCuentaDeTerceros(l)) return true;
@@ -1146,7 +1168,7 @@ export default function FacturacionClinica() {
         return catFis === 'HONORARIOS_TERCEROS'
           || catFis === 'IMG_LAB'
           || catFis === 'HOSPEDAJE'
-          || (catFis === 'ATENCION_CLINICA' && !l.esInsumoDescartable);
+          || (catFis === 'ATENCION_CLINICA' && !esDescartableLinea(l));
       });
       if (!tienePacienteYHistoria || !tieneServicioAsistencial) {
         alert('Los insumos descartables solo pueden facturarse exentos (E) cuando son accesorios a un servicio clínico u honorario vinculado a Historia Clínica. Para venta directa por mostrador deben gravarse al 16% (GRAVADOS_OTROS).');
@@ -2157,7 +2179,14 @@ export default function FacturacionClinica() {
             {esClinica && (
               <label style={{ display: 'flex', alignItems: 'center', gap: '7px', background: C.panel2, border: '1px solid ' + (emisionResumida ? C.azul : C.border), borderRadius: '8px', padding: '7px 9px', marginTop: '7px', fontSize: '0.73rem', cursor: 'pointer', color: C.text }}>
                 <input type="checkbox" checked={emisionResumida} onChange={(e) => setEmisionResumida(e.target.checked)} />
-                <span><b>Emitir Factura Resumida + Anexo No Fiscal</b> (Opción A · SNAT 0071)</span>
+                <span>
+                  <b>Emitir Factura Resumida + Anexo No Fiscal</b> (Opción A · SNAT 0071)
+                  {emisionResumida && carrito.length > 0 && (
+                    <span style={{ display: 'block', fontSize: '0.67rem', color: C.azul }}>
+                      Resumen fiscal: {agruparLineasResumenClinico(carrito, categoriaDe, num(tasa)).length} línea(s) vs {carrito.length} ítems en Anexo
+                    </span>
+                  )}
+                </span>
               </label>
             )}
             <button onClick={finalizarVenta} disabled={enviando || carrito.length === 0} style={{ width: '100%', marginTop: '8px', background: C.rojo, color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.88rem', opacity: (enviando || carrito.length === 0) ? 0.5 : 1 }}>{enviando ? 'PROCESANDO…' : '💳 Finalizar Venta (F10)'}</button>

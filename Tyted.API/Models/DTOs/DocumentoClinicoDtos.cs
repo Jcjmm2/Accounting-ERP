@@ -18,6 +18,11 @@ namespace Tyted.API.Models.DTOs
         public decimal TasaIVA { get; set; }
         public bool EsExento { get; set; }
         public bool EsCuentaDeTerceros { get; set; }
+        public int? CategoriaId { get; set; }
+        public string? CategoriaNombre { get; set; }
+        public string? ModoImpresionFiscal { get; set; }
+        public string? EtiquetaFiscalResumen { get; set; }
+        public int? CategoriaPadreFiscalId { get; set; }
         public int? MedicoId { get; set; }
         public string? MedicoNombre { get; set; }
         public string? MedicoRif { get; set; }
@@ -62,6 +67,7 @@ namespace Tyted.API.Models.DTOs
         public int IdDetalle { get; set; }
         public string? CodigoProd { get; set; }
         public int? IdProductoUnidad { get; set; }
+        public string Descripcion { get; set; } = string.Empty;
         public string DescripcionSnapshot { get; set; } = string.Empty;
         public string? NombreUnidad { get; set; }
         public decimal Cantidad { get; set; }
@@ -75,6 +81,11 @@ namespace Tyted.API.Models.DTOs
         public decimal TotalLineaMonedaExt { get; set; }
         public string NaturalezaItem { get; set; } = "PRODUCTO";
         public string CategoriaFiscalClinica { get; set; } = "ATENCION_CLINICA";
+        public int? CategoriaId { get; set; }
+        public string? CategoriaNombre { get; set; }
+        public string? ModoImpresionFiscal { get; set; }
+        public string? EtiquetaFiscalResumen { get; set; }
+        public int? CategoriaPadreFiscalId { get; set; }
         public bool EsInsumoDescartable { get; set; }
         public bool EsCuentaDeTerceros { get; set; }
         public int? MedicoId { get; set; }

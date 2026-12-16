@@ -107,30 +107,38 @@ public class FacturacionClinicaResumidaTests
         };
         context.Clientes.AddRange(cliente, paciente);
 
-        var med1 = new Medico { Id = 1, EmpresaId = 6, NombreCompleto = "Dr. Carlos Gómez", Rif = "V-11111111-1", Especialidad = "Cirugía General", CuentaContablePasivo = "2.1.1.1.08", Activo = true };
+        var med1 = new Medico { Id = 1, EmpresaId = 6, NombreCompleto = "Dr. Carlos Gómez", Rif = "V-11111111-1", Especialidad = "Infectología", CuentaContablePasivo = "2.1.1.1.08", Activo = true };
         var med2 = new Medico { Id = 2, EmpresaId = 6, NombreCompleto = "Dra. Elena Ruiz", Rif = "V-22222222-2", Especialidad = "Anestesiología", CuentaContablePasivo = "2.1.1.1.08", Activo = true };
-        var med3 = new Medico { Id = 3, EmpresaId = 6, NombreCompleto = "Dr. Pedro Silva", Rif = "V-33333333-3", Especialidad = "Ayudantía", CuentaContablePasivo = "2.1.1.1.08", Activo = true };
+        var med3 = new Medico { Id = 3, EmpresaId = 6, NombreCompleto = "Dr. Pedro Silva", Rif = "V-33333333-3", Especialidad = "Cirugía General", CuentaContablePasivo = "2.1.1.1.08", Activo = true };
         context.Medicos.AddRange(med1, med2, med3);
 
-        var specs = new (string Cod, string Desc, string Nat, string CatFis, bool DescFlag, bool Inv, decimal Stock, int ConceptoId, decimal PrecioUsd)[]
+        context.Categorias.AddRange(
+            new Categoria { IdCategoria = 10, EmpresaId = 6, Nombre = "IMAGENOLOGIA", ModoImpresionFiscal = "AGRUPADO_CATEGORIA", EtiquetaFiscalResumen = "Estudios de Imagenología", EsInsumoDescartable = false },
+            new Categoria { IdCategoria = 11, EmpresaId = 6, Nombre = "SERVICIOS CLINICOS", ModoImpresionFiscal = "AGRUPADO_CATEGORIA", EtiquetaFiscalResumen = "Servicio de Enfermería y Atención Clínica Integral", EsInsumoDescartable = false },
+            new Categoria { IdCategoria = 12, EmpresaId = 6, Nombre = "INSUMOS DESCARTABLES", ModoImpresionFiscal = "INTEGRADO_A_SERVICIO", CategoriaPadreFiscalId = 11, EsInsumoDescartable = true },
+            new Categoria { IdCategoria = 13, EmpresaId = 6, Nombre = "MEDICAMENTOS", ModoImpresionFiscal = "AGRUPADO_CATEGORIA", EtiquetaFiscalResumen = "Suministro de Medicamentos en Atención Clínica", EsInsumoDescartable = false },
+            new Categoria { IdCategoria = 14, EmpresaId = 6, Nombre = "HONORARIOS MEDICOS", ModoImpresionFiscal = "DETALLADO", EsInsumoDescartable = false }
+        );
+
+        var specs = new (string Cod, string Desc, string Nat, int CatId, string CatFis, bool DescFlag, bool Inv, decimal Stock, int ConceptoId, decimal PrecioUsd)[]
         {
-            ("LAB-01", "Perfil Preoperatorio", "SERVICIO", "IMG_LAB", false, false, 0m, 1, 6.00m),
-            ("IMG-01", "Eco Abdominal", "SERVICIO", "IMG_LAB", false, false, 0m, 1, 6.00m),
-            ("SRV-01", "Uso de Quirófano", "SERVICIO", "ATENCION_CLINICA", false, false, 0m, 1, 20.00m),
-            ("SRV-02", "Atención Enfermería 24h", "SERVICIO", "ATENCION_CLINICA", false, false, 0m, 1, 15.00m),
-            ("SRV-03", "Sala de Recuperación", "SERVICIO", "ATENCION_CLINICA", false, false, 0m, 1, 10.00m),
-            ("INS-01", "Guantes Estériles", "PRODUCTO", "ATENCION_CLINICA", true, true, 50m, 1, 2.00m),
-            ("INS-02", "Gasas Quirúrgicas", "PRODUCTO", "ATENCION_CLINICA", true, true, 50m, 1, 2.00m),
-            ("INS-03", "Jeringa 10cc", "PRODUCTO", "ATENCION_CLINICA", true, true, 50m, 1, 2.00m),
-            ("INS-04", "Bata Descartable", "PRODUCTO", "ATENCION_CLINICA", true, true, 50m, 1, 2.00m),
-            ("INS-05", "Macrogotero", "PRODUCTO", "ATENCION_CLINICA", true, true, 50m, 1, 3.34m),
-            ("INS-06", "Algodón Estéril", "PRODUCTO", "ATENCION_CLINICA", true, true, 50m, 1, 0.01m),
-            ("MED-01", "Antibiótico Ampolla", "PRODUCTO", "MEDICAMENTOS", false, true, 20m, 1, 3.00m),
-            ("MED-02", "Analgésico IV", "PRODUCTO", "MEDICAMENTOS", false, true, 20m, 1, 4.00m),
-            ("MED-03", "Protector Gástrico", "PRODUCTO", "MEDICAMENTOS", false, true, 20m, 1, 1.48m),
-            ("HON-01", "Honorarios Cirujano", "HONORARIO", "HONORARIOS_TERCEROS", false, false, 0m, 2, 150.00m),
-            ("HON-02", "Honorarios Anestesiólogo", "HONORARIO", "HONORARIOS_TERCEROS", false, false, 0m, 2, 100.00m),
-            ("HON-03", "Honorarios 1er Ayudante", "HONORARIO", "HONORARIOS_TERCEROS", false, false, 0m, 2, 60.00m)
+            ("LAB-01", "RX Tórax AP/LAT", "SERVICIO", 10, "IMG_LAB", false, false, 0m, 1, 6.00m),
+            ("IMG-01", "Eco Abdominal", "SERVICIO", 10, "IMG_LAB", false, false, 0m, 1, 6.00m),
+            ("SRV-01", "Uso de Quirófano", "SERVICIO", 11, "ATENCION_CLINICA", false, false, 0m, 1, 20.00m),
+            ("SRV-02", "Atención Enfermería 24h", "SERVICIO", 11, "ATENCION_CLINICA", false, false, 0m, 1, 15.00m),
+            ("SRV-03", "Sala de Recuperación", "SERVICIO", 11, "ATENCION_CLINICA", false, false, 0m, 1, 10.00m),
+            ("INS-01", "Guantes Estériles", "PRODUCTO", 12, "ATENCION_CLINICA", true, true, 50m, 1, 2.00m),
+            ("INS-02", "Gasas Quirúrgicas", "PRODUCTO", 12, "ATENCION_CLINICA", true, true, 50m, 1, 2.00m),
+            ("INS-03", "Jeringa 10cc", "PRODUCTO", 12, "ATENCION_CLINICA", true, true, 50m, 1, 2.00m),
+            ("INS-04", "Bata Descartable", "PRODUCTO", 12, "ATENCION_CLINICA", true, true, 50m, 1, 2.00m),
+            ("INS-05", "Macrogotero", "PRODUCTO", 12, "ATENCION_CLINICA", true, true, 50m, 1, 3.34m),
+            ("INS-06", "Algodón Estéril", "PRODUCTO", 12, "ATENCION_CLINICA", true, true, 50m, 1, 0.01m),
+            ("MED-01", "Antibiótico Ampolla", "PRODUCTO", 13, "MEDICAMENTOS", false, true, 20m, 1, 3.00m),
+            ("MED-02", "Analgésico IV", "PRODUCTO", 13, "MEDICAMENTOS", false, true, 20m, 1, 4.00m),
+            ("MED-03", "Protector Gástrico", "PRODUCTO", 13, "MEDICAMENTOS", false, true, 20m, 1, 1.48m),
+            ("HON-01", "INFECTOLOGIA", "HONORARIO", 14, "HONORARIOS_TERCEROS", false, false, 0m, 2, 150.00m),
+            ("HON-02", "MEDICO ESPECIALISTA", "HONORARIO", 14, "HONORARIOS_TERCEROS", false, false, 0m, 2, 100.00m),
+            ("HON-03", "PRIMER AYUDANTE", "HONORARIO", 14, "HONORARIOS_TERCEROS", false, false, 0m, 2, 60.00m)
         };
 
         var unidades = new Dictionary<string, int>();
@@ -141,7 +149,7 @@ public class FacturacionClinicaResumidaTests
             {
                 CodigoProd = s.Cod,
                 EmpresaId = 6,
-                IdCategoria = 1,
+                IdCategoria = s.CatId,
                 IdTasaIVA = 1,
                 CodigoProv = 1,
                 Descripcion = s.Desc,
@@ -298,17 +306,21 @@ public class FacturacionClinicaResumidaTests
             emitida.SnapshotFiscalJson!,
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
 
-        var propioImgLab = snapshot.Lineas.Where(l => l.CategoriaFiscalClinica == "IMG_LAB").Sum(l => l.MontoBs);
+        // Exactamente 6 líneas resumidas: 1 IMG_LAB (5 RX), 1 ATENCION_CLINICA (Servicios+Insumos), 1 MEDICAMENTOS, 3 HONORARIOS
+        Assert.Equal(6, snapshot.Lineas.Count);
+        var lineaImgLab = snapshot.Lineas.Single(l => l.CategoriaFiscalClinica == "IMG_LAB");
         var propioAtencion = snapshot.Lineas.Single(l => l.CategoriaFiscalClinica == "ATENCION_CLINICA").MontoBs;
         var propioMedicamentos = snapshot.Lineas.Single(l => l.CategoriaFiscalClinica == "MEDICAMENTOS").MontoBs;
         var honorariosSnapshot = snapshot.Lineas.Where(l => l.EsCuentaDeTerceros).ToList();
 
-        Assert.Equal(28152.10m, propioImgLab);
+        Assert.Equal(5m, lineaImgLab.Cantidad);
+        Assert.Equal(28152.10m, lineaImgLab.MontoBs);
         Assert.Equal(56013.33m, propioAtencion);
         Assert.Equal(10772.87m, propioMedicamentos);
         Assert.Equal(3, honorariosSnapshot.Count);
         Assert.Equal(290905.15m, honorariosSnapshot.Sum(h => h.MontoBs));
-        Assert.Equal(94938.30m, propioImgLab + propioAtencion + propioMedicamentos);
+        Assert.Equal(94938.30m, lineaImgLab.MontoBs + propioAtencion + propioMedicamentos);
+        Assert.Equal(385843.45m, snapshot.Lineas.Sum(l => l.MontoBs));
         Assert.Equal(0.00m, snapshot.Lineas.Sum(l => l.MontoBs) - emitida.Detalles.Sum(d => d.SubtotalLineaMonedaExt));
 
         // 2) Descuento real de inventario en VentasDetalle (descartables y medicinas)
@@ -394,5 +406,98 @@ public class FacturacionClinicaResumidaTests
         var res = await controller.RegistrarVenta(ventaMostrador);
         var badReq = Assert.IsType<BadRequestObjectResult>(res);
         Assert.Contains("accesorios a un servicio clínico", badReq.Value?.ToString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GetDocumentoClinico_VentaHistoricaSinSnapshot_DevuelveDescripcionRealYReconstruyeResumen()
+    {
+        await using var context = CrearContexto();
+        var (clienteId, pacienteId, med1, med2, med3, u) = await SembrarClinicaAsync(context);
+        var controller = CrearVentasController(context);
+        const decimal tasa = 938.4037m;
+
+        var detalles = new List<VentaDetalle>
+        {
+            CrearDetalle("LAB-01", u["LAB-01"], "SERVICIO", 3m, 6.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("IMG-01", u["IMG-01"], "SERVICIO", 2m, 6.00m, tasa, 1, null!, false, "IMG-01"),
+            CrearDetalle("SRV-01", u["SRV-01"], "SERVICIO", 1m, 20.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("SRV-02", u["SRV-02"], "SERVICIO", 1m, 15.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("SRV-03", u["SRV-03"], "SERVICIO", 1m, 10.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("INS-01", u["INS-01"], "CAJA", 1m, 2.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("INS-02", u["INS-02"], "CAJA", 1m, 2.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("INS-03", u["INS-03"], "CAJA", 1m, 2.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("INS-04", u["INS-04"], "CAJA", 1m, 2.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("INS-05", u["INS-05"], "CAJA", 2m, 3.34m, tasa, 1, null!, false, null!),
+            CrearDetalle("INS-06", u["INS-06"], "CAJA", 1m, 0.01m, tasa, 1, null!, false, null!),
+            CrearDetalle("MED-01", u["MED-01"], "AMP", 2m, 3.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("MED-02", u["MED-02"], "AMP", 1m, 4.00m, tasa, 1, null!, false, null!),
+            CrearDetalle("MED-03", u["MED-03"], "TAB", 1m, 1.48m, tasa, 1, null!, false, null!),
+            CrearDetalle("HON-01", u["HON-01"], "SERVICIO", 1m, 150.00m, tasa, 2, null!, false, "HON-01", true, med1, "Dr. Carlos Gómez", "V-11111111-1"),
+            CrearDetalle("HON-02", u["HON-02"], "SERVICIO", 1m, 100.00m, tasa, 2, null!, false, null!, true, med2, "Dra. Elena Ruiz", "V-22222222-2"),
+            CrearDetalle("HON-03", u["HON-03"], "SERVICIO", 1m, 60.00m, tasa, 2, null!, false, null!, true, med3, "Dr. Pedro Silva", "V-33333333-3")
+        };
+
+        var totalBase = detalles.Sum(d => d.TotalLineaMonedaBase);
+        var totalBs = detalles.Sum(d => d.SubtotalLineaMonedaExt);
+
+        var ventaHist = new Venta
+        {
+            EmpresaId = 6,
+            ClienteId = clienteId,
+            PacienteId = pacienteId,
+            Paciente = "María Pérez",
+            CedulaHistoria = "HC-000018",
+            MedicoTratanteId = med1,
+            NumeroFactura = "000015",
+            NumeroControl = "00-000015",
+            FechaVenta = new DateTime(2026, 12, 10, 10, 0, 0),
+            TasaDia = tasa,
+            TasaDeCambio = tasa,
+            MetodoPago = "CONTADO",
+            EmisionResumidaClinica = false,
+            SnapshotFiscalJson = null,
+            SubtotalMonedaBase = totalBase,
+            TotalMonedaBase = totalBase,
+            SubtotalMonedaExt = totalBs,
+            TotalMonedaExt = totalBs,
+            Detalles = detalles
+        };
+        context.Ventas.Add(ventaHist);
+        await context.SaveChangesAsync();
+
+        var docRes = await controller.GetDocumentoClinico(ventaHist.VentaId, 6, forzarResumen: true);
+        var okDoc = Assert.IsType<OkObjectResult>(docRes.Result);
+        var docDto = Assert.IsType<DocumentoClinicoDto>(okDoc.Value);
+
+        // 1) Nunca devuelve solo CodigoProd cuando existe el producto en catálogo
+        var detSrv = docDto.Detalles.Single(d => d.CodigoProd == "SRV-01");
+        Assert.Equal("Uso de Quirófano", detSrv.Descripcion);
+        Assert.Equal("Uso de Quirófano", detSrv.DescripcionSnapshot);
+        Assert.Equal(11, detSrv.CategoriaId);
+        Assert.Equal("SERVICIOS CLINICOS", detSrv.CategoriaNombre);
+
+        var detImg = docDto.Detalles.Single(d => d.CodigoProd == "IMG-01");
+        Assert.Equal("Eco Abdominal", detImg.Descripcion);
+
+        var detIns = docDto.Detalles.Single(d => d.CodigoProd == "INS-01");
+        Assert.True(detIns.EsInsumoDescartable);
+        Assert.Equal("INTEGRADO_A_SERVICIO", detIns.ModoImpresionFiscal);
+        Assert.Equal(11, detIns.CategoriaPadreFiscalId);
+
+        // 2) Honorario conserva concepto ("INFECTOLOGIA") separado de Especialidad ("Infectología")
+        var detHon = docDto.Detalles.Single(d => d.CodigoProd == "HON-01");
+        Assert.Equal("INFECTOLOGIA", detHon.Descripcion);
+        Assert.Equal("Dr. Carlos Gómez", detHon.MedicoNombre);
+        Assert.Equal("V-11111111-1", detHon.MedicoRif);
+        Assert.Equal("Infectología", detHon.MedicoEspecialidad);
+
+        // 3) Reconstruye SnapshotFiscalJson con las 6 líneas exactas al céntimo
+        Assert.True(docDto.EmisionResumidaClinica);
+        Assert.False(string.IsNullOrWhiteSpace(docDto.SnapshotFiscalJson));
+        var snap = JsonSerializer.Deserialize<SnapshotFiscalClinicoDto>(
+            docDto.SnapshotFiscalJson!,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Assert.Equal(6, snap.Lineas.Count);
+        Assert.Equal(385843.45m, snap.Lineas.Sum(l => l.MontoBs));
     }
 }
