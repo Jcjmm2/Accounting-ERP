@@ -29,7 +29,11 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
             await _access.ValidarAccesoYRolAsync(User, empresaId,
                 "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
-            return await _context.Categorias.Where(c => c.EmpresaId == empresaId).ToListAsync();
+            return await _context.Categorias
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId)
+                .OrderBy(c => c.Nombre)
+                .ToListAsync();
         }
 
         // GET: api/Categorias/5
@@ -69,6 +73,10 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = "Ya existe una categoría con ese nombre." });
             }
 
+            var errFiscal = await NormalizarYValidarCategoriaFiscalAsync(categoria);
+            if (errFiscal != null)
+                return BadRequest(new { message = errFiscal });
+
             _context.Categorias.Add(categoria);
             await _context.SaveChangesAsync();
 
@@ -90,6 +98,11 @@ namespace Tyted.API.Controllers
             await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "AlmacenCompras");
             if (categoria.EmpresaId != existente.EmpresaId)
                 return BadRequest("No se puede cambiar la empresa de la categoría.");
+
+            var errFiscal = await NormalizarYValidarCategoriaFiscalAsync(categoria, id);
+            if (errFiscal != null)
+                return BadRequest(new { message = errFiscal });
+
             _context.Entry(existente).CurrentValues.SetValues(categoria);
 
             try
@@ -142,6 +155,50 @@ namespace Tyted.API.Controllers
         private bool CategoriaExists(int id)
         {
             return _context.Categorias.Any(e => e.IdCategoria == id);
+        }
+
+        private async Task<string?> NormalizarYValidarCategoriaFiscalAsync(Categoria categoria, int? idActual = null)
+        {
+            var modosPermitidos = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "DETALLADO",
+                "AGRUPADO_CATEGORIA",
+                "INTEGRADO_A_SERVICIO"
+            };
+
+            var modo = string.IsNullOrWhiteSpace(categoria.ModoImpresionFiscal)
+                ? "AGRUPADO_CATEGORIA"
+                : categoria.ModoImpresionFiscal.Trim().ToUpperInvariant();
+
+            if (!modosPermitidos.Contains(modo))
+                return "ModoImpresionFiscal inválido. Valores permitidos: DETALLADO, AGRUPADO_CATEGORIA o INTEGRADO_A_SERVICIO.";
+
+            categoria.ModoImpresionFiscal = modo;
+            categoria.EtiquetaFiscalResumen = string.IsNullOrWhiteSpace(categoria.EtiquetaFiscalResumen)
+                ? null
+                : categoria.EtiquetaFiscalResumen.Trim();
+            categoria.CategoriaPadreFiscal = null;
+
+            if (categoria.CategoriaPadreFiscalId.HasValue && categoria.CategoriaPadreFiscalId.Value > 0)
+            {
+                if (idActual.HasValue && categoria.CategoriaPadreFiscalId.Value == idActual.Value)
+                    return "Una categoría no puede asignarse a sí misma como categoría padre fiscal.";
+
+                var existePadre = await _context.Categorias
+                    .AsNoTracking()
+                    .AnyAsync(c => c.IdCategoria == categoria.CategoriaPadreFiscalId.Value && c.EmpresaId == categoria.EmpresaId);
+                if (!existePadre)
+                    return "La categoría padre fiscal seleccionada no pertenece a esta empresa.";
+            }
+            else
+            {
+                categoria.CategoriaPadreFiscalId = null;
+            }
+
+            if (modo == "INTEGRADO_A_SERVICIO")
+                categoria.EsInsumoDescartable = true;
+
+            return null;
         }
     }
 }

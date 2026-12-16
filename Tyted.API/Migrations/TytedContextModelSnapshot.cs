@@ -581,8 +581,22 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("IdCategoria"));
 
+                    b.Property<int?>("CategoriaPadreFiscalId")
+                        .HasColumnType("integer");
+
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("EsInsumoDescartable")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("EtiquetaFiscalResumen")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<string>("ModoImpresionFiscal")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<string>("Nombre")
                         .IsRequired()
@@ -593,6 +607,8 @@ namespace Tyted.API.Migrations
                         .HasColumnType("decimal(5, 2)");
 
                     b.HasKey("IdCategoria");
+
+                    b.HasIndex("CategoriaPadreFiscalId");
 
                     b.HasIndex("EmpresaId");
 
@@ -4078,6 +4094,16 @@ namespace Tyted.API.Migrations
                         .IsRequired();
 
                     b.Navigation("Lote");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.Categoria", b =>
+                {
+                    b.HasOne("Tyted.API.Models.Categoria", "CategoriaPadreFiscal")
+                        .WithMany()
+                        .HasForeignKey("CategoriaPadreFiscalId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("CategoriaPadreFiscal");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.Cliente", b =>

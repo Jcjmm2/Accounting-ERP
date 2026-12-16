@@ -54,6 +54,10 @@ namespace Tyted.API.Services
                 var tasasIvaPorcentaje = await _context.TasasIVA
                     .AsNoTracking()
                     .ToDictionaryAsync(t => t.IdTasaIVA, t => t.Porcentaje);
+                var categoriasMap = await _context.Categorias
+                    .AsNoTracking()
+                    .Where(c => c.EmpresaId == venta.EmpresaId)
+                    .ToDictionaryAsync(c => c.IdCategoria);
 
                 foreach (var detalle in venta.Detalles)
                 {
@@ -151,20 +155,25 @@ namespace Tyted.API.Services
                     detalle.TotalLineaMonedaBase = Math.Round(detalle.SubtotalLineaMonedaBase * (1 + factorIva), 4, MidpointRounding.AwayFromZero);
 
                     detalle.NaturalezaItem = producto.NaturalezaItem;
-                    detalle.DescripcionSnapshot = string.IsNullOrWhiteSpace(detalle.DescripcionSnapshot)
-                        ? producto.Descripcion
-                        : detalle.DescripcionSnapshot.Trim();
+                    var snapIn = detalle.DescripcionSnapshot?.Trim();
+                    detalle.DescripcionSnapshot = (!string.IsNullOrWhiteSpace(snapIn)
+                            && !string.Equals(snapIn, codigoABuscar, StringComparison.OrdinalIgnoreCase))
+                        ? snapIn
+                        : producto.Descripcion;
                     var pctIvaDet = detalle.TasaIVA > 0m
                         ? detalle.TasaIVA
                         : (tasasIvaPorcentaje.TryGetValue(producto.IdTasaIVA, out var pctCat) ? pctCat : 0m);
                     var esTercerosDet = detalle.EsCuentaDeTerceros
                         || string.Equals(producto.NaturalezaItem, "HONORARIO", StringComparison.OrdinalIgnoreCase);
                     detalle.EsCuentaDeTerceros = esTercerosDet;
+                    categoriasMap.TryGetValue(producto.IdCategoria, out var catProdDet);
+                    var heredaDescartableCat = (catProdDet?.EsInsumoDescartable ?? false)
+                        || string.Equals(catProdDet?.ModoImpresionFiscal, "INTEGRADO_A_SERVICIO", StringComparison.OrdinalIgnoreCase);
                     var (catFiscalDet, esDescDet) = esTercerosDet
                         ? ("HONORARIOS_TERCEROS", false)
                         : ClasificacionFiscalClinicaHelper.Resolver(
                             detalle.CategoriaFiscalClinica ?? producto.CategoriaFiscalClinica,
-                            detalle.EsInsumoDescartable || producto.EsInsumoDescartable,
+                            detalle.EsInsumoDescartable || producto.EsInsumoDescartable || heredaDescartableCat,
                             producto.NaturalezaItem,
                             pctIvaDet,
                             producto.EsServicio);
@@ -418,7 +427,7 @@ namespace Tyted.API.Services
 
                 if (esEmpresaClinica && venta.EmisionResumidaClinica)
                 {
-                    var snapshot = await ConstruirSnapshotFiscalClinicoAsync(venta);
+                    var snapshot = await ConstruirSnapshotFiscalClinicoAsync(venta, categoriasMap: categoriasMap);
                     venta.SnapshotFiscalJson = System.Text.Json.JsonSerializer.Serialize(snapshot);
                 }
 
@@ -630,29 +639,178 @@ namespace Tyted.API.Services
             }
         }
 
-        private async Task<SnapshotFiscalClinicoDto> ConstruirSnapshotFiscalClinicoAsync(Venta venta)
+        public async Task<SnapshotFiscalClinicoDto> ConstruirSnapshotFiscalClinicoAsync(
+            Venta venta,
+            IDictionary<string, Producto>? productosMap = null,
+            IDictionary<int, Categoria>? categoriasMap = null,
+            IDictionary<int, Medico>? medicosMap = null)
         {
-            var medicoIds = venta.Detalles
-                .Where(d => d.MedicoId.HasValue && d.MedicoId.Value > 0)
-                .Select(d => d.MedicoId!.Value)
-                .Distinct()
-                .ToList();
+            if (medicosMap == null)
+            {
+                var medicoIds = venta.Detalles
+                    .Where(d => d.MedicoId.HasValue && d.MedicoId.Value > 0)
+                    .Select(d => d.MedicoId!.Value)
+                    .Distinct()
+                    .ToList();
 
-            var medicosMap = medicoIds.Count > 0
-                ? await _context.Medicos
+                medicosMap = medicoIds.Count > 0
+                    ? await _context.Medicos
+                        .AsNoTracking()
+                        .Where(m => m.EmpresaId == venta.EmpresaId && medicoIds.Contains(m.Id))
+                        .ToDictionaryAsync(m => m.Id)
+                    : new Dictionary<int, Medico>();
+            }
+
+            if (categoriasMap == null)
+            {
+                categoriasMap = await _context.Categorias
                     .AsNoTracking()
-                    .Where(m => m.EmpresaId == venta.EmpresaId && medicoIds.Contains(m.Id))
-                    .ToDictionaryAsync(m => m.Id)
-                : new Dictionary<int, Medico>();
+                    .Where(c => c.EmpresaId == venta.EmpresaId)
+                    .ToDictionaryAsync(c => c.IdCategoria);
+            }
 
-            var lineas = new List<LineaSnapshotFiscalDto>();
-            var detallesOrdenados = venta.Detalles.ToList();
+            if (productosMap == null)
+            {
+                var codigosProd = venta.Detalles
+                    .Where(d => !string.IsNullOrWhiteSpace(d.CodigoProd))
+                    .Select(d => d.CodigoProd.Trim())
+                    .Distinct()
+                    .ToList();
 
-            var grupos = detallesOrdenados
-                .GroupBy(d => (
-                    Categoria: d.CategoriaFiscalClinica ?? "ATENCION_CLINICA",
-                    EsGravado: d.TasaIVA > 0m,
-                    d.EsCuentaDeTerceros));
+                var listaProds = codigosProd.Count > 0
+                    ? await _context.Productos
+                        .AsNoTracking()
+                        .Include(p => p.Categoria)
+                        .Where(p => p.EmpresaId == venta.EmpresaId && codigosProd.Contains(p.CodigoProd))
+                        .ToListAsync()
+                    : new List<Producto>();
+
+                productosMap = listaProds
+                    .GroupBy(p => p.CodigoProd.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            }
+
+            var itemsResueltos = venta.Detalles.Select(d =>
+            {
+                var codigo = (d.CodigoProd ?? string.Empty).Trim();
+                Producto? prod = !string.IsNullOrWhiteSpace(codigo) && productosMap.TryGetValue(codigo, out var pFound) ? pFound : null;
+                Categoria? catProd = null;
+                if (prod?.Categoria != null)
+                    catProd = prod.Categoria;
+                else if (prod != null && categoriasMap.TryGetValue(prod.IdCategoria, out var catFound))
+                    catProd = catFound;
+
+                var esTerceros = d.EsCuentaDeTerceros
+                    || string.Equals(d.NaturalezaItem, "HONORARIO", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(prod?.NaturalezaItem, "HONORARIO", StringComparison.OrdinalIgnoreCase);
+
+                var heredaDesc = (catProd?.EsInsumoDescartable ?? false)
+                    || string.Equals(catProd?.ModoImpresionFiscal, "INTEGRADO_A_SERVICIO", StringComparison.OrdinalIgnoreCase);
+
+                var (catFiscalBase, esDesc) = esTerceros
+                    ? ("HONORARIOS_TERCEROS", false)
+                    : ClasificacionFiscalClinicaHelper.Resolver(
+                        d.CategoriaFiscalClinica ?? prod?.CategoriaFiscalClinica,
+                        d.EsInsumoDescartable || (prod?.EsInsumoDescartable ?? false) || heredaDesc,
+                        d.NaturalezaItem ?? prod?.NaturalezaItem,
+                        d.TasaIVA,
+                        esTerceros || !string.Equals(d.NaturalezaItem ?? prod?.NaturalezaItem, "PRODUCTO", StringComparison.OrdinalIgnoreCase));
+
+                Categoria? catEfectiva = catProd;
+                var esIntegradoExento = !esTerceros
+                    && d.TasaIVA <= 0m
+                    && (string.Equals(catProd?.ModoImpresionFiscal, "INTEGRADO_A_SERVICIO", StringComparison.OrdinalIgnoreCase) || esDesc);
+
+                if (esIntegradoExento && catProd?.CategoriaPadreFiscalId.HasValue == true
+                    && categoriasMap.TryGetValue(catProd.CategoriaPadreFiscalId.Value, out var catPadre))
+                {
+                    catEfectiva = catPadre;
+                }
+
+                var catFiscalEfectiva = (catEfectiva != catProd && catEfectiva != null)
+                    ? "ATENCION_CLINICA"
+                    : catFiscalBase;
+
+                var modoEfectivo = esTerceros
+                    ? "DETALLADO"
+                    : (string.IsNullOrWhiteSpace(catEfectiva?.ModoImpresionFiscal)
+                        ? "AGRUPADO_CATEGORIA"
+                        : catEfectiva!.ModoImpresionFiscal.Trim().ToUpperInvariant());
+
+                if (modoEfectivo == "INTEGRADO_A_SERVICIO")
+                    modoEfectivo = "AGRUPADO_CATEGORIA";
+
+                var snapTrim = (d.DescripcionSnapshot ?? string.Empty).Trim();
+                var fiscalTrim = (d.DescripcionFiscal ?? string.Empty).Trim();
+                var prodDescTrim = (prod?.Descripcion ?? string.Empty).Trim();
+                string descReal;
+                if (!string.IsNullOrWhiteSpace(snapTrim) && !string.Equals(snapTrim, codigo, StringComparison.OrdinalIgnoreCase))
+                    descReal = snapTrim;
+                else if (!string.IsNullOrWhiteSpace(prodDescTrim))
+                    descReal = prodDescTrim;
+                else if (!string.IsNullOrWhiteSpace(fiscalTrim) && !string.Equals(fiscalTrim, codigo, StringComparison.OrdinalIgnoreCase))
+                    descReal = fiscalTrim;
+                else
+                    descReal = !string.IsNullOrWhiteSpace(codigo) ? codigo : "Ítem";
+
+                string effKey;
+                if (esTerceros)
+                {
+                    effKey = $"HON:{d.IdDetalle}:{codigo}";
+                }
+                else if (esIntegradoExento)
+                {
+                    effKey = (catEfectiva != catProd && catEfectiva != null)
+                        ? $"CAT:{catEfectiva.IdCategoria}"
+                        : "FIS:ATENCION_CLINICA";
+                }
+                else if (catEfectiva != null)
+                {
+                    effKey = $"CAT:{catEfectiva.IdCategoria}";
+                }
+                else
+                {
+                    effKey = $"FIS:{catFiscalEfectiva}";
+                }
+
+                return new
+                {
+                    Detalle = d,
+                    Prod = prod,
+                    CatEfectiva = catEfectiva,
+                    CatFiscal = catFiscalEfectiva,
+                    Modo = modoEfectivo,
+                    Etiqueta = catEfectiva?.EtiquetaFiscalResumen,
+                    EsTerceros = esTerceros,
+                    EsGravado = d.TasaIVA > 0m,
+                    DescReal = descReal,
+                    EffKey = effKey
+                };
+            }).ToList();
+
+            // Si un descartable exento no tenía CategoriaPadreFiscalId configurada ("FIS:ATENCION_CLINICA"),
+            // lo absorbemos en la categoría de Servicios Clínicos / ATENCION_CLINICA presente en la venta.
+            var catAtencionPresente = itemsResueltos
+                .FirstOrDefault(x => !x.EsTerceros && !x.EsGravado && x.CatFiscal == "ATENCION_CLINICA" && x.EffKey.StartsWith("CAT:"));
+            if (catAtencionPresente != null)
+            {
+                itemsResueltos = itemsResueltos.Select(x =>
+                    x.EffKey == "FIS:ATENCION_CLINICA" && !x.EsGravado
+                        ? new
+                        {
+                            x.Detalle,
+                            x.Prod,
+                            catAtencionPresente.CatEfectiva,
+                            CatFiscal = "ATENCION_CLINICA",
+                            catAtencionPresente.Modo,
+                            catAtencionPresente.Etiqueta,
+                            x.EsTerceros,
+                            x.EsGravado,
+                            x.DescReal,
+                            catAtencionPresente.EffKey
+                        }
+                        : x).ToList();
+            }
 
             var ordenCategoria = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
@@ -665,78 +823,40 @@ namespace Tyted.API.Services
                 ["HONORARIOS_TERCEROS"] = 7
             };
 
-            foreach (var grp in grupos.OrderBy(g => ordenCategoria.TryGetValue(g.Key.Categoria, out var ord) ? ord : 99).ThenBy(g => g.Key.EsGravado))
+            var grupos = itemsResueltos
+                .GroupBy(x => (x.EffKey, x.EsGravado, x.EsTerceros))
+                .OrderBy(g => ordenCategoria.TryGetValue(g.First().CatFiscal, out var ord) ? ord : 99)
+                .ThenBy(g => g.Key.EsGravado)
+                .ThenBy(g => g.First().CatEfectiva?.IdCategoria ?? 0);
+
+            var lineas = new List<LineaSnapshotFiscalDto>();
+            foreach (var grp in grupos)
             {
-                var cat = grp.Key.Categoria.ToUpperInvariant();
+                var primero = grp.First();
+                var cat = primero.CatFiscal.ToUpperInvariant();
                 var esGravado = grp.Key.EsGravado;
                 var esExento = !esGravado;
                 var tasaIva = esGravado ? 16m : 0m;
+                var catObj = primero.CatEfectiva;
 
-                if (cat == "IMG_LAB")
-                {
-                    foreach (var estudioGrp in grp.GroupBy(x => (Codigo: x.CodigoProd ?? x.DescripcionSnapshot ?? "IMG", Desc: x.DescripcionSnapshot ?? x.CodigoProd ?? "Estudio")))
-                    {
-                        var cant = estudioGrp.Sum(x => x.Cantidad);
-                        var subUsd = Math.Round(estudioGrp.Sum(x => x.SubtotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
-                        var montoBs = Math.Round(estudioGrp.Sum(x => x.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
-                        var ivaBs = Math.Round(estudioGrp.Sum(x => x.IvaLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
-                        lineas.Add(new LineaSnapshotFiscalDto
-                        {
-                            Seccion = "GASTOS CLÍNICOS",
-                            CategoriaFiscalClinica = cat,
-                            CodigoProd = estudioGrp.Key.Codigo,
-                            Descripcion = estudioGrp.Key.Desc,
-                            Cantidad = cant,
-                            PrecioUnitarioUSD = cant > 0m ? Math.Round(subUsd / cant, 2, MidpointRounding.AwayFromZero) : subUsd,
-                            SubtotalUSD = subUsd,
-                            PrecioUnitarioBs = cant > 0m ? Math.Round(montoBs / cant, 2, MidpointRounding.AwayFromZero) : montoBs,
-                            MontoBs = montoBs,
-                            IvaBs = ivaBs,
-                            TasaIVA = tasaIva,
-                            EsExento = esExento,
-                            EsCuentaDeTerceros = false
-                        });
-                    }
-                }
-                else if (cat == "ATENCION_CLINICA" || cat == "MEDICAMENTOS")
-                {
-                    var subUsd = Math.Round(grp.Sum(x => x.SubtotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
-                    var montoBs = Math.Round(grp.Sum(x => x.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
-                    var ivaBs = Math.Round(grp.Sum(x => x.IvaLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
-                    var textoLegal = cat == "ATENCION_CLINICA"
-                        ? $"Servicio de Enfermería y Atención Clínica Integral (Incluye insumos médico-quirúrgicos inherentes al procedimiento, según Anexo No Fiscal N° {venta.NumeroFactura})"
-                        : $"Suministro de Medicamentos en Atención Clínica (Según Anexo No Fiscal N° {venta.NumeroFactura})";
-
-                    lineas.Add(new LineaSnapshotFiscalDto
-                    {
-                        Seccion = "GASTOS CLÍNICOS",
-                        CategoriaFiscalClinica = cat,
-                        Descripcion = textoLegal,
-                        Cantidad = 1m,
-                        PrecioUnitarioUSD = subUsd,
-                        SubtotalUSD = subUsd,
-                        PrecioUnitarioBs = montoBs,
-                        MontoBs = montoBs,
-                        IvaBs = ivaBs,
-                        TasaIVA = tasaIva,
-                        EsExento = esExento,
-                        EsCuentaDeTerceros = false
-                    });
-                }
-                else if (cat == "HONORARIOS_TERCEROS")
+                if (primero.EsTerceros || cat == "HONORARIOS_TERCEROS")
                 {
                     // PROHIBIDO AGRUPAR honorarios médicos (Art. 10 LIVA)
-                    foreach (var d in grp)
+                    foreach (var item in grp)
                     {
+                        var d = item.Detalle;
                         Medico? med = d.MedicoId.HasValue && medicosMap.TryGetValue(d.MedicoId.Value, out var m) ? m : null;
                         var subUsd = Math.Round(d.SubtotalLineaMonedaBase, 2, MidpointRounding.AwayFromZero);
                         var montoBs = Math.Round(d.SubtotalLineaMonedaExt, 2, MidpointRounding.AwayFromZero);
                         lineas.Add(new LineaSnapshotFiscalDto
                         {
                             Seccion = "HONORARIOS PROFESIONALES",
-                            CategoriaFiscalClinica = cat,
+                            CategoriaFiscalClinica = "HONORARIOS_TERCEROS",
+                            CategoriaId = catObj?.IdCategoria,
+                            CategoriaNombre = catObj?.Nombre,
+                            ModoImpresionFiscal = "DETALLADO",
                             CodigoProd = d.CodigoProd,
-                            Descripcion = d.DescripcionSnapshot ?? d.CodigoProd ?? "Honorario Médico",
+                            Descripcion = item.DescReal,
                             Cantidad = d.Cantidad,
                             PrecioUnitarioUSD = d.PrecioUnitarioMonedaBase,
                             SubtotalUSD = subUsd,
@@ -753,21 +873,108 @@ namespace Tyted.API.Services
                         });
                     }
                 }
+                else if (cat == "IMG_LAB" && (primero.Modo == "DETALLADO" || string.IsNullOrWhiteSpace(primero.Etiqueta)))
+                {
+                    // IMG_LAB consolidado por estudio (ej. Cant. 5 RX)
+                    foreach (var estudioGrp in grp.GroupBy(x => (Codigo: x.Detalle.CodigoProd ?? x.DescReal, Desc: x.DescReal)))
+                    {
+                        var cant = estudioGrp.Sum(x => x.Detalle.Cantidad);
+                        var subUsd = Math.Round(estudioGrp.Sum(x => x.Detalle.SubtotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
+                        var montoBs = Math.Round(estudioGrp.Sum(x => x.Detalle.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+                        var ivaBs = Math.Round(estudioGrp.Sum(x => x.Detalle.IvaLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+                        lineas.Add(new LineaSnapshotFiscalDto
+                        {
+                            Seccion = "GASTOS CLÍNICOS",
+                            CategoriaFiscalClinica = cat,
+                            CategoriaId = catObj?.IdCategoria,
+                            CategoriaNombre = catObj?.Nombre,
+                            ModoImpresionFiscal = primero.Modo,
+                            EtiquetaFiscalResumen = primero.Etiqueta,
+                            CategoriaPadreFiscalId = catObj?.CategoriaPadreFiscalId,
+                            CodigoProd = estudioGrp.Key.Codigo,
+                            Descripcion = estudioGrp.Key.Desc,
+                            Cantidad = cant,
+                            PrecioUnitarioUSD = cant > 0m ? Math.Round(subUsd / cant, 2, MidpointRounding.AwayFromZero) : subUsd,
+                            SubtotalUSD = subUsd,
+                            PrecioUnitarioBs = cant > 0m ? Math.Round(montoBs / cant, 2, MidpointRounding.AwayFromZero) : montoBs,
+                            MontoBs = montoBs,
+                            IvaBs = ivaBs,
+                            TasaIVA = tasaIva,
+                            EsExento = esExento,
+                            EsCuentaDeTerceros = false
+                        });
+                    }
+                }
+                else if (primero.Modo == "AGRUPADO_CATEGORIA"
+                    && (cat == "IMG_LAB" || cat == "ATENCION_CLINICA" || cat == "MEDICAMENTOS" || !string.IsNullOrWhiteSpace(primero.Etiqueta)))
+                {
+                    var cantGrupo = cat == "IMG_LAB"
+                        ? grp.Sum(x => x.Detalle.Cantidad)
+                        : 1m;
+                    var subUsd = Math.Round(grp.Sum(x => x.Detalle.SubtotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
+                    var montoBs = Math.Round(grp.Sum(x => x.Detalle.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+                    var ivaBs = Math.Round(grp.Sum(x => x.Detalle.IvaLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+
+                    var etiquetaBase = !string.IsNullOrWhiteSpace(primero.Etiqueta)
+                        ? primero.Etiqueta!.Trim()
+                        : (cat == "ATENCION_CLINICA"
+                            ? "Servicio de Enfermería y Atención Clínica Integral (Incluye insumos médico-quirúrgicos inherentes)"
+                            : (cat == "MEDICAMENTOS"
+                                ? "Suministro de Medicamentos en Atención Clínica"
+                                : (cat == "IMG_LAB"
+                                    ? "Estudios de Imagenología / Laboratorio"
+                                    : (catObj?.Nombre ?? "Servicios Clínicos"))));
+
+                    var textoLegal = etiquetaBase.Contains("Según Anexo", StringComparison.OrdinalIgnoreCase)
+                        ? etiquetaBase
+                        : $"{etiquetaBase} (Según Anexo No Fiscal N° {venta.NumeroFactura})";
+
+                    var secNombre = cat == "HOSPEDAJE"
+                        ? "HOSPITALIZACIÓN"
+                        : (cat == "COMIDA" ? "ALIMENTACIÓN Y DIETAS" : "GASTOS CLÍNICOS");
+
+                    lineas.Add(new LineaSnapshotFiscalDto
+                    {
+                        Seccion = secNombre,
+                        CategoriaFiscalClinica = cat,
+                        CategoriaId = catObj?.IdCategoria,
+                        CategoriaNombre = catObj?.Nombre,
+                        ModoImpresionFiscal = primero.Modo,
+                        EtiquetaFiscalResumen = primero.Etiqueta,
+                        CategoriaPadreFiscalId = catObj?.CategoriaPadreFiscalId,
+                        Descripcion = textoLegal,
+                        Cantidad = cantGrupo,
+                        PrecioUnitarioUSD = cantGrupo > 0m ? Math.Round(subUsd / cantGrupo, 2, MidpointRounding.AwayFromZero) : subUsd,
+                        SubtotalUSD = subUsd,
+                        PrecioUnitarioBs = cantGrupo > 0m ? Math.Round(montoBs / cantGrupo, 2, MidpointRounding.AwayFromZero) : montoBs,
+                        MontoBs = montoBs,
+                        IvaBs = ivaBs,
+                        TasaIVA = tasaIva,
+                        EsExento = esExento,
+                        EsCuentaDeTerceros = false
+                    });
+                }
                 else
                 {
                     var secNombre = cat == "HOSPEDAJE"
                         ? "HOSPITALIZACIÓN"
                         : (cat == "COMIDA" ? "ALIMENTACIÓN Y DIETAS" : "GASTOS CLÍNICOS");
-                    foreach (var d in grp)
+                    foreach (var item in grp)
                     {
+                        var d = item.Detalle;
                         var subUsd = Math.Round(d.SubtotalLineaMonedaBase, 2, MidpointRounding.AwayFromZero);
                         var montoBs = Math.Round(d.SubtotalLineaMonedaExt, 2, MidpointRounding.AwayFromZero);
                         lineas.Add(new LineaSnapshotFiscalDto
                         {
                             Seccion = secNombre,
                             CategoriaFiscalClinica = cat,
+                            CategoriaId = catObj?.IdCategoria,
+                            CategoriaNombre = catObj?.Nombre,
+                            ModoImpresionFiscal = primero.Modo,
+                            EtiquetaFiscalResumen = primero.Etiqueta,
+                            CategoriaPadreFiscalId = catObj?.CategoriaPadreFiscalId,
                             CodigoProd = d.CodigoProd,
-                            Descripcion = d.DescripcionSnapshot ?? d.CodigoProd ?? "Ítem",
+                            Descripcion = item.DescReal,
                             Cantidad = d.Cantidad,
                             PrecioUnitarioUSD = d.PrecioUnitarioMonedaBase,
                             SubtotalUSD = subUsd,
@@ -776,7 +983,7 @@ namespace Tyted.API.Services
                             IvaBs = Math.Round(d.IvaLineaMonedaExt, 2, MidpointRounding.AwayFromZero),
                             TasaIVA = d.TasaIVA,
                             EsExento = d.TasaIVA <= 0m,
-                            EsCuentaDeTerceros = d.EsCuentaDeTerceros
+                            EsCuentaDeTerceros = item.EsTerceros
                         });
                     }
                 }

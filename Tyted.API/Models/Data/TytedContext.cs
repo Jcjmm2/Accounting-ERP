@@ -178,6 +178,12 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<Categoria>()
                 .Property(e => e.PorcentajeMargen).HasColumnType("decimal(5, 2)");
 
+            modelBuilder.Entity<Categoria>()
+                .HasOne(c => c.CategoriaPadreFiscal)
+                .WithMany()
+                .HasForeignKey(c => c.CategoriaPadreFiscalId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             modelBuilder.Entity<EmpresaConfig>()
                 .HasIndex(c => new { c.EmpresaId, c.Clave });
 

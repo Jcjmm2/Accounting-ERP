@@ -24,6 +24,28 @@ const esc = (s) => String(s ?? '')
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
 
+const normalizarCmp = (s) => String(s ?? '')
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .trim()
+  .toLowerCase();
+
+const descripcionRealDe = (item) => {
+  const cod = String(item?.codigoProd || '').trim();
+  const cand1 = String(item?.descripcion || '').trim();
+  const cand2 = String(item?.descripcionSnapshot || '').trim();
+  if (cand1 && cand1.toUpperCase() !== cod.toUpperCase()) return cand1;
+  if (cand2 && cand2.toUpperCase() !== cod.toUpperCase()) return cand2;
+  return cand1 || cand2 || cod || 'Ítem';
+};
+
+const formatearSubtituloMedico = (descripcionConcepto, medicoNombre, medicoRif, medicoEspecialidad) => {
+  if (!medicoNombre) return '';
+  const esp = String(medicoEspecialidad || '').trim();
+  const mostrarEsp = Boolean(esp) && normalizarCmp(esp) !== normalizarCmp(descripcionConcepto);
+  return `${esc(medicoNombre)}${medicoRif ? ' · RIF: ' + esc(medicoRif) : ''}${mostrarEsp ? ' · ' + esc(esp) : ''}`;
+};
+
 const SECCIONES_ORDEN = [
   { key: 'GASTOS CLÍNICOS', titulo: 'GASTOS CLÍNICOS', cats: ['IMG_LAB', 'ATENCION_CLINICA', 'MEDICAMENTOS', 'GRAVADOS_OTROS'] },
   { key: 'HOSPITALIZACIÓN', titulo: 'HOSPITALIZACIÓN', cats: ['HOSPEDAJE'] },
@@ -50,17 +72,107 @@ export const resolverCategoriaFiscalItem = (item, categoriaDeFn) => {
   return 'ATENCION_CLINICA';
 };
 
+const resolverEfectivoEnLista = (items = [], categoriaDeFn) => {
+  const catPorId = new Map();
+  for (const x of items) {
+    const cid = Number(x.categoriaId ?? x.idCategoria ?? 0);
+    if (cid > 0 && !catPorId.has(cid)) {
+      catPorId.set(cid, {
+        id: cid,
+        nombre: x.categoriaNombre || null,
+        modo: x.modoImpresionFiscal || 'AGRUPADO_CATEGORIA',
+        etiqueta: x.etiquetaFiscalResumen || null,
+        padreId: x.categoriaPadreFiscalId ? Number(x.categoriaPadreFiscalId) : null
+      });
+    }
+  }
+
+  let resueltos = items.map((l) => {
+    const catBase = resolverCategoriaFiscalItem(l, categoriaDeFn);
+    const ivaPct = num(l.porcentajeIva ?? l.tasaIVA ?? 0);
+    const esGravado = ivaPct > 0;
+    const esTerceros = catBase === 'HONORARIOS_TERCEROS' || Boolean(l.esCuentaDeTerceros);
+    const cid = Number(l.categoriaId ?? l.idCategoria ?? 0);
+    const modoRaw = String(l.modoImpresionFiscal || '').trim().toUpperCase();
+    const esIntegradoExento = !esTerceros && !esGravado && (modoRaw === 'INTEGRADO_A_SERVICIO' || Boolean(l.esInsumoDescartable));
+    const padreId = Number(l.categoriaPadreFiscalId || 0);
+
+    let effCatId = cid;
+    let effCatNombre = l.categoriaNombre || null;
+    let effModo = esTerceros ? 'DETALLADO' : (modoRaw || 'AGRUPADO_CATEGORIA');
+    let effEtiqueta = l.etiquetaFiscalResumen || null;
+    let catFiscal = catBase;
+
+    if (esIntegradoExento) {
+      if (padreId > 0 && catPorId.has(padreId)) {
+        const p = catPorId.get(padreId);
+        effCatId = p.id;
+        effCatNombre = p.nombre;
+        effModo = String(p.modo || 'AGRUPADO_CATEGORIA').toUpperCase();
+        effEtiqueta = p.etiqueta;
+        catFiscal = 'ATENCION_CLINICA';
+      } else if (padreId > 0) {
+        effCatId = padreId;
+        effModo = 'AGRUPADO_CATEGORIA';
+        catFiscal = 'ATENCION_CLINICA';
+      } else {
+        effCatId = 0;
+        effModo = 'AGRUPADO_CATEGORIA';
+        catFiscal = 'ATENCION_CLINICA';
+      }
+    }
+
+    if (effModo === 'INTEGRADO_A_SERVICIO') effModo = 'AGRUPADO_CATEGORIA';
+
+    const effKey = esTerceros
+      ? `HON:${l.uid || l.idDetalle || l.codigoProd || Math.random()}`
+      : (effCatId > 0 ? `CAT:${effCatId}` : `FIS:${catFiscal}`);
+
+    return {
+      raw: l,
+      catFiscal,
+      effCatId,
+      effCatNombre,
+      effModo,
+      effEtiqueta,
+      effKey,
+      esGravado,
+      esTerceros,
+      ivaPct
+    };
+  });
+
+  const catAtencionPresente = resueltos.find((x) => !x.esTerceros && !x.esGravado && x.catFiscal === 'ATENCION_CLINICA' && x.effKey.startsWith('CAT:'));
+  if (catAtencionPresente) {
+    resueltos = resueltos.map((x) => (
+      x.effKey === 'FIS:ATENCION_CLINICA' && !x.esGravado
+        ? {
+          ...x,
+          catFiscal: 'ATENCION_CLINICA',
+          effCatId: catAtencionPresente.effCatId,
+          effCatNombre: catAtencionPresente.effCatNombre,
+          effModo: catAtencionPresente.effModo,
+          effEtiqueta: catAtencionPresente.effEtiqueta,
+          effKey: catAtencionPresente.effKey
+        }
+        : x
+    ));
+  }
+
+  return resueltos;
+};
+
 /**
  * Construye líneas resumidas exactas en cliente cuando aún no existe SnapshotFiscalJson,
  * garantizando cuadre al céntimo: MontoBs = SUM(hijas.subtotalBs).
  */
 export const agruparLineasResumenClinico = (items = [], categoriaDeFn, tasaVal = 1, numeroFactura = '') => {
   const tasaSegura = num(tasaVal) > 0 ? num(tasaVal) : 1;
-  const enriquecidos = items.map((l) => {
+  const resueltos = resolverEfectivoEnLista(items, categoriaDeFn);
+  const enriquecidos = resueltos.map((r) => {
+    const l = r.raw;
     const cantidad = num(l.cantidad);
     const precioUsd = num(l.precioMonedaBase ?? l.precioUnitarioMonedaBase);
-    const ivaPct = num(l.porcentajeIva ?? l.tasaIVA ?? 0);
-    const catFiscal = resolverCategoriaFiscalItem(l, categoriaDeFn);
     const precioUnitarioBs = l.precioUnitarioMonedaExt != null
       ? num(l.precioUnitarioMonedaExt)
       : round2(precioUsd * tasaSegura);
@@ -72,22 +184,18 @@ export const agruparLineasResumenClinico = (items = [], categoriaDeFn, tasaVal =
       : round2(precioUsd * cantidad);
     const ivaBs = l.ivaLineaMonedaExt != null
       ? num(l.ivaLineaMonedaExt)
-      : (ivaPct > 0 ? round2(subtotalBs * 0.16) : 0);
+      : (r.ivaPct > 0 ? round2(subtotalBs * 0.16) : 0);
 
     return {
-      raw: l,
-      catFiscal,
-      esGravado: ivaPct > 0,
-      esTerceros: catFiscal === 'HONORARIOS_TERCEROS' || Boolean(l.esCuentaDeTerceros),
+      ...r,
       cantidad,
       precioUsd,
       precioUnitarioBs,
       subtotalUsd,
       subtotalBs,
       ivaBs,
-      ivaPct,
       codigoProd: l.codigoProd || '',
-      descripcion: l.descripcionSnapshot || l.descripcion || l.codigoProd || 'Ítem',
+      descripcion: descripcionRealDe(l),
       medicoId: l.medicoId || null,
       medicoNombre: l.medicoNombre || null,
       medicoRif: l.medicoRif || null,
@@ -107,7 +215,7 @@ export const agruparLineasResumenClinico = (items = [], categoriaDeFn, tasaVal =
 
   const gruposMap = new Map();
   for (const item of enriquecidos) {
-    const key = `${item.catFiscal}|${item.esGravado ? 'G' : 'E'}|${item.esTerceros ? 'T' : 'P'}`;
+    const key = `${item.effKey}|${item.esGravado ? 'G' : 'E'}|${item.esTerceros ? 'T' : 'P'}`;
     if (!gruposMap.has(key)) gruposMap.set(key, []);
     gruposMap.get(key).push(item);
   }
@@ -116,16 +224,40 @@ export const agruparLineasResumenClinico = (items = [], categoriaDeFn, tasaVal =
     const oa = ordenCat[a[0].catFiscal] || 99;
     const ob = ordenCat[b[0].catFiscal] || 99;
     if (oa !== ob) return oa - ob;
-    return Number(a[0].esGravado) - Number(b[0].esGravado);
+    if (a[0].esGravado !== b[0].esGravado) return Number(a[0].esGravado) - Number(b[0].esGravado);
+    return (a[0].effCatId || 0) - (b[0].effCatId || 0);
   });
 
   const lineas = [];
   for (const grp of gruposOrdenados) {
-    const { catFiscal, esGravado } = grp[0];
+    const primero = grp[0];
+    const { catFiscal, esGravado, effModo, effEtiqueta, effCatNombre } = primero;
     const esExento = !esGravado;
     const tasaIva = esGravado ? 16 : 0;
 
-    if (catFiscal === 'IMG_LAB') {
+    if (primero.esTerceros || catFiscal === 'HONORARIOS_TERCEROS') {
+      for (const x of grp) {
+        lineas.push({
+          seccion: 'HONORARIOS PROFESIONALES',
+          categoriaFiscalClinica: 'HONORARIOS_TERCEROS',
+          codigoProd: x.codigoProd,
+          descripcion: x.descripcion,
+          cantidad: x.cantidad,
+          precioUnitarioUSD: x.precioUsd,
+          subtotalUSD: x.subtotalUsd,
+          precioUnitarioBs: x.precioUnitarioBs,
+          montoBs: x.subtotalBs,
+          ivaBs: x.ivaBs,
+          tasaIVA: x.ivaPct,
+          esExento: !x.esGravado,
+          esCuentaDeTerceros: true,
+          medicoId: x.medicoId,
+          medicoNombre: x.medicoNombre,
+          medicoRif: x.medicoRif,
+          medicoEspecialidad: x.medicoEspecialidad
+        });
+      }
+    } else if (catFiscal === 'IMG_LAB' && (effModo === 'DETALLADO' || !String(effEtiqueta || '').trim())) {
       const porEstudio = new Map();
       for (const x of grp) {
         const k = `${x.codigoProd || x.descripcion}`;
@@ -153,51 +285,43 @@ export const agruparLineasResumenClinico = (items = [], categoriaDeFn, tasaVal =
           esCuentaDeTerceros: false
         });
       }
-    } else if (catFiscal === 'ATENCION_CLINICA' || catFiscal === 'MEDICAMENTOS') {
+    } else if (effModo === 'AGRUPADO_CATEGORIA'
+      && (catFiscal === 'IMG_LAB' || catFiscal === 'ATENCION_CLINICA' || catFiscal === 'MEDICAMENTOS' || Boolean(String(effEtiqueta || '').trim()))) {
+      const cantGrupo = catFiscal === 'IMG_LAB'
+        ? grp.reduce((s, x) => s + x.cantidad, 0)
+        : 1;
       const subUsd = round2(grp.reduce((s, x) => s + x.subtotalUsd, 0));
       const montoBs = round2(grp.reduce((s, x) => s + x.subtotalBs, 0));
       const ivaBs = round2(grp.reduce((s, x) => s + x.ivaBs, 0));
-      const textoLegal = catFiscal === 'ATENCION_CLINICA'
-        ? `Servicio de Enfermería y Atención Clínica Integral (Incluye insumos médico-quirúrgicos inherentes al procedimiento, según Anexo No Fiscal N° ${numeroFactura || ''})`
-        : `Suministro de Medicamentos en Atención Clínica (Según Anexo No Fiscal N° ${numeroFactura || ''})`;
+      const etiquetaBase = String(effEtiqueta || '').trim() || (
+        catFiscal === 'ATENCION_CLINICA'
+          ? 'Servicio de Enfermería y Atención Clínica Integral (Incluye insumos médico-quirúrgicos inherentes)'
+          : (catFiscal === 'MEDICAMENTOS'
+            ? 'Suministro de Medicamentos en Atención Clínica'
+            : (catFiscal === 'IMG_LAB' ? 'Estudios de Imagenología / Laboratorio' : (effCatNombre || 'Servicios Clínicos')))
+      );
+      const textoLegal = /seg[uú]n anexo/i.test(etiquetaBase)
+        ? etiquetaBase
+        : `${etiquetaBase} (Según Anexo No Fiscal N° ${numeroFactura || ''})`;
+
+      const secNombre = catFiscal === 'HOSPEDAJE'
+        ? 'HOSPITALIZACIÓN'
+        : (catFiscal === 'COMIDA' ? 'ALIMENTACIÓN Y DIETAS' : 'GASTOS CLÍNICOS');
 
       lineas.push({
-        seccion: 'GASTOS CLÍNICOS',
+        seccion: secNombre,
         categoriaFiscalClinica: catFiscal,
         descripcion: textoLegal,
-        cantidad: 1,
-        precioUnitarioUSD: subUsd,
+        cantidad: cantGrupo,
+        precioUnitarioUSD: cantGrupo > 0 ? round2(subUsd / cantGrupo) : subUsd,
         subtotalUSD: subUsd,
-        precioUnitarioBs: montoBs,
+        precioUnitarioBs: cantGrupo > 0 ? round2(montoBs / cantGrupo) : montoBs,
         montoBs,
         ivaBs,
         tasaIVA: tasaIva,
         esExento,
         esCuentaDeTerceros: false
       });
-    } else if (catFiscal === 'HONORARIOS_TERCEROS') {
-      // PROHIBIDO AGRUPAR honorarios médicos (Art. 10 LIVA)
-      for (const x of grp) {
-        lineas.push({
-          seccion: 'HONORARIOS PROFESIONALES',
-          categoriaFiscalClinica: catFiscal,
-          codigoProd: x.codigoProd,
-          descripcion: x.descripcion,
-          cantidad: x.cantidad,
-          precioUnitarioUSD: x.precioUsd,
-          subtotalUSD: x.subtotalUsd,
-          precioUnitarioBs: x.precioUnitarioBs,
-          montoBs: x.subtotalBs,
-          ivaBs: x.ivaBs,
-          tasaIVA: x.ivaPct,
-          esExento: !x.esGravado,
-          esCuentaDeTerceros: true,
-          medicoId: x.medicoId,
-          medicoNombre: x.medicoNombre,
-          medicoRif: x.medicoRif,
-          medicoEspecialidad: x.medicoEspecialidad
-        });
-      }
     } else {
       const secNombre = catFiscal === 'HOSPEDAJE'
         ? 'HOSPITALIZACIÓN'
@@ -324,20 +448,33 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
     let lineasImprimir = [];
     if (snapshot?.Lineas || snapshot?.lineas) {
       const rawLineas = snapshot.Lineas || snapshot.lineas || [];
-      lineasImprimir = rawLineas.map((x) => ({
-        seccion: x.Seccion ?? x.seccion ?? 'GASTOS CLÍNICOS',
-        categoriaFiscalClinica: x.CategoriaFiscalClinica ?? x.categoriaFiscalClinica ?? 'ATENCION_CLINICA',
-        descripcion: x.Descripcion ?? x.descripcion ?? '',
-        cantidad: num(x.Cantidad ?? x.cantidad ?? 1),
-        precioUnitarioBs: num(x.PrecioUnitarioBs ?? x.precioUnitarioBs ?? 0),
-        subtotalUSD: num(x.SubtotalUSD ?? x.subtotalUSD ?? 0),
-        montoBs: num(x.MontoBs ?? x.montoBs ?? 0),
-        esExento: Boolean(x.EsExento ?? x.esExento ?? true),
-        esCuentaDeTerceros: Boolean(x.EsCuentaDeTerceros ?? x.esCuentaDeTerceros ?? false),
-        medicoNombre: x.MedicoNombre ?? x.medicoNombre ?? null,
-        medicoRif: x.MedicoRif ?? x.medicoRif ?? null,
-        medicoEspecialidad: x.MedicoEspecialidad ?? x.medicoEspecialidad ?? null
-      }));
+      const detallePorCod = new Map();
+      for (const det of (lote?.items || [])) {
+        const ck = String(det.codigoProd || '').trim().toUpperCase();
+        if (ck && !detallePorCod.has(ck)) detallePorCod.set(ck, det);
+      }
+      lineasImprimir = rawLineas.map((x) => {
+        const codSnap = String(x.CodigoProd ?? x.codigoProd ?? '').trim();
+        let descSnap = String(x.Descripcion ?? x.descripcion ?? '').trim();
+        if ((!descSnap || (codSnap && descSnap.toUpperCase() === codSnap.toUpperCase())) && codSnap && detallePorCod.has(codSnap.toUpperCase())) {
+          descSnap = descripcionRealDe(detallePorCod.get(codSnap.toUpperCase()));
+        }
+        return {
+          seccion: x.Seccion ?? x.seccion ?? 'GASTOS CLÍNICOS',
+          categoriaFiscalClinica: x.CategoriaFiscalClinica ?? x.categoriaFiscalClinica ?? 'ATENCION_CLINICA',
+          codigoProd: codSnap,
+          descripcion: descSnap || codSnap || 'Ítem',
+          cantidad: num(x.Cantidad ?? x.cantidad ?? 1),
+          precioUnitarioBs: num(x.PrecioUnitarioBs ?? x.precioUnitarioBs ?? 0),
+          subtotalUSD: num(x.SubtotalUSD ?? x.subtotalUSD ?? 0),
+          montoBs: num(x.MontoBs ?? x.montoBs ?? 0),
+          esExento: Boolean(x.EsExento ?? x.esExento ?? true),
+          esCuentaDeTerceros: Boolean(x.EsCuentaDeTerceros ?? x.esCuentaDeTerceros ?? false),
+          medicoNombre: x.MedicoNombre ?? x.medicoNombre ?? null,
+          medicoRif: x.MedicoRif ?? x.medicoRif ?? null,
+          medicoEspecialidad: x.MedicoEspecialidad ?? x.medicoEspecialidad ?? null
+        };
+      });
     } else if (cab.emisionResumida !== false && (venta.emisionResumidaClinica || cab.emisionResumida)) {
       lineasImprimir = agruparLineasResumenClinico(lote.items, categoriaDeFn, tasaVal, venta.numeroFactura || '');
     } else {
@@ -354,7 +491,7 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
         return {
           seccion: secNombre,
           categoriaFiscalClinica: cat,
-          descripcion: l.descripcionSnapshot || l.descripcion || l.codigoProd || 'Ítem',
+          descripcion: descripcionRealDe(l),
           cantidad: cant,
           precioUnitarioBs: pUnitBs,
           subtotalUSD: subUsd,
@@ -376,9 +513,10 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
       const filas = itemsSec.map((l) => {
         subSecBs = round2(subSecBs + num(l.montoBs));
         const marcaExento = l.esExento ? ' (E)' : '';
-        const infoMedico = (sec.key === 'HONORARIOS PROFESIONALES' && l.medicoNombre)
-          ? `<span class="medico-tag">${esc(l.medicoNombre)}${l.medicoRif ? ' · RIF: ' + esc(l.medicoRif) : ''}${l.medicoEspecialidad ? ' · ' + esc(l.medicoEspecialidad) : ''}</span>`
+        const medLine = sec.key === 'HONORARIOS PROFESIONALES'
+          ? formatearSubtituloMedico(l.descripcion, l.medicoNombre, l.medicoRif, l.medicoEspecialidad)
           : '';
+        const infoMedico = medLine ? `<span class="medico-tag">${medLine}</span>` : '';
         // OMITIR UNIDADES EN LA FACTURA FISCAL: nunca imprimir (${unidad}) junto a la descripción
         return `
           <tr>
@@ -484,7 +622,7 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
           </table>
 
           <div class="clausulas">
-            <div>Total facturado en USD ${fmt2(totalUsd)} calculado a tasa oficial BCV de ${fmtTasa4(tasaVal)} Bs./USD según G.O. N° 41.520.</div>
+            <div>Total facturado en USD ${fmt2(totalUsd)} calculado a la tasa oficial BCV de ${fmtTasa4(tasaVal)} Bs./USD, conforme al Art. 25 de la LIVA, Art. 51 de su Reglamento General, Art. 13 numeral 14 de la Providencia Administrativa N° SNAT/2011/0071 y Convenio Cambiario N° 1.</div>
             <div>De conformidad con el Art. 10 de la LIVA y Art. 4 de su Reglamento, los honorarios médicos son facturados por cuenta de terceros y no forman parte de los ingresos de la clínica.</div>
             ${leyendaPagosHtml}
           </div>
@@ -544,51 +682,73 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
   const tasaVal = num(doc.tasaDeCambio ?? 1);
   const fechaEmision = new Date(doc.fechaVenta || Date.now()).toLocaleDateString('es-VE');
   const detalles = Array.isArray(doc.detalles) ? doc.detalles : [];
+  const resueltos = resolverEfectivoEnLista(detalles);
 
-  const detallesEnriquecidos = detalles.map((d) => {
-    const catFiscal = resolverCategoriaFiscalItem(d);
+  const detallesEnriquecidos = resueltos.map((r) => {
+    const d = r.raw;
     const cant = num(d.cantidad);
     const pUsd = num(d.precioUnitarioMonedaBase ?? d.precioMonedaBase);
     const pBs = d.precioUnitarioMonedaExt != null ? num(d.precioUnitarioMonedaExt) : round2(pUsd * tasaVal);
     const subUsd = d.subtotalLineaMonedaBase != null ? num(d.subtotalLineaMonedaBase) : round2(pUsd * cant);
     const subBs = d.subtotalLineaMonedaExt != null ? num(d.subtotalLineaMonedaExt) : round2(pBs * cant);
+    const codigoProd = String(d.codigoProd || '').trim();
     return {
       ...d,
-      catFiscal,
+      ...r,
+      codigoProd,
       cantidad: cant,
       unidad: d.nombreUnidad || d.unidad || 'UNIDAD',
-      descripcion: d.descripcionSnapshot || d.descripcion || d.codigoProd || 'Ítem',
+      descripcion: descripcionRealDe(d),
       precioUnitarioBs: pBs,
       subtotalUSD: subUsd,
       montoBs: subBs,
-      esExento: num(d.tasaIVA ?? d.porcentajeIva ?? 0) <= 0
+      esExento: !r.esGravado
     };
   });
 
-  const seccionesEspejo = [
-    { key: 'IMG_LAB', titulo: 'Estudios de Imagenología / Laboratorio' },
-    { key: 'ATENCION_CLINICA', titulo: 'Enfermería, Atención Clínica e Insumos Médico-Quirúrgicos Inherentes' },
-    { key: 'MEDICAMENTOS', titulo: 'Medicamentos Suministrados en Atención Clínica' },
-    { key: 'HOSPEDAJE', titulo: 'Hospitalización' },
-    { key: 'COMIDA', titulo: 'Alimentación y Dietas' },
-    { key: 'GRAVADOS_OTROS', titulo: 'Otros Bienes y Servicios Gravados' }
-  ];
+  const titulosPorCat = {
+    IMG_LAB: 'Estudios de Imagenología / Laboratorio',
+    ATENCION_CLINICA: 'Enfermería, Atención Clínica e Insumos Médico-Quirúrgicos Inherentes',
+    MEDICAMENTOS: 'Medicamentos Suministrados en Atención Clínica',
+    HOSPEDAJE: 'Hospitalización',
+    COMIDA: 'Alimentación y Dietas',
+    GRAVADOS_OTROS: 'Otros Bienes y Servicios Gravados'
+  };
+  const ordenCatAnexo = { IMG_LAB: 1, ATENCION_CLINICA: 2, MEDICAMENTOS: 3, GRAVADOS_OTROS: 4, HOSPEDAJE: 5, COMIDA: 6 };
+
+  const gruposPropiosMap = new Map();
+  for (const item of detallesEnriquecidos.filter((d) => !d.esTerceros && d.catFiscal !== 'HONORARIOS_TERCEROS')) {
+    const key = `${item.effKey}|${item.esGravado ? 'G' : 'E'}`;
+    if (!gruposPropiosMap.has(key)) gruposPropiosMap.set(key, []);
+    gruposPropiosMap.get(key).push(item);
+  }
+  const gruposPropios = Array.from(gruposPropiosMap.values()).sort((a, b) => {
+    const oa = ordenCatAnexo[a[0].catFiscal] || 99;
+    const ob = ordenCatAnexo[b[0].catFiscal] || 99;
+    if (oa !== ob) return oa - ob;
+    return Number(a[0].esGravado) - Number(b[0].esGravado);
+  });
 
   let subtotalPropioBs = 0;
   let subtotalPropioUsd = 0;
 
-  const cuerpoEspejoHtml = seccionesEspejo.map((sec) => {
-    const items = detallesEnriquecidos.filter((d) => d.catFiscal === sec.key);
-    if (!items.length) return '';
+  const cuerpoEspejoHtml = gruposPropios.map((items) => {
+    const ref = items[0];
+    const tituloSub = String(ref.effEtiqueta || '').trim()
+      || (ref.effCatNombre && ref.catFiscal !== 'ATENCION_CLINICA' ? ref.effCatNombre : null)
+      || titulosPorCat[ref.catFiscal]
+      || ref.effCatNombre
+      || 'Servicios Clínicos';
 
     let secBs = 0;
     let secUsd = 0;
     const rows = items.map((d) => {
       secBs = round2(secBs + d.montoBs);
       secUsd = round2(secUsd + d.subtotalUSD);
+      const etiquetaItem = d.codigoProd ? `[${d.codigoProd}] ${d.descripcion}` : d.descripcion;
       return `
         <tr>
-          <td>${esc(d.descripcion)}</td>
+          <td>${esc(etiquetaItem)}</td>
           <td class="cen">${esc(d.unidad)}</td>
           <td class="cen">${d.cantidad}</td>
           <td class="num">${fmtBs(d.precioUnitarioBs)} Bs.</td>
@@ -601,32 +761,34 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
     subtotalPropioUsd = round2(subtotalPropioUsd + secUsd);
 
     return `
-      <tr class="sec-titulo"><td colspan="6">${sec.titulo}</td></tr>
+      <tr class="sec-titulo"><td colspan="6">${esc(tituloSub)}</td></tr>
       ${rows}
       <tr class="sec-total">
-        <td colspan="4" class="num">Subtotal ${sec.titulo}:</td>
+        <td colspan="4" class="num">Subtotal ${esc(tituloSub)}:</td>
         <td class="num ref-usd">$ ${fmt2(secUsd)}</td>
         <td class="num">${fmtBs(secBs)} Bs.</td>
       </tr>`;
   }).join('');
 
-  const honorarios = detallesEnriquecidos.filter((d) => d.catFiscal === 'HONORARIOS_TERCEROS');
+  const honorarios = detallesEnriquecidos.filter((d) => d.esTerceros || d.catFiscal === 'HONORARIOS_TERCEROS');
   let subtotalHonBs = 0;
   let subtotalHonUsd = 0;
   const honorariosRows = honorarios.map((h) => {
     subtotalHonBs = round2(subtotalHonBs + h.montoBs);
     subtotalHonUsd = round2(subtotalHonUsd + h.subtotalUSD);
+    const etiquetaHon = h.codigoProd ? `[${h.codigoProd}] ${h.descripcion}` : h.descripcion;
+    const medSub = formatearSubtituloMedico(h.descripcion, h.medicoNombre, h.medicoRif, h.medicoEspecialidad);
     return `
       <tr>
         <td>
-          ${esc(h.descripcion)}
-          ${h.medicoNombre ? `<span class="medico-sub">${esc(h.medicoNombre)}${h.medicoRif ? ' · RIF: ' + esc(h.medicoRif) : ''}${h.medicoEspecialidad ? ' · ' + esc(h.medicoEspecialidad) : ''}</span>` : ''}
+          ${esc(etiquetaHon)}
+          ${medSub ? `<span class="medico-sub">${medSub}</span>` : ''}
         </td>
         <td class="cen">${esc(h.unidad)}</td>
         <td class="cen">${h.cantidad}</td>
         <td class="num">${fmtBs(h.precioUnitarioBs)} Bs.</td>
         <td class="num ref-usd">$ ${fmt2(h.subtotalUSD)}</td>
-        <td class="num">${fmtBs(h.montoBs)} Bs.</td>
+        <td class="num">${fmtBs(h.montoBs)} Bs.${h.esExento ? ' (E)' : ''}</td>
       </tr>`;
   }).join('');
 
@@ -642,11 +804,11 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
     <html>
       <head>
         <meta charset="utf-8" />
-        <title>Anexo No Fiscal — Soporte N° ${esc(doc.numeroFactura || '')}</title>
+        <title>Anexo No Fiscal — Factura N° ${esc(doc.numeroFactura || '')}</title>
         <style>
-          @page { size: letter; margin: 12mm; }
+          @page { size: letter; margin: 0; }
           body { font-family: Arial, "Helvetica Neue", Helvetica, sans-serif; font-size: 9.5px; line-height: 1.35; color: #111; margin: 0; }
-          .pagina-anexo { position: relative; }
+          .pagina-anexo { position: relative; padding: 12mm 14mm; box-sizing: border-box; }
           .watermark-anulado { position: fixed; top: 45%; left: 50%; transform: translate(-50%, -50%) rotate(-32deg); font-size: 76px; font-weight: bold; color: rgba(220, 38, 38, 0.22); border: 6px solid rgba(220, 38, 38, 0.22); padding: 10px 28px; letter-spacing: 6px; text-align: center; pointer-events: none; z-index: 99; }
           .watermark-sub { font-size: 14px; letter-spacing: 0.5px; margin-top: 4px; }
           .banner-nofiscal { border: 2px solid #111; background: #f8fafc; padding: 8px 12px; text-align: center; margin-bottom: 8px; }
@@ -681,7 +843,7 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
 
           <div class="bloque-vinculo">
             <div class="fila-vinculo">
-              <span><b>Anexo a Documento Fiscal Soporte N°:</b> ${esc(doc.numeroFactura || '')}</span>
+              <span><b>Anexo a Factura Fiscal N°:</b> ${esc(doc.numeroFactura || '')}</span>
               <span><b>N° Control Preimpreso:</b> ${esc(doc.numeroControl || 'DIGITAL')}</span>
               <span><b>Fecha:</b> ${fechaEmision}</span>
             </div>
@@ -713,7 +875,7 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
 
           ${honorarios.length > 0 ? `
           <div class="bloque-conciliacion">
-            <div class="titulo-conc">Referencia de Conciliación con Documento Fiscal Soporte (Honorarios por Cuenta de Terceros)</div>
+            <div class="titulo-conc">REFERENCIA DE CONCILIACIÓN CON FACTURA FISCAL (HONORARIOS POR CUENTA DE TERCEROS)</div>
             <table>
               <thead>
                 <tr>
@@ -764,8 +926,8 @@ export const imprimirAnexoNoFiscal = (documento) => {
   imprimirHtmlEnIframe(html);
 };
 
-export const obtenerYImprimirDocumentoClinico = async ({ API_URL, headers, empresaId, ventaId, tipo = 'factura' }) => {
-  const res = await fetch(`${API_URL}/Ventas/${ventaId}/documento-clinico?empresaId=${empresaId}`, {
+export const obtenerYImprimirDocumentoClinico = async ({ API_URL, headers, empresaId, ventaId, tipo = 'factura', forzarResumen = false }) => {
+  const res = await fetch(`${API_URL}/Ventas/${ventaId}/documento-clinico?empresaId=${empresaId}&forzarResumen=${forzarResumen ? 'true' : 'false'}`, {
     headers: typeof headers === 'function' ? headers() : headers
   });
   if (!res.ok) {

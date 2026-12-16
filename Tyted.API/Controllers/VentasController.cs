@@ -299,7 +299,10 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("{id}/documento-clinico")]
-        public async Task<ActionResult<DocumentoClinicoDto>> GetDocumentoClinico(int id, [FromQuery] int empresaId)
+        public async Task<ActionResult<DocumentoClinicoDto>> GetDocumentoClinico(
+            int id,
+            [FromQuery] int empresaId,
+            [FromQuery] bool forzarResumen = false)
         {
             if (empresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
@@ -331,6 +334,29 @@ namespace Tyted.API.Controllers
                     .ToDictionaryAsync(m => m.Id)
                 : new Dictionary<int, Medico>();
 
+            var codigosProd = venta.Detalles
+                .Where(d => !string.IsNullOrWhiteSpace(d.CodigoProd))
+                .Select(d => d.CodigoProd.Trim())
+                .Distinct()
+                .ToList();
+
+            var productosList = codigosProd.Count > 0
+                ? await _context.Productos
+                    .AsNoTracking()
+                    .Include(p => p.Categoria)
+                    .Where(p => p.EmpresaId == empresaId && codigosProd.Contains(p.CodigoProd))
+                    .ToListAsync()
+                : new List<Producto>();
+
+            var productosMap = productosList
+                .GroupBy(p => p.CodigoProd.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var categoriasMap = await _context.Categorias
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId)
+                .ToDictionaryAsync(c => c.IdCategoria);
+
             var bancosIds = venta.Pagos
                 .Where(p => p.CuentaBancariaId.HasValue && p.CuentaBancariaId.Value > 0)
                 .Select(p => p.CuentaBancariaId!.Value)
@@ -361,6 +387,14 @@ namespace Tyted.API.Controllers
                 ? medTrat.NombreCompleto
                 : null;
 
+            string? snapshotJson = venta.SnapshotFiscalJson;
+            if (string.IsNullOrWhiteSpace(snapshotJson) && (venta.EmisionResumidaClinica || forzarResumen))
+            {
+                var snapshotReconstruido = await _ventaService.ConstruirSnapshotFiscalClinicoAsync(
+                    venta, productosMap, categoriasMap, medicosMap);
+                snapshotJson = System.Text.Json.JsonSerializer.Serialize(snapshotReconstruido);
+            }
+
             var dto = new DocumentoClinicoDto
             {
                 VentaId = venta.VentaId,
@@ -371,8 +405,8 @@ namespace Tyted.API.Controllers
                 TasaDeCambio = venta.TasaDeCambio,
                 IsAnulada = venta.IsAnulada,
                 ObservacionAnulacion = venta.ObservacionAnulacion,
-                EmisionResumidaClinica = venta.EmisionResumidaClinica,
-                SnapshotFiscalJson = venta.SnapshotFiscalJson,
+                EmisionResumidaClinica = venta.EmisionResumidaClinica || forzarResumen,
+                SnapshotFiscalJson = snapshotJson,
                 SubtotalMonedaBase = venta.SubtotalMonedaBase,
                 IvaMonedaBase = venta.IvaMonedaBase,
                 TotalMonedaBase = venta.TotalMonedaBase,
@@ -414,21 +448,55 @@ namespace Tyted.API.Controllers
                     .OrderBy(d => d.IdDetalle)
                     .Select(d =>
                     {
+                        var codigoLimpio = (d.CodigoProd ?? string.Empty).Trim();
+                        var prod = !string.IsNullOrWhiteSpace(codigoLimpio) && productosMap.TryGetValue(codigoLimpio, out var pFound)
+                            ? pFound
+                            : null;
+                        Categoria? catProd = prod?.Categoria;
+                        if (catProd == null && prod != null && categoriasMap.TryGetValue(prod.IdCategoria, out var catFound))
+                            catProd = catFound;
+
                         var med = d.MedicoId.HasValue && medicosMap.TryGetValue(d.MedicoId.Value, out var m) ? m : null;
-                        var (catDef, descDef) = ClasificacionFiscalClinicaHelper.Resolver(
-                            d.CategoriaFiscalClinica,
-                            d.EsInsumoDescartable,
-                            d.NaturalezaItem,
-                            d.TasaIVA,
-                            d.EsCuentaDeTerceros || !string.Equals(d.NaturalezaItem, "PRODUCTO", StringComparison.OrdinalIgnoreCase));
+                        var esTerceros = d.EsCuentaDeTerceros
+                            || string.Equals(d.NaturalezaItem, "HONORARIO", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(prod?.NaturalezaItem, "HONORARIO", StringComparison.OrdinalIgnoreCase);
+
+                        var heredaDescartable = (catProd?.EsInsumoDescartable ?? false)
+                            || string.Equals(catProd?.ModoImpresionFiscal, "INTEGRADO_A_SERVICIO", StringComparison.OrdinalIgnoreCase);
+
+                        var (catDef, descDef) = esTerceros
+                            ? ("HONORARIOS_TERCEROS", false)
+                            : ClasificacionFiscalClinicaHelper.Resolver(
+                                d.CategoriaFiscalClinica ?? prod?.CategoriaFiscalClinica,
+                                d.EsInsumoDescartable || (prod?.EsInsumoDescartable ?? false) || heredaDescartable,
+                                d.NaturalezaItem ?? prod?.NaturalezaItem,
+                                d.TasaIVA,
+                                esTerceros || !string.Equals(d.NaturalezaItem ?? prod?.NaturalezaItem, "PRODUCTO", StringComparison.OrdinalIgnoreCase));
+
+                        var snapLimpio = (d.DescripcionSnapshot ?? string.Empty).Trim();
+                        var fiscalLimpio = (d.DescripcionFiscal ?? string.Empty).Trim();
+                        var prodDescLimpia = (prod?.Descripcion ?? string.Empty).Trim();
+                        string descReal;
+                        if (!string.IsNullOrWhiteSpace(snapLimpio) && !string.Equals(snapLimpio, codigoLimpio, StringComparison.OrdinalIgnoreCase))
+                            descReal = snapLimpio;
+                        else if (!string.IsNullOrWhiteSpace(prodDescLimpia))
+                            descReal = prodDescLimpia;
+                        else if (!string.IsNullOrWhiteSpace(fiscalLimpio) && !string.Equals(fiscalLimpio, codigoLimpio, StringComparison.OrdinalIgnoreCase))
+                            descReal = fiscalLimpio;
+                        else
+                            descReal = !string.IsNullOrWhiteSpace(codigoLimpio) ? codigoLimpio : "Ítem";
+
+                        var modoImp = esTerceros
+                            ? "DETALLADO"
+                            : (string.IsNullOrWhiteSpace(catProd?.ModoImpresionFiscal) ? "AGRUPADO_CATEGORIA" : catProd!.ModoImpresionFiscal);
+
                         return new DocumentoClinicoDetalleDto
                         {
                             IdDetalle = d.IdDetalle,
                             CodigoProd = d.CodigoProd,
                             IdProductoUnidad = d.IdProductoUnidad,
-                            DescripcionSnapshot = !string.IsNullOrWhiteSpace(d.DescripcionSnapshot)
-                                ? d.DescripcionSnapshot!
-                                : (!string.IsNullOrWhiteSpace(d.DescripcionFiscal) ? d.DescripcionFiscal! : (d.CodigoProd ?? "Ítem")),
+                            Descripcion = descReal,
+                            DescripcionSnapshot = descReal,
                             NombreUnidad = d.NombreUnidad,
                             Cantidad = d.Cantidad,
                             TasaIVA = d.TasaIVA,
@@ -441,8 +509,13 @@ namespace Tyted.API.Controllers
                             TotalLineaMonedaExt = d.TotalLineaMonedaExt,
                             NaturalezaItem = d.NaturalezaItem,
                             CategoriaFiscalClinica = catDef,
+                            CategoriaId = catProd?.IdCategoria ?? prod?.IdCategoria,
+                            CategoriaNombre = catProd?.Nombre,
+                            ModoImpresionFiscal = modoImp,
+                            EtiquetaFiscalResumen = catProd?.EtiquetaFiscalResumen,
+                            CategoriaPadreFiscalId = catProd?.CategoriaPadreFiscalId,
                             EsInsumoDescartable = descDef,
-                            EsCuentaDeTerceros = d.EsCuentaDeTerceros,
+                            EsCuentaDeTerceros = esTerceros,
                             MedicoId = d.MedicoId,
                             MedicoNombre = d.MedicoNombre ?? med?.NombreCompleto,
                             MedicoRif = d.MedicoRif ?? med?.Rif,
