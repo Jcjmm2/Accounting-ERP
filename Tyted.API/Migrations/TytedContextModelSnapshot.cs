@@ -2807,6 +2807,10 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("CategoriaFiscalClinica")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<string>("CodigoBarras")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -2833,6 +2837,9 @@ namespace Tyted.API.Migrations
 
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("EsInsumoDescartable")
+                        .HasColumnType("boolean");
 
                     b.Property<bool>("EsServicio")
                         .HasColumnType("boolean");
@@ -3640,6 +3647,9 @@ namespace Tyted.API.Migrations
                     b.Property<int?>("CuentaCajaId")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("EmisionResumidaClinica")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
@@ -3726,6 +3736,9 @@ namespace Tyted.API.Migrations
 
                     b.Property<int?>("PlanCasheaId")
                         .HasColumnType("integer");
+
+                    b.Property<string>("SnapshotFiscalJson")
+                        .HasColumnType("text");
 
                     b.Property<decimal>("SubtotalMonedaBase")
                         .HasColumnType("decimal(18, 4)");
@@ -3833,6 +3846,10 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("Cantidad")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<string>("CategoriaFiscalClinica")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<string>("CodigoProd")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -3847,7 +3864,14 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<string>("DescripcionSnapshot")
+                        .HasMaxLength(510)
+                        .HasColumnType("character varying(510)");
+
                     b.Property<bool>("EsCuentaDeTerceros")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("EsInsumoDescartable")
                         .HasColumnType("boolean");
 
                     b.Property<int?>("IdProductoUnidad")

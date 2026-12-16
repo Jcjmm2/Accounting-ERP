@@ -1,6 +1,7 @@
 import { useState, useContext, useEffect, useCallback, useRef } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
+import { obtenerYImprimirDocumentoClinico } from '../../Utils/impresionClinica';
 import {
   estructuraLibroVentas,
   exportarLibroPdf,
@@ -131,9 +132,15 @@ const guiaCuentasBase = (texto) => {
 // filtra el libro y preselecciona el periodo de las nuevas altas.
 // ---------------------------------------------------------------------------
 export default function RegistroVentasFiscal() {
-  const { empresaActiva, periodoActivo, tasa, periodos, user, rolEnEmpresaActiva } = useContext(ConfigContext);
+  const { empresaActiva, periodoActivo, tasa, periodos, user, rolEnEmpresaActiva, API_URL } = useContext(ConfigContext);
   const periodoInicialAlta = periodoSeleccionadoParaAlta(periodos, periodoActivo);
   const esPerfilContable = String(empresaActiva?.tipoPerfil || 'CONTABLE').toUpperCase() === 'CONTABLE';
+  const esClinica = String(empresaActiva?.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA';
+  const apiBaseClinica = API_URL || (import.meta.env.VITE_API_URL || 'http://localhost:5077/api').replace(/\/$/, '');
+  const headersClinica = () => {
+    const t = localStorage.getItem('token') || sessionStorage.getItem('token');
+    return { 'Content-Type': 'application/json', ...(t ? { Authorization: `Bearer ${t}` } : {}) };
+  };
   const rolUsuario = String(rolEnEmpresaActiva || user?.rol || '').trim().toLowerCase();
   const esContadorOAdminSistema = ['contador', 'administradorsistema', 'superadmin'].includes(rolUsuario);
   const puedeGestionarFacturaManual = esPerfilContable || esContadorOAdminSistema;
@@ -2408,6 +2415,26 @@ export default function RegistroVentasFiscal() {
                               >
                                 {procesandoId === v.ventaId ? '⏳' : '🧾'}
                               </button>
+                              {esClinica && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => obtenerYImprimirDocumentoClinico({ API_URL: apiBaseClinica, headers: headersClinica, empresaId, ventaId: v.ventaId, tipo: 'factura' })}
+                                    title="Reimprimir Factura Fiscal Clínica"
+                                    style={{ background: '#0f766e', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 7px', cursor: 'pointer', marginLeft: '6px', fontSize: '0.73rem', fontWeight: 'bold' }}
+                                  >
+                                    🖨️
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => obtenerYImprimirDocumentoClinico({ API_URL: apiBaseClinica, headers: headersClinica, empresaId, ventaId: v.ventaId, tipo: 'anexo' })}
+                                    title="Imprimir Anexo No Fiscal Vinculado (Hoja Blanca)"
+                                    style={{ background: '#0369a1', color: '#fff', border: 'none', borderRadius: '5px', padding: '5px 7px', cursor: 'pointer', marginLeft: '4px', fontSize: '0.73rem', fontWeight: 'bold' }}
+                                  >
+                                    📄 Anexo
+                                  </button>
+                                </>
+                              )}
                             </>
                           )}
                         </td>

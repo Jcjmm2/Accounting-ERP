@@ -74,6 +74,12 @@ namespace Tyted.API.Models
         /// <summary>True cuando la factura incluye honorarios por cuenta de terceros.</summary>
         public bool ContieneTerceros { get; set; } = false;
 
+        /// <summary>True cuando se emitió como Factura Resumida por categorías + Anexo No Fiscal (ERP Clínica).</summary>
+        public bool EmisionResumidaClinica { get; set; } = false;
+
+        /// <summary>Snapshot JSON inmutable de las líneas fiscales resumidas emitidas.</summary>
+        public string? SnapshotFiscalJson { get; set; }
+
         /// <summary>Formato de emisión: "FORMA_LIBRE" obligatorio cuando ContieneTerceros (prohíbe máquina fiscal).</summary>
         [StringLength(20)]
         public string FormatoEmision { get; set; } = "FORMA_LIBRE";
