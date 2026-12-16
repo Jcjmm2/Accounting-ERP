@@ -11,6 +11,29 @@ const NATURALEZAS = [
   { valor: 'COMIDA', etiqueta: 'Alimentación', color: '#f59e0b' }
 ];
 
+const CATEGORIAS_FISCALES_CLINICA = [
+  { valor: 'IMG_LAB', etiqueta: 'Imagenología / Laboratorio (Exento)' },
+  { valor: 'ATENCION_CLINICA', etiqueta: 'Atención Clínica / Enfermería / Insumos Inherentes (Exento)' },
+  { valor: 'MEDICAMENTOS', etiqueta: 'Medicamentos (Exento)' },
+  { valor: 'HOSPEDAJE', etiqueta: 'Hospitalización / Habitación (Exento)' },
+  { valor: 'COMIDA', etiqueta: 'Alimentación / Dietas' },
+  { valor: 'HONORARIOS_TERCEROS', etiqueta: 'Honorarios Médicos Terceros Art. 10 LIVA (Exento)' },
+  { valor: 'GRAVADOS_OTROS', etiqueta: 'Bienes / Servicios Gravados (IVA 16%)' }
+];
+
+const sugerirClasificacionFiscal = (naturaleza, idTasaIvaVal, tasasLista = []) => {
+  const nat = String(naturaleza || 'PRODUCTO').toUpperCase();
+  const tasaObj = tasasLista.find((t) => String(t.idTasaIVA) === String(idTasaIvaVal));
+  const pctIva = Number(tasaObj?.porcentaje ?? 0);
+
+  if (nat === 'HONORARIO') return { categoriaFiscalClinica: 'HONORARIOS_TERCEROS', esInsumoDescartable: false };
+  if (nat === 'HOSPEDAJE') return { categoriaFiscalClinica: 'HOSPEDAJE', esInsumoDescartable: false };
+  if (nat === 'COMIDA') return { categoriaFiscalClinica: 'COMIDA', esInsumoDescartable: false };
+  if (pctIva > 0) return { categoriaFiscalClinica: 'GRAVADOS_OTROS', esInsumoDescartable: false };
+  if (nat === 'PRODUCTO') return { categoriaFiscalClinica: 'ATENCION_CLINICA', esInsumoDescartable: true };
+  return { categoriaFiscalClinica: 'ATENCION_CLINICA', esInsumoDescartable: false };
+};
+
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
 const fmt = (v, dec = 2) => Number(v ?? 0).toLocaleString('es-VE', {
@@ -127,7 +150,9 @@ const Productos = () => {
     controlaInventario: true,
     conceptoOperacionalId: '',
     costoServicioBase: 0,
-    porcentajeMargenDefecto: 0
+    porcentajeMargenDefecto: 0,
+    categoriaFiscalClinica: 'ATENCION_CLINICA',
+    esInsumoDescartable: true
   }), [tasasIva]);
 
   const [productoForm, setProductoForm] = useState(() => crearFormVacio([]));
@@ -374,6 +399,10 @@ const Productos = () => {
       conceptoOperacionalId: p.conceptoOperacionalId ?? p.ConceptoOperacionalId ?? '',
       costoServicioBase: Number(p.costoServicioBase ?? p.CostoServicioBase ?? 0),
       porcentajeMargenDefecto: Number(p.porcentajeMargenDefecto ?? p.PorcentajeMargenDefecto ?? 0),
+      categoriaFiscalClinica: p.categoriaFiscalClinica
+        || p.CategoriaFiscalClinica
+        || sugerirClasificacionFiscal(naturaleza, p.idTasaIVA ?? tasasIva[0]?.idTasaIVA, tasasIva).categoriaFiscalClinica,
+      esInsumoDescartable: Boolean(p.esInsumoDescartable ?? p.EsInsumoDescartable),
       isNew: false,
       unidades: listaUnidades.map((u) => ({
         idProductoUnidad: u.idProductoUnidad,
@@ -553,6 +582,12 @@ const Productos = () => {
         conceptoOperacionalId: productoForm.conceptoOperacionalId ? parseInt(productoForm.conceptoOperacionalId, 10) : null,
         costoServicioBase: parseFloat(productoForm.costoServicioBase || 0),
         porcentajeMargenDefecto: parseFloat(productoForm.porcentajeMargenDefecto || 0),
+        categoriaFiscalClinica: productoForm.categoriaFiscalClinica || 'ATENCION_CLINICA',
+        esInsumoDescartable: Boolean(
+          productoForm.categoriaFiscalClinica === 'ATENCION_CLINICA'
+          && productoForm.naturalezaItem === 'PRODUCTO'
+          && productoForm.esInsumoDescartable
+        ),
         unidades: productoForm.unidades.map((u) => ({
           idProductoUnidad: parseInt(u.idProductoUnidad || 0, 10),
           idUnidad: parseInt(u.idUnidad, 10),
@@ -1341,7 +1376,23 @@ const Productos = () => {
                 <label style={labelStyle}>Tasa IVA *</label>
                 <select
                   value={productoForm.idTasaIVA}
-                  onChange={(e) => setProductoForm({ ...productoForm, idTasaIVA: e.target.value })}
+                  onChange={(e) => {
+                    const nuevaTasaId = e.target.value;
+                    setProductoForm((prev) => {
+                      const sugerida = sugerirClasificacionFiscal(prev.naturalezaItem, nuevaTasaId, tasasIva);
+                      const tasaObj = tasasIva.find((t) => String(t.idTasaIVA) === String(nuevaTasaId));
+                      const esGravada = Number(tasaObj?.porcentaje ?? 0) > 0;
+                      const catNext = prev.naturalezaItem === 'HONORARIO'
+                        ? 'HONORARIOS_TERCEROS'
+                        : (esGravada && prev.naturalezaItem !== 'COMIDA' ? 'GRAVADOS_OTROS' : sugerida.categoriaFiscalClinica);
+                      return {
+                        ...prev,
+                        idTasaIVA: nuevaTasaId,
+                        categoriaFiscalClinica: catNext,
+                        esInsumoDescartable: catNext === 'ATENCION_CLINICA' && prev.naturalezaItem === 'PRODUCTO' ? prev.esInsumoDescartable : false
+                      };
+                    });
+                  }}
                   style={inputStyle}
                 >
                   <option value="">Seleccione…</option>
@@ -1371,12 +1422,15 @@ const Productos = () => {
                           conceptoId = '';
                         }
                       }
+                      const sugerida = sugerirClasificacionFiscal(naturaleza, prev.idTasaIVA, tasasIva);
                       return {
                         ...prev,
                         naturalezaItem: naturaleza,
                         controlaInventario: naturaleza === 'PRODUCTO',
                         tipoArt: naturaleza === 'PRODUCTO' ? 'Bien' : 'Servicio',
-                        conceptoOperacionalId: conceptoId
+                        conceptoOperacionalId: conceptoId,
+                        categoriaFiscalClinica: sugerida.categoriaFiscalClinica,
+                        esInsumoDescartable: sugerida.esInsumoDescartable
                       };
                     });
                   }}
@@ -1386,6 +1440,39 @@ const Productos = () => {
                     <option key={n.valor} value={n.valor}>{n.etiqueta}</option>
                   ))}
                 </select>
+              </div>
+
+              <div>
+                <label style={labelStyle}>Categoría Fiscal Clínica *</label>
+                <select
+                  value={productoForm.categoriaFiscalClinica || 'ATENCION_CLINICA'}
+                  disabled={productoForm.naturalezaItem === 'HONORARIO'}
+                  onChange={(e) => {
+                    const cat = e.target.value;
+                    setProductoForm((prev) => ({
+                      ...prev,
+                      categoriaFiscalClinica: cat,
+                      esInsumoDescartable: cat === 'ATENCION_CLINICA' && prev.naturalezaItem === 'PRODUCTO'
+                        ? prev.esInsumoDescartable
+                        : false
+                    }));
+                  }}
+                  style={inputStyle}
+                >
+                  {CATEGORIAS_FISCALES_CLINICA.map((c) => (
+                    <option key={c.valor} value={c.valor}>{c.etiqueta}</option>
+                  ))}
+                </select>
+                {productoForm.categoriaFiscalClinica === 'ATENCION_CLINICA' && productoForm.naturalezaItem === 'PRODUCTO' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', fontSize: '0.74rem', color: '#fcd34d', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(productoForm.esInsumoDescartable)}
+                      onChange={(e) => setProductoForm({ ...productoForm, esInsumoDescartable: e.target.checked })}
+                    />
+                    Insumo médico-quirúrgico descartable (accesorio a atención clínica)
+                  </label>
+                )}
               </div>
 
               <div>

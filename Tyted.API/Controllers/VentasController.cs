@@ -298,6 +298,163 @@ namespace Tyted.API.Controllers
             }
         }
 
+        [HttpGet("{id}/documento-clinico")]
+        public async Task<ActionResult<DocumentoClinicoDto>> GetDocumentoClinico(int id, [FromQuery] int empresaId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja", "AlmacenCompras");
+
+            var venta = await _context.Ventas
+                .AsNoTracking()
+                .Include(v => v.Cliente)
+                .Include(v => v.Detalles)
+                .Include(v => v.Pagos)
+                .FirstOrDefaultAsync(v => v.VentaId == id && v.EmpresaId == empresaId);
+
+            if (venta == null)
+                return NotFound(new { message = "Factura no encontrada en esta empresa." });
+
+            var medicoIds = venta.Detalles
+                .Where(d => d.MedicoId.HasValue && d.MedicoId.Value > 0)
+                .Select(d => d.MedicoId!.Value)
+                .ToList();
+            if (venta.MedicoTratanteId.HasValue && venta.MedicoTratanteId.Value > 0)
+                medicoIds.Add(venta.MedicoTratanteId.Value);
+
+            var medicosMap = medicoIds.Count > 0
+                ? await _context.Medicos
+                    .AsNoTracking()
+                    .Where(m => m.EmpresaId == empresaId && medicoIds.Contains(m.Id))
+                    .ToDictionaryAsync(m => m.Id)
+                : new Dictionary<int, Medico>();
+
+            var bancosIds = venta.Pagos
+                .Where(p => p.CuentaBancariaId.HasValue && p.CuentaBancariaId.Value > 0)
+                .Select(p => p.CuentaBancariaId!.Value)
+                .Distinct()
+                .ToList();
+
+            var bancosMap = bancosIds.Count > 0
+                ? await _context.CuentasBancarias
+                    .AsNoTracking()
+                    .Where(b => b.EmpresaId == empresaId && bancosIds.Contains(b.Id))
+                    .ToDictionaryAsync(b => b.Id, b => b.Banco)
+                : new Dictionary<int, string>();
+
+            var anticipos = await _context.VentasAnticiposAplicados
+                .AsNoTracking()
+                .Where(a => a.EmpresaId == empresaId && a.VentaId == venta.VentaId)
+                .OrderBy(a => a.Id)
+                .Select(a => new DocumentoClinicoAnticipoDto
+                {
+                    AnticipoPacienteId = a.AnticipoPacienteId,
+                    MontoUSD = a.MontoAplicadoUSD,
+                    MontoVES = a.MontoAplicadoVES
+                })
+                .ToListAsync();
+
+            var medicoTratanteNombre = venta.MedicoTratanteId.HasValue
+                && medicosMap.TryGetValue(venta.MedicoTratanteId.Value, out var medTrat)
+                ? medTrat.NombreCompleto
+                : null;
+
+            var dto = new DocumentoClinicoDto
+            {
+                VentaId = venta.VentaId,
+                EmpresaId = venta.EmpresaId,
+                NumeroFactura = venta.NumeroFactura,
+                NumeroControl = venta.NumeroControl,
+                FechaVenta = venta.FechaVenta,
+                TasaDeCambio = venta.TasaDeCambio,
+                IsAnulada = venta.IsAnulada,
+                ObservacionAnulacion = venta.ObservacionAnulacion,
+                EmisionResumidaClinica = venta.EmisionResumidaClinica,
+                SnapshotFiscalJson = venta.SnapshotFiscalJson,
+                SubtotalMonedaBase = venta.SubtotalMonedaBase,
+                IvaMonedaBase = venta.IvaMonedaBase,
+                TotalMonedaBase = venta.TotalMonedaBase,
+                SubtotalMonedaExt = venta.SubtotalMonedaExt,
+                IvaMonedaExt = venta.IvaMonedaExt,
+                TotalMonedaExt = venta.TotalMonedaExt,
+                EsCredito = venta.EsCredito,
+                EsVentaMixta = venta.EsVentaMixta,
+                EsVentaCashea = venta.EsVentaCashea,
+                FinanciadorTipo = venta.FinanciadorTipo,
+                NumeroOrdenCashea = venta.NumeroOrdenCashea,
+                MontoFinanciadoCasheaUSD = venta.MontoFinanciadoCasheaUSD,
+                PacienteId = venta.PacienteId,
+                Paciente = venta.Paciente,
+                CedulaHistoria = venta.CedulaHistoria,
+                MedicoTratanteId = venta.MedicoTratanteId,
+                MedicoTratanteNombre = medicoTratanteNombre,
+                NumeroCartaAval = venta.NumeroCartaAval,
+                Cliente = venta.Cliente != null ? new DocumentoClinicoClienteDto
+                {
+                    Id = venta.Cliente.Id,
+                    Nombre = venta.Cliente.Nombre,
+                    Rif = venta.Cliente.Rif,
+                    Direccion = venta.Cliente.Direccion,
+                    Telefono = venta.Cliente.Telefono
+                } : null,
+                Pagos = venta.Pagos.Select(p => new DocumentoClinicoPagoDto
+                {
+                    MetodoPago = p.MetodoPago,
+                    MontoMonedaBase = p.MontoMonedaBase,
+                    MontoMonedaExt = p.MontoMonedaExt,
+                    TasaDeCambio = p.TasaDeCambio,
+                    CuentaBancariaId = p.CuentaBancariaId,
+                    BancoNombre = p.CuentaBancariaId.HasValue && bancosMap.TryGetValue(p.CuentaBancariaId.Value, out var bNom) ? bNom : null,
+                    Referencia = p.Referencia
+                }).ToList(),
+                AplicacionesAnticipo = anticipos,
+                Detalles = venta.Detalles
+                    .OrderBy(d => d.IdDetalle)
+                    .Select(d =>
+                    {
+                        var med = d.MedicoId.HasValue && medicosMap.TryGetValue(d.MedicoId.Value, out var m) ? m : null;
+                        var (catDef, descDef) = ClasificacionFiscalClinicaHelper.Resolver(
+                            d.CategoriaFiscalClinica,
+                            d.EsInsumoDescartable,
+                            d.NaturalezaItem,
+                            d.TasaIVA,
+                            d.EsCuentaDeTerceros || !string.Equals(d.NaturalezaItem, "PRODUCTO", StringComparison.OrdinalIgnoreCase));
+                        return new DocumentoClinicoDetalleDto
+                        {
+                            IdDetalle = d.IdDetalle,
+                            CodigoProd = d.CodigoProd,
+                            IdProductoUnidad = d.IdProductoUnidad,
+                            DescripcionSnapshot = !string.IsNullOrWhiteSpace(d.DescripcionSnapshot)
+                                ? d.DescripcionSnapshot!
+                                : (!string.IsNullOrWhiteSpace(d.DescripcionFiscal) ? d.DescripcionFiscal! : (d.CodigoProd ?? "Ítem")),
+                            NombreUnidad = d.NombreUnidad,
+                            Cantidad = d.Cantidad,
+                            TasaIVA = d.TasaIVA,
+                            PrecioUnitarioMonedaBase = d.PrecioUnitarioMonedaBase,
+                            SubtotalLineaMonedaBase = d.SubtotalLineaMonedaBase,
+                            TotalLineaMonedaBase = d.TotalLineaMonedaBase,
+                            PrecioUnitarioMonedaExt = d.PrecioUnitarioMonedaExt,
+                            SubtotalLineaMonedaExt = d.SubtotalLineaMonedaExt,
+                            IvaLineaMonedaExt = d.IvaLineaMonedaExt,
+                            TotalLineaMonedaExt = d.TotalLineaMonedaExt,
+                            NaturalezaItem = d.NaturalezaItem,
+                            CategoriaFiscalClinica = catDef,
+                            EsInsumoDescartable = descDef,
+                            EsCuentaDeTerceros = d.EsCuentaDeTerceros,
+                            MedicoId = d.MedicoId,
+                            MedicoNombre = d.MedicoNombre ?? med?.NombreCompleto,
+                            MedicoRif = d.MedicoRif ?? med?.Rif,
+                            MedicoEspecialidad = med?.Especialidad
+                        };
+                    })
+                    .ToList()
+            };
+
+            return Ok(dto);
+        }
+
         [HttpPost("anular/{id}")]
         public async Task<IActionResult> AnularVenta(int id)
         {

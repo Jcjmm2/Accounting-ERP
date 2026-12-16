@@ -93,6 +93,14 @@ namespace Tyted.API.Models
         [StringLength(60)]
         public string? NumeroLote { get; set; }
 
+        [StringLength(40)]
+        public string? CategoriaFiscalClinica { get; set; }
+
+        public bool EsInsumoDescartable { get; set; } = false;
+
+        [StringLength(510)]
+        public string? DescripcionSnapshot { get; set; }
+
         // RELACIONES
         [ForeignKey("VentaId")]
         public virtual Venta? Venta { get; set; }

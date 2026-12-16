@@ -97,6 +97,11 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18, 4)")]
         public decimal PorcentajeMargenDefecto { get; set; } = 0m;
 
+        [StringLength(40)]
+        public string? CategoriaFiscalClinica { get; set; }
+
+        public bool EsInsumoDescartable { get; set; } = false;
+
         // Alias técnico existente conservado por compatibilidad con POS antiguo.
     }
 }

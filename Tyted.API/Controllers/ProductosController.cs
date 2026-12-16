@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Tyted.API.Services;
 
@@ -32,6 +33,7 @@ namespace Tyted.API.Controllers
             await _access.ValidarAccesoYRolAsync(User, empresaId,
                 "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
             var query = _context.Productos
+                .AsNoTracking()
                 .Include(p => p.Categoria)
                 .Include(p => p.TasaIVA)
                 .Include(p => p.UnidadesDeVenta)
@@ -42,7 +44,10 @@ namespace Tyted.API.Controllers
             if (soloInventariables)
                 query = query.Where(p => p.ControlaInventario && p.NaturalezaItem == "PRODUCTO");
 
-            return await query.ToListAsync();
+            var lista = await query.ToListAsync();
+            foreach (var p in lista)
+                AplicarClasificacionFiscalPorDefecto(p);
+            return lista;
         }
 
         // GET: api/Productos/5
@@ -54,12 +59,15 @@ namespace Tyted.API.Controllers
             await _access.ValidarAccesoYRolAsync(User, empresaId,
                 "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
             var producto = await _context.Productos
+                .AsNoTracking()
                 .Include(p => p.UnidadesDeVenta)
                 .Include(p => p.Categoria)
+                .Include(p => p.TasaIVA)
                 .FirstOrDefaultAsync(p => p.CodigoProd == id && p.EmpresaId == empresaId);
 
             if (producto == null) return NotFound();
 
+            AplicarClasificacionFiscalPorDefecto(producto);
             return producto;
         }
 
@@ -122,12 +130,29 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = "Una o más unidades de medida seleccionadas no existen en el catálogo." });
 
             var tasaIvaId = dto.IdTasaIVA;
-            if (tasaIvaId <= 0 || !await _context.TasasIVA.AnyAsync(t => t.IdTasaIVA == tasaIvaId))
+            var tasaIvaObj = tasaIvaId > 0
+                ? await _context.TasasIVA.AsNoTracking().FirstOrDefaultAsync(t => t.IdTasaIVA == tasaIvaId)
+                : null;
+            if (tasaIvaObj == null)
             {
-                tasaIvaId = await _context.TasasIVA.Select(t => t.IdTasaIVA).FirstOrDefaultAsync();
-                if (tasaIvaId <= 0)
+                tasaIvaObj = await _context.TasasIVA.AsNoTracking().FirstOrDefaultAsync();
+                if (tasaIvaObj == null)
                     return BadRequest(new { message = "Debe seleccionar una Tasa de IVA válida." });
+                tasaIvaId = tasaIvaObj.IdTasaIVA;
             }
+
+            if (!string.IsNullOrWhiteSpace(dto.CategoriaFiscalClinica)
+                && !ClasificacionFiscalClinicaHelper.EsCategoriaValida(dto.CategoriaFiscalClinica))
+            {
+                return BadRequest(new { message = "CategoriaFiscalClinica no válida." });
+            }
+
+            var (catFiscal, esDescartable) = ClasificacionFiscalClinicaHelper.Resolver(
+                dto.CategoriaFiscalClinica,
+                dto.EsInsumoDescartable,
+                naturaleza,
+                tasaIvaObj.Porcentaje,
+                naturaleza != "PRODUCTO");
 
             var codigoProv = dto.CodigoProv.GetValueOrDefault();
             if (codigoProv > 0)
@@ -178,7 +203,9 @@ namespace Tyted.API.Controllers
                 EsServicio = naturaleza != "PRODUCTO",
                 ConceptoOperacionalId = dto.ConceptoOperacionalId,
                 CostoServicioBase = dto.CostoServicioBase,
-                PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto
+                PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto,
+                CategoriaFiscalClinica = catFiscal,
+                EsInsumoDescartable = esDescartable
             };
 
             try
@@ -571,6 +598,26 @@ namespace Tyted.API.Controllers
                 producto.CostoServicioBase = dto.CostoServicioBase;
                 producto.PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto;
 
+                if (!string.IsNullOrWhiteSpace(dto.CategoriaFiscalClinica)
+                    && !ClasificacionFiscalClinicaHelper.EsCategoriaValida(dto.CategoriaFiscalClinica))
+                {
+                    return BadRequest(new { message = "CategoriaFiscalClinica no válida." });
+                }
+
+                var tasaPctAct = await _context.TasasIVA
+                    .AsNoTracking()
+                    .Where(t => t.IdTasaIVA == producto.IdTasaIVA)
+                    .Select(t => t.Porcentaje)
+                    .FirstOrDefaultAsync();
+                var (catFiscalAct, esDescartableAct) = ClasificacionFiscalClinicaHelper.Resolver(
+                    dto.CategoriaFiscalClinica ?? producto.CategoriaFiscalClinica,
+                    dto.EsInsumoDescartable ?? producto.EsInsumoDescartable,
+                    naturaleza,
+                    tasaPctAct,
+                    naturaleza != "PRODUCTO");
+                producto.CategoriaFiscalClinica = catFiscalAct;
+                producto.EsInsumoDescartable = esDescartableAct;
+
                 _context.Entry(producto).State = EntityState.Modified;
 
                 // 3. Tasa para precios
@@ -589,6 +636,20 @@ namespace Tyted.API.Controllers
                 var detalle = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
                 return BadRequest(new { message = "Error interno: " + detalle });
             }
+        }
+
+        private static void AplicarClasificacionFiscalPorDefecto(Producto p)
+        {
+            if (!string.IsNullOrWhiteSpace(p.CategoriaFiscalClinica)) return;
+            var pctIva = p.TasaIVA?.Porcentaje ?? 0m;
+            var (cat, desc) = ClasificacionFiscalClinicaHelper.Resolver(
+                p.CategoriaFiscalClinica,
+                p.EsInsumoDescartable,
+                p.NaturalezaItem,
+                pctIva,
+                p.EsServicio);
+            p.CategoriaFiscalClinica = cat;
+            p.EsInsumoDescartable = desc;
         }
 
         private async Task<string?> ValidarConceptoPorNaturalezaAsync(int empresaId, string naturaleza, int? conceptoOperacionalId)
@@ -740,6 +801,8 @@ namespace Tyted.API.Controllers
             public int? ConceptoOperacionalId { get; set; }
             public decimal CostoServicioBase { get; set; }
             public decimal PorcentajeMargenDefecto { get; set; }
+            public string? CategoriaFiscalClinica { get; set; }
+            public bool? EsInsumoDescartable { get; set; }
         }
 
         public class UnidadPrecioDto

@@ -47,6 +47,14 @@ namespace Tyted.API.Services
                 if (venta.Detalles == null || !venta.Detalles.Any())
                     throw new InvalidOperationException("No hay artículos en la venta.");
 
+                var empresa = await _context.Empresa
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Id == venta.EmpresaId);
+                var esEmpresaClinica = string.Equals(empresa?.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase);
+                var tasasIvaPorcentaje = await _context.TasasIVA
+                    .AsNoTracking()
+                    .ToDictionaryAsync(t => t.IdTasaIVA, t => t.Porcentaje);
+
                 foreach (var detalle in venta.Detalles)
                 {
                     // 1. Limpieza y búsqueda del producto
@@ -143,12 +151,59 @@ namespace Tyted.API.Services
                     detalle.TotalLineaMonedaBase = Math.Round(detalle.SubtotalLineaMonedaBase * (1 + factorIva), 4, MidpointRounding.AwayFromZero);
 
                     detalle.NaturalezaItem = producto.NaturalezaItem;
+                    detalle.DescripcionSnapshot = string.IsNullOrWhiteSpace(detalle.DescripcionSnapshot)
+                        ? producto.Descripcion
+                        : detalle.DescripcionSnapshot.Trim();
+                    var pctIvaDet = detalle.TasaIVA > 0m
+                        ? detalle.TasaIVA
+                        : (tasasIvaPorcentaje.TryGetValue(producto.IdTasaIVA, out var pctCat) ? pctCat : 0m);
+                    var esTercerosDet = detalle.EsCuentaDeTerceros
+                        || string.Equals(producto.NaturalezaItem, "HONORARIO", StringComparison.OrdinalIgnoreCase);
+                    detalle.EsCuentaDeTerceros = esTercerosDet;
+                    var (catFiscalDet, esDescDet) = esTercerosDet
+                        ? ("HONORARIOS_TERCEROS", false)
+                        : ClasificacionFiscalClinicaHelper.Resolver(
+                            detalle.CategoriaFiscalClinica ?? producto.CategoriaFiscalClinica,
+                            detalle.EsInsumoDescartable || producto.EsInsumoDescartable,
+                            producto.NaturalezaItem,
+                            pctIvaDet,
+                            producto.EsServicio);
+                    detalle.CategoriaFiscalClinica = catFiscalDet;
+                    detalle.EsInsumoDescartable = esDescDet;
+
                     detalle.CostoUnitarioMonedaBase = detalle.NaturalezaItem == "COMIDA"
                         ? detalle.CostoUnitarioMonedaBase
                         : producto.CostoUnitarioBase;
 
                     if (detalle.NaturalezaItem == "COMIDA" && detalle.CostoUnitarioMonedaBase == 0m)
                         detalle.CostoUnitarioMonedaBase = producto.CostoServicioBase;
+                }
+
+                // Candado de Accesoriedad Fiscal (Art. 18 num. 3 y Art. 19 num. 5 LIVA):
+                // Insumos médico-quirúrgicos descartables exentos (E) solo proceden si son
+                // accesorios a un servicio asistencial real o un honorario médico vinculados
+                // a un Paciente + Historia Clínica.
+                if (esEmpresaClinica)
+                {
+                    var tieneDescartablesExentos = venta.Detalles.Any(d => d.EsInsumoDescartable && d.TasaIVA <= 0m);
+                    if (tieneDescartablesExentos)
+                    {
+                        var tienePacienteEHistoria = venta.PacienteId.HasValue
+                            && venta.PacienteId.Value > 0
+                            && !string.IsNullOrWhiteSpace(venta.CedulaHistoria);
+                        var tieneServicioAsistencialOHonorario = venta.Detalles.Any(d =>
+                            d.EsCuentaDeTerceros
+                            || d.CategoriaFiscalClinica == "HONORARIOS_TERCEROS"
+                            || d.CategoriaFiscalClinica == "IMG_LAB"
+                            || d.CategoriaFiscalClinica == "HOSPEDAJE"
+                            || (d.CategoriaFiscalClinica == "ATENCION_CLINICA" && !d.EsInsumoDescartable));
+
+                        if (!tienePacienteEHistoria || !tieneServicioAsistencialOHonorario)
+                        {
+                            throw new InvalidOperationException(
+                                "Los insumos descartables solo pueden facturarse exentos (E) cuando son accesorios a un servicio clínico u honorario vinculado a Historia Clínica. Para venta directa por mostrador deben gravarse al 16% (GRAVADOS_OTROS).");
+                        }
+                    }
                 }
 
                 // --- TOTALES DE CABECERA ---
@@ -361,6 +416,12 @@ namespace Tyted.API.Services
                         venta.CuentaCajaId = ctaSesion.Value;
                 }
 
+                if (esEmpresaClinica && venta.EmisionResumidaClinica)
+                {
+                    var snapshot = await ConstruirSnapshotFiscalClinicoAsync(venta);
+                    venta.SnapshotFiscalJson = System.Text.Json.JsonSerializer.Serialize(snapshot);
+                }
+
                 _context.Ventas.Add(venta);
                 await ContabilizarVentaEnTransaccionAsync(venta, usuarioId);
 
@@ -567,6 +628,177 @@ namespace Tyted.API.Services
                 await transaction.RollbackAsync();
                 throw new Exception($"Error crítico al registrar la venta: {ex.Message}", ex);
             }
+        }
+
+        private async Task<SnapshotFiscalClinicoDto> ConstruirSnapshotFiscalClinicoAsync(Venta venta)
+        {
+            var medicoIds = venta.Detalles
+                .Where(d => d.MedicoId.HasValue && d.MedicoId.Value > 0)
+                .Select(d => d.MedicoId!.Value)
+                .Distinct()
+                .ToList();
+
+            var medicosMap = medicoIds.Count > 0
+                ? await _context.Medicos
+                    .AsNoTracking()
+                    .Where(m => m.EmpresaId == venta.EmpresaId && medicoIds.Contains(m.Id))
+                    .ToDictionaryAsync(m => m.Id)
+                : new Dictionary<int, Medico>();
+
+            var lineas = new List<LineaSnapshotFiscalDto>();
+            var detallesOrdenados = venta.Detalles.ToList();
+
+            var grupos = detallesOrdenados
+                .GroupBy(d => (
+                    Categoria: d.CategoriaFiscalClinica ?? "ATENCION_CLINICA",
+                    EsGravado: d.TasaIVA > 0m,
+                    d.EsCuentaDeTerceros));
+
+            var ordenCategoria = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["IMG_LAB"] = 1,
+                ["ATENCION_CLINICA"] = 2,
+                ["MEDICAMENTOS"] = 3,
+                ["GRAVADOS_OTROS"] = 4,
+                ["HOSPEDAJE"] = 5,
+                ["COMIDA"] = 6,
+                ["HONORARIOS_TERCEROS"] = 7
+            };
+
+            foreach (var grp in grupos.OrderBy(g => ordenCategoria.TryGetValue(g.Key.Categoria, out var ord) ? ord : 99).ThenBy(g => g.Key.EsGravado))
+            {
+                var cat = grp.Key.Categoria.ToUpperInvariant();
+                var esGravado = grp.Key.EsGravado;
+                var esExento = !esGravado;
+                var tasaIva = esGravado ? 16m : 0m;
+
+                if (cat == "IMG_LAB")
+                {
+                    foreach (var estudioGrp in grp.GroupBy(x => (Codigo: x.CodigoProd ?? x.DescripcionSnapshot ?? "IMG", Desc: x.DescripcionSnapshot ?? x.CodigoProd ?? "Estudio")))
+                    {
+                        var cant = estudioGrp.Sum(x => x.Cantidad);
+                        var subUsd = Math.Round(estudioGrp.Sum(x => x.SubtotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
+                        var montoBs = Math.Round(estudioGrp.Sum(x => x.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+                        var ivaBs = Math.Round(estudioGrp.Sum(x => x.IvaLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+                        lineas.Add(new LineaSnapshotFiscalDto
+                        {
+                            Seccion = "GASTOS CLÍNICOS",
+                            CategoriaFiscalClinica = cat,
+                            CodigoProd = estudioGrp.Key.Codigo,
+                            Descripcion = estudioGrp.Key.Desc,
+                            Cantidad = cant,
+                            PrecioUnitarioUSD = cant > 0m ? Math.Round(subUsd / cant, 2, MidpointRounding.AwayFromZero) : subUsd,
+                            SubtotalUSD = subUsd,
+                            PrecioUnitarioBs = cant > 0m ? Math.Round(montoBs / cant, 2, MidpointRounding.AwayFromZero) : montoBs,
+                            MontoBs = montoBs,
+                            IvaBs = ivaBs,
+                            TasaIVA = tasaIva,
+                            EsExento = esExento,
+                            EsCuentaDeTerceros = false
+                        });
+                    }
+                }
+                else if (cat == "ATENCION_CLINICA" || cat == "MEDICAMENTOS")
+                {
+                    var subUsd = Math.Round(grp.Sum(x => x.SubtotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
+                    var montoBs = Math.Round(grp.Sum(x => x.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+                    var ivaBs = Math.Round(grp.Sum(x => x.IvaLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+                    var textoLegal = cat == "ATENCION_CLINICA"
+                        ? $"Servicio de Enfermería y Atención Clínica Integral (Incluye insumos médico-quirúrgicos inherentes al procedimiento, según Anexo No Fiscal N° {venta.NumeroFactura})"
+                        : $"Suministro de Medicamentos en Atención Clínica (Según Anexo No Fiscal N° {venta.NumeroFactura})";
+
+                    lineas.Add(new LineaSnapshotFiscalDto
+                    {
+                        Seccion = "GASTOS CLÍNICOS",
+                        CategoriaFiscalClinica = cat,
+                        Descripcion = textoLegal,
+                        Cantidad = 1m,
+                        PrecioUnitarioUSD = subUsd,
+                        SubtotalUSD = subUsd,
+                        PrecioUnitarioBs = montoBs,
+                        MontoBs = montoBs,
+                        IvaBs = ivaBs,
+                        TasaIVA = tasaIva,
+                        EsExento = esExento,
+                        EsCuentaDeTerceros = false
+                    });
+                }
+                else if (cat == "HONORARIOS_TERCEROS")
+                {
+                    // PROHIBIDO AGRUPAR honorarios médicos (Art. 10 LIVA)
+                    foreach (var d in grp)
+                    {
+                        Medico? med = d.MedicoId.HasValue && medicosMap.TryGetValue(d.MedicoId.Value, out var m) ? m : null;
+                        var subUsd = Math.Round(d.SubtotalLineaMonedaBase, 2, MidpointRounding.AwayFromZero);
+                        var montoBs = Math.Round(d.SubtotalLineaMonedaExt, 2, MidpointRounding.AwayFromZero);
+                        lineas.Add(new LineaSnapshotFiscalDto
+                        {
+                            Seccion = "HONORARIOS PROFESIONALES",
+                            CategoriaFiscalClinica = cat,
+                            CodigoProd = d.CodigoProd,
+                            Descripcion = d.DescripcionSnapshot ?? d.CodigoProd ?? "Honorario Médico",
+                            Cantidad = d.Cantidad,
+                            PrecioUnitarioUSD = d.PrecioUnitarioMonedaBase,
+                            SubtotalUSD = subUsd,
+                            PrecioUnitarioBs = d.PrecioUnitarioMonedaExt,
+                            MontoBs = montoBs,
+                            IvaBs = Math.Round(d.IvaLineaMonedaExt, 2, MidpointRounding.AwayFromZero),
+                            TasaIVA = d.TasaIVA,
+                            EsExento = d.TasaIVA <= 0m,
+                            EsCuentaDeTerceros = true,
+                            MedicoId = d.MedicoId,
+                            MedicoNombre = d.MedicoNombre ?? med?.NombreCompleto,
+                            MedicoRif = d.MedicoRif ?? med?.Rif,
+                            MedicoEspecialidad = med?.Especialidad
+                        });
+                    }
+                }
+                else
+                {
+                    var secNombre = cat == "HOSPEDAJE"
+                        ? "HOSPITALIZACIÓN"
+                        : (cat == "COMIDA" ? "ALIMENTACIÓN Y DIETAS" : "GASTOS CLÍNICOS");
+                    foreach (var d in grp)
+                    {
+                        var subUsd = Math.Round(d.SubtotalLineaMonedaBase, 2, MidpointRounding.AwayFromZero);
+                        var montoBs = Math.Round(d.SubtotalLineaMonedaExt, 2, MidpointRounding.AwayFromZero);
+                        lineas.Add(new LineaSnapshotFiscalDto
+                        {
+                            Seccion = secNombre,
+                            CategoriaFiscalClinica = cat,
+                            CodigoProd = d.CodigoProd,
+                            Descripcion = d.DescripcionSnapshot ?? d.CodigoProd ?? "Ítem",
+                            Cantidad = d.Cantidad,
+                            PrecioUnitarioUSD = d.PrecioUnitarioMonedaBase,
+                            SubtotalUSD = subUsd,
+                            PrecioUnitarioBs = d.PrecioUnitarioMonedaExt,
+                            MontoBs = montoBs,
+                            IvaBs = Math.Round(d.IvaLineaMonedaExt, 2, MidpointRounding.AwayFromZero),
+                            TasaIVA = d.TasaIVA,
+                            EsExento = d.TasaIVA <= 0m,
+                            EsCuentaDeTerceros = d.EsCuentaDeTerceros
+                        });
+                    }
+                }
+            }
+
+            var exentoBs = Math.Round(venta.Detalles.Where(d => d.TasaIVA <= 0m).Sum(d => d.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+            var gravadoBs = Math.Round(venta.Detalles.Where(d => d.TasaIVA > 0m).Sum(d => d.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
+
+            return new SnapshotFiscalClinicoDto
+            {
+                NumeroFactura = venta.NumeroFactura,
+                TasaDeCambio = venta.TasaDeCambio,
+                SubtotalExentoBs = exentoBs,
+                BaseGravadaBs = gravadoBs,
+                SubtotalBs = venta.SubtotalMonedaExt,
+                IvaBs = venta.IvaMonedaExt,
+                TotalBs = venta.TotalMonedaExt,
+                SubtotalUSD = venta.SubtotalMonedaBase,
+                IvaUSD = venta.IvaMonedaBase,
+                TotalUSD = venta.TotalMonedaBase,
+                Lineas = lineas
+            };
         }
 
         public async Task<IEnumerable<Venta>> ObtenerTodasAsync()
@@ -788,7 +1020,7 @@ namespace Tyted.API.Services
                     venta.Detalles.Clear();
                     venta.FormatoEmision = "FORMA_LIBRE";
 
-                    _context.Ventas.Add(venta);
+                _context.Ventas.Add(venta);
                     await _context.SaveChangesAsync();
                     await transaction.CommitAsync();
                     return venta;
