@@ -483,6 +483,8 @@ public class FacturacionClinicaResumidaTests
         Assert.True(detIns.EsInsumoDescartable);
         Assert.Equal("INTEGRADO_A_SERVICIO", detIns.ModoImpresionFiscal);
         Assert.Equal(11, detIns.CategoriaPadreFiscalId);
+        Assert.Equal("SERVICIOS CLINICOS", detIns.CategoriaPadreNombre);
+        Assert.Equal("Servicio de Enfermería y Atención Clínica Integral", detIns.CategoriaPadreEtiqueta);
 
         // 2) Honorario conserva concepto ("INFECTOLOGIA") separado de Especialidad ("Infectología")
         var detHon = docDto.Detalles.Single(d => d.CodigoProd == "HON-01");
@@ -499,5 +501,69 @@ public class FacturacionClinicaResumidaTests
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         Assert.Equal(6, snap.Lineas.Count);
         Assert.Equal(385843.45m, snap.Lineas.Sum(l => l.MontoBs));
+    }
+
+    [Fact]
+    public async Task AgrupadorClinico_RespetaNombreRealCategoria_CuandoEtiquetaResumenEsNula()
+    {
+        await using var context = CrearContexto();
+        var (clienteId, pacienteId, med1, _, _, _) = await SembrarClinicaAsync(context);
+        var controller = CrearVentasController(context);
+        const decimal tasa = 938.4037m;
+
+        context.Categorias.AddRange(
+            new Categoria { IdCategoria = 20, EmpresaId = 6, Nombre = "SOLUCIONES", ModoImpresionFiscal = "AGRUPADO_CATEGORIA", EtiquetaFiscalResumen = null, EsInsumoDescartable = false },
+            new Categoria { IdCategoria = 21, EmpresaId = 6, Nombre = "MATERIAL MEDICO-QUIRURGICO", ModoImpresionFiscal = "AGRUPADO_CATEGORIA", EtiquetaFiscalResumen = null, EsInsumoDescartable = true }
+        );
+        context.Productos.AddRange(
+            new Producto { CodigoProd = "SOL-01", EmpresaId = 6, IdCategoria = 20, IdTasaIVA = 1, CodigoProv = 1, Descripcion = "Solución Fisiológica 0.9%", EsServicio = false, ControlaInventario = false, NaturalezaItem = "PRODUCTO", CategoriaFiscalClinica = "ATENCION_CLINICA", EsInsumoDescartable = false },
+            new Producto { CodigoProd = "MMQ-01", EmpresaId = 6, IdCategoria = 21, IdTasaIVA = 1, CodigoProv = 1, Descripcion = "Gasa Estéril 4x4", EsServicio = false, ControlaInventario = false, NaturalezaItem = "PRODUCTO", CategoriaFiscalClinica = "ATENCION_CLINICA", EsInsumoDescartable = true }
+        );
+        var puSol = new ProductosUnidad { IdProductoUnidad = 601, CodigoProd = "SOL-01", IdUnidad = 1, NombreUnidad = "FRASCO", CantidadEquivalente = 1m, PrecioMonedaBase = 5.00m };
+        var puMmq = new ProductosUnidad { IdProductoUnidad = 602, CodigoProd = "MMQ-01", IdUnidad = 1, NombreUnidad = "UNIDAD", CantidadEquivalente = 1m, PrecioMonedaBase = 3.00m };
+        context.ProductosUnidad.AddRange(puSol, puMmq);
+        await context.SaveChangesAsync();
+
+        var detalles = new List<VentaDetalle>
+        {
+            CrearDetalle("SOL-01", 601, "FRASCO", 1m, 5.00m, tasa, 1, "ATENCION_CLINICA", false, "Solución Fisiológica 0.9%"),
+            CrearDetalle("MMQ-01", 602, "UNIDAD", 1m, 3.00m, tasa, 1, "ATENCION_CLINICA", true, "Gasa Estéril 4x4")
+        };
+
+        var venta = new Venta
+        {
+            EmpresaId = 6,
+            ClienteId = clienteId,
+            PacienteId = pacienteId,
+            Paciente = "María Pérez",
+            CedulaHistoria = "HC-000018",
+            MedicoTratanteId = med1,
+            FechaVenta = new DateTime(2026, 12, 16, 12, 0, 0),
+            FechaVencimiento = new DateTime(2026, 12, 31),
+            EsCredito = true,
+            TasaDia = tasa,
+            TasaDeCambio = tasa,
+            MetodoPago = "CREDITO",
+            FormatoEmision = "FORMA_LIBRE",
+            NumeroControl = "00-000020",
+            EmisionResumidaClinica = true,
+            SubtotalMonedaBase = 8.00m,
+            TotalMonedaBase = 8.00m,
+            SubtotalMonedaExt = detalles.Sum(d => d.SubtotalLineaMonedaExt),
+            TotalMonedaExt = detalles.Sum(d => d.SubtotalLineaMonedaExt),
+            Detalles = detalles
+        };
+
+        var res = await controller.RegistrarVenta(venta);
+        var okRes = Assert.IsType<OkObjectResult>(res);
+        var emitida = Assert.IsType<Venta>(okRes.Value);
+
+        var snapshot = JsonSerializer.Deserialize<SnapshotFiscalClinicoDto>(
+            emitida.SnapshotFiscalJson!,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+
+        Assert.Equal(2, snapshot.Lineas.Count);
+        Assert.Contains(snapshot.Lineas, l => l.Descripcion.StartsWith("SOLUCIONES (Según Anexo No Fiscal", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(snapshot.Lineas, l => l.Descripcion.StartsWith("MATERIAL MEDICO-QUIRURGICO (Según Anexo No Fiscal", StringComparison.OrdinalIgnoreCase));
     }
 }

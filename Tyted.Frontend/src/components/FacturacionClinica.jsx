@@ -271,6 +271,7 @@ export default function FacturacionClinica() {
   // --- Factura Resumida + Anexo No Fiscal (Opción A) y Reimpresión ---
   const [emisionResumida, setEmisionResumida] = useState(true);
   const [modalPostEmision, setModalPostEmision] = useState(null);
+  const [imprimiendoDoc, setImprimiendoDoc] = useState(null);
   const [mostrarHistorial, setMostrarHistorial] = useState(false);
   const [ventasHistorial, setVentasHistorial] = useState([]);
   const [cargandoHistorial, setCargandoHistorial] = useState(false);
@@ -306,11 +307,12 @@ export default function FacturacionClinica() {
         return r.json();
       };
       try {
-        const [cli, pacs, meds, prods, conc, ctas, bancosRes, planesCasheaRes] = await Promise.all([
+        const [cli, pacs, meds, prods, catsRes, conc, ctas, bancosRes, planesCasheaRes] = await Promise.all([
           get('/Clientes?empresaId=' + empresaId),
           get('/Clientes?empresaId=' + empresaId + '&soloPacientes=true'),
           get('/Medicos?empresaId=' + empresaId),
           get('/Productos?empresaId=' + empresaId),
+          get('/Categorias?empresaId=' + empresaId).catch(() => []),
           get('/conceptos-operacionales?empresaId=' + empresaId + '&tipo=VENTA'),
           get('/contabilidad/cuentas?empresaId=' + empresaId),
           get('/Bancos/cuentas?empresaId=' + empresaId).catch(() => []),
@@ -345,7 +347,8 @@ export default function FacturacionClinica() {
         setPlanesCashea(planesLista);
         if (planesLista.length > 0) setPlanCasheaId(String(planesLista[0].id));
         const prodLista = Array.isArray(prods) ? prods : (prods?.$values || []);
-        setProductos(aplanar(prodLista));
+        const catsLista = Array.isArray(catsRes) ? catsRes : (catsRes?.$values || []);
+        setProductos(aplanar(prodLista, catsLista));
       } catch (e) {
         console.error('Error cargando catálogo clínico', e);
       } finally {
@@ -372,7 +375,12 @@ export default function FacturacionClinica() {
     return () => { activo = false; };
   }, [empresaId, user?.username]);
 
-  const aplanar = (lista) => {
+  const aplanar = (lista, catsLista = []) => {
+    const catsPorId = new Map();
+    for (const c of catsLista) {
+      const cid = Number(c?.idCategoria ?? c?.IdCategoria ?? 0);
+      if (cid > 0) catsPorId.set(cid, c);
+    }
     const res = [];
     for (const p of lista) {
       const iva = num(p.tasaIVA?.porcentaje ?? p.porcentajeIva ?? 0);
@@ -381,8 +389,10 @@ export default function FacturacionClinica() {
         const naturaleza = p.naturalezaItem || (p.esServicio ? 'SERVICIO' : 'PRODUCTO');
         const costoComida = num(p.costoServicioBase ?? 0);
         const margenComida = num(p.porcentajeMargenDefecto ?? 0);
-        const cat = p.categoria || null;
+        const cat = p.categoria || catsPorId.get(Number(p.idCategoria ?? 0)) || null;
         const modoImp = cat?.modoImpresionFiscal || null;
+        const padreId = cat?.categoriaPadreFiscalId ? Number(cat.categoriaPadreFiscalId) : null;
+        const catPadre = padreId ? (catsPorId.get(padreId) || null) : null;
         const esDescCat = Boolean(cat?.esInsumoDescartable || String(modoImp || '').toUpperCase() === 'INTEGRADO_A_SERVICIO');
         res.push({
           idProductoUnidad: Number(u.idProductoUnidad),
@@ -402,7 +412,9 @@ export default function FacturacionClinica() {
           categoriaNombre: cat?.nombre ?? null,
           modoImpresionFiscal: modoImp,
           etiquetaFiscalResumen: cat?.etiquetaFiscalResumen ?? null,
-          categoriaPadreFiscalId: cat?.categoriaPadreFiscalId ?? null,
+          categoriaPadreFiscalId: padreId,
+          categoriaPadreNombre: catPadre?.nombre ?? null,
+          categoriaPadreEtiqueta: catPadre?.etiquetaFiscalResumen ?? null,
           categoriaFiscalClinica: p.categoriaFiscalClinica ?? null,
           esInsumoDescartable: Boolean(p.esInsumoDescartable || esDescCat),
           costoServicioBase: costoComida,
@@ -491,6 +503,8 @@ export default function FacturacionClinica() {
         modoImpresionFiscal: prod.modoImpresionFiscal ?? null,
         etiquetaFiscalResumen: prod.etiquetaFiscalResumen ?? null,
         categoriaPadreFiscalId: prod.categoriaPadreFiscalId ?? null,
+        categoriaPadreNombre: prod.categoriaPadreNombre ?? null,
+        categoriaPadreEtiqueta: prod.categoriaPadreEtiqueta ?? null,
         categoriaFiscalClinica: prod.categoriaFiscalClinica ?? null,
         esInsumoDescartable: Boolean(prod.esInsumoDescartable),
         costoServicioBase: prod.costoServicioBase, porcentajeMargen: prod.porcentajeMargen,
@@ -927,6 +941,8 @@ export default function FacturacionClinica() {
           modoImpresionFiscal: prod?.modoImpresionFiscal ?? null,
           etiquetaFiscalResumen: prod?.etiquetaFiscalResumen ?? null,
           categoriaPadreFiscalId: prod?.categoriaPadreFiscalId ?? null,
+          categoriaPadreNombre: prod?.categoriaPadreNombre ?? null,
+          categoriaPadreEtiqueta: prod?.categoriaPadreEtiqueta ?? null,
           categoriaFiscalClinica: prod?.categoriaFiscalClinica ?? null,
           esInsumoDescartable: Boolean(prod?.esInsumoDescartable),
           costoServicioBase: num(d.costoUnitarioMonedaBase ?? prod?.costoServicioBase ?? 0),
@@ -1413,6 +1429,21 @@ export default function FacturacionClinica() {
       alert('Error de conexión al registrar las facturas.');
     } finally {
       setEnviando(false);
+    }
+  };
+
+  const imprimirDocumentoClinicoSeguro = async (ventaId, tipo = 'anexo') => {
+    if (!ventaId) {
+      alert('No se encontró el ID de la factura para imprimir.');
+      return;
+    }
+    setImprimiendoDoc(`${ventaId}:${tipo}`);
+    try {
+      await obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId, tipo });
+    } catch (e) {
+      alert(`Error al imprimir ${tipo === 'anexo' ? 'el Anexo No Fiscal' : 'la Factura Fiscal'}: ${e?.message || 'Error de conexión'}`);
+    } finally {
+      setImprimiendoDoc(null);
     }
   };
 
@@ -2468,32 +2499,39 @@ export default function FacturacionClinica() {
               La <b>Factura Fiscal Resumida</b> (Forma Libre) se envió a impresión. Ahora puede imprimir el <b>Anexo No Fiscal Detallado</b> en papel blanco o PDF para el paciente/aseguradora:
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
-              {modalPostEmision.facturasEmitidas.map((item, idx) => (
-                <div key={item.venta?.id || idx} style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <div style={{ fontSize: '0.8rem' }}>
-                    <b>Factura N° {item.venta?.numeroFactura || '—'}</b>
-                    <div style={{ fontSize: '0.72rem', color: C.mute }}>
-                      Control: {item.controlAsignado || item.venta?.numeroControl || 'DIGITAL'} · Total: <b>${fmt2(item.lote?.totalBase)}</b>
+              {modalPostEmision.facturasEmitidas.map((item, idx) => {
+                const ventaId = item.venta?.id ?? item.venta?.ventaId;
+                const cargandoAnexo = imprimiendoDoc === `${ventaId}:anexo`;
+                const cargandoFactura = imprimiendoDoc === `${ventaId}:factura`;
+                return (
+                  <div key={ventaId ?? idx} style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ fontSize: '0.8rem' }}>
+                      <b>Factura N° {item.venta?.numeroFactura || '—'}</b>
+                      <div style={{ fontSize: '0.72rem', color: C.mute }}>
+                        Control: {item.controlAsignado || item.venta?.numeroControl || 'DIGITAL'} · Total: <b>${fmt2(item.lote?.totalBase)}</b>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        disabled={Boolean(imprimiendoDoc)}
+                        onClick={() => imprimirDocumentoClinicoSeguro(ventaId, 'anexo')}
+                        style={{ ...bEstilo(C.azul), padding: '7px 11px', fontSize: '0.76rem', opacity: imprimiendoDoc ? 0.65 : 1 }}
+                      >
+                        {cargandoAnexo ? '⏳ Cargando Anexo…' : '📄 Imprimir Anexo No Fiscal (Hoja Blanca / PDF)'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(imprimiendoDoc)}
+                        onClick={() => imprimirDocumentoClinicoSeguro(ventaId, 'factura')}
+                        style={{ background: C.panel, color: C.text, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 10px', cursor: 'pointer', fontSize: '0.75rem', opacity: imprimiendoDoc ? 0.65 : 1 }}
+                      >
+                        {cargandoFactura ? '⏳ Cargando…' : '🖨️ Reimprimir Factura Fiscal'}
+                      </button>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      onClick={() => obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: item.venta?.id, tipo: 'anexo' })}
-                      style={{ ...bEstilo(C.azul), padding: '7px 11px', fontSize: '0.76rem' }}
-                    >
-                      📄 Imprimir Anexo No Fiscal (Hoja Blanca / PDF)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: item.venta?.id, tipo: 'factura' })}
-                      style={{ background: C.panel, color: C.text, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 10px', cursor: 'pointer', fontSize: '0.75rem' }}
-                    >
-                      🖨️ Reimprimir Factura Fiscal
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
             <button
               type="button"
@@ -2563,19 +2601,21 @@ export default function FacturacionClinica() {
                             <td style={{ padding: '7px', textAlign: 'center', whiteSpace: 'nowrap' }}>
                               <button
                                 type="button"
-                                onClick={() => obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: vid, tipo: 'factura' })}
+                                disabled={Boolean(imprimiendoDoc)}
+                                onClick={() => imprimirDocumentoClinicoSeguro(vid, 'factura')}
                                 style={{ ...bEstilo(C.panel2), color: C.text, border: '1px solid ' + C.border, padding: '4px 8px', fontSize: '0.71rem', marginRight: '5px' }}
                                 title="Reimprimir Factura Fiscal (con snapshot histórico)"
                               >
-                                🖨️ Factura
+                                {imprimiendoDoc === `${vid}:factura` ? '⏳' : '🖨️ Factura'}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: vid, tipo: 'anexo' })}
+                                disabled={Boolean(imprimiendoDoc)}
+                                onClick={() => imprimirDocumentoClinicoSeguro(vid, 'anexo')}
                                 style={{ ...bEstilo(C.azul), padding: '4px 8px', fontSize: '0.71rem' }}
                                 title="Imprimir Anexo No Fiscal Detallado"
                               >
-                                📄 Anexo
+                                {imprimiendoDoc === `${vid}:anexo` ? '⏳' : '📄 Anexo'}
                               </button>
                             </td>
                           </tr>

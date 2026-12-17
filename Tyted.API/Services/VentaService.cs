@@ -717,13 +717,16 @@ namespace Tyted.API.Services
                         esTerceros || !string.Equals(d.NaturalezaItem ?? prod?.NaturalezaItem, "PRODUCTO", StringComparison.OrdinalIgnoreCase));
 
                 Categoria? catEfectiva = catProd;
-                var esIntegradoExento = !esTerceros
-                    && d.TasaIVA <= 0m
-                    && (string.Equals(catProd?.ModoImpresionFiscal, "INTEGRADO_A_SERVICIO", StringComparison.OrdinalIgnoreCase) || esDesc);
+                Categoria? catPadre = null;
+                var tieneModoIntegrado = catProd != null
+                    ? string.Equals(catProd.ModoImpresionFiscal, "INTEGRADO_A_SERVICIO", StringComparison.OrdinalIgnoreCase)
+                    : esDesc;
+                var esIntegradoExento = !esTerceros && d.TasaIVA <= 0m && tieneModoIntegrado;
 
                 if (esIntegradoExento && catProd?.CategoriaPadreFiscalId.HasValue == true
-                    && categoriasMap.TryGetValue(catProd.CategoriaPadreFiscalId.Value, out var catPadre))
+                    && categoriasMap.TryGetValue(catProd.CategoriaPadreFiscalId.Value, out var cpFound))
                 {
+                    catPadre = cpFound;
                     catEfectiva = catPadre;
                 }
 
@@ -778,6 +781,7 @@ namespace Tyted.API.Services
                     Detalle = d,
                     Prod = prod,
                     CatEfectiva = catEfectiva,
+                    CatPadre = catPadre,
                     CatFiscal = catFiscalEfectiva,
                     Modo = modoEfectivo,
                     Etiqueta = catEfectiva?.EtiquetaFiscalResumen,
@@ -801,6 +805,7 @@ namespace Tyted.API.Services
                             x.Detalle,
                             x.Prod,
                             catAtencionPresente.CatEfectiva,
+                            catAtencionPresente.CatPadre,
                             CatFiscal = "ATENCION_CLINICA",
                             catAtencionPresente.Modo,
                             catAtencionPresente.Etiqueta,
@@ -915,15 +920,21 @@ namespace Tyted.API.Services
                     var montoBs = Math.Round(grp.Sum(x => x.Detalle.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
                     var ivaBs = Math.Round(grp.Sum(x => x.Detalle.IvaLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
 
+                    // Prioridad estricta de etiqueta:
+                    // 1) EtiquetaFiscalResumen de la categoría efectiva (o padre)
+                    // 2) Nombre real de la categoría en inventario (catObj.Nombre)
+                    // 3) Solo si ambos son vacíos/nulos, el texto genérico por CategoriaFiscalClinica
                     var etiquetaBase = !string.IsNullOrWhiteSpace(primero.Etiqueta)
                         ? primero.Etiqueta!.Trim()
-                        : (cat == "ATENCION_CLINICA"
-                            ? "Servicio de Enfermería y Atención Clínica Integral (Incluye insumos médico-quirúrgicos inherentes)"
-                            : (cat == "MEDICAMENTOS"
-                                ? "Suministro de Medicamentos en Atención Clínica"
-                                : (cat == "IMG_LAB"
-                                    ? "Estudios de Imagenología / Laboratorio"
-                                    : (catObj?.Nombre ?? "Servicios Clínicos"))));
+                        : (!string.IsNullOrWhiteSpace(catObj?.Nombre)
+                            ? catObj!.Nombre.Trim()
+                            : (cat == "ATENCION_CLINICA"
+                                ? "Servicio de Enfermería y Atención Clínica Integral (Incluye insumos médico-quirúrgicos inherentes)"
+                                : (cat == "MEDICAMENTOS"
+                                    ? "Suministro de Medicamentos en Atención Clínica"
+                                    : (cat == "IMG_LAB"
+                                        ? "Estudios de Imagenología / Laboratorio"
+                                        : "Servicios Clínicos"))));
 
                     var textoLegal = etiquetaBase.Contains("Según Anexo", StringComparison.OrdinalIgnoreCase)
                         ? etiquetaBase
@@ -942,6 +953,8 @@ namespace Tyted.API.Services
                         ModoImpresionFiscal = primero.Modo,
                         EtiquetaFiscalResumen = primero.Etiqueta,
                         CategoriaPadreFiscalId = catObj?.CategoriaPadreFiscalId,
+                        CategoriaPadreNombre = primero.CatPadre?.Nombre,
+                        CategoriaPadreEtiqueta = primero.CatPadre?.EtiquetaFiscalResumen,
                         Descripcion = textoLegal,
                         Cantidad = cantGrupo,
                         PrecioUnitarioUSD = cantGrupo > 0m ? Math.Round(subUsd / cantGrupo, 2, MidpointRounding.AwayFromZero) : subUsd,

@@ -94,7 +94,10 @@ const resolverEfectivoEnLista = (items = [], categoriaDeFn) => {
     const esTerceros = catBase === 'HONORARIOS_TERCEROS' || Boolean(l.esCuentaDeTerceros);
     const cid = Number(l.categoriaId ?? l.idCategoria ?? 0);
     const modoRaw = String(l.modoImpresionFiscal || '').trim().toUpperCase();
-    const esIntegradoExento = !esTerceros && !esGravado && (modoRaw === 'INTEGRADO_A_SERVICIO' || Boolean(l.esInsumoDescartable));
+    const tieneModoIntegrado = cid > 0
+      ? modoRaw === 'INTEGRADO_A_SERVICIO'
+      : Boolean(l.esInsumoDescartable);
+    const esIntegradoExento = !esTerceros && !esGravado && tieneModoIntegrado;
     const padreId = Number(l.categoriaPadreFiscalId || 0);
 
     let effCatId = cid;
@@ -113,10 +116,14 @@ const resolverEfectivoEnLista = (items = [], categoriaDeFn) => {
         catFiscal = 'ATENCION_CLINICA';
       } else if (padreId > 0) {
         effCatId = padreId;
+        effCatNombre = l.categoriaPadreNombre || null;
+        effEtiqueta = l.categoriaPadreEtiqueta || null;
         effModo = 'AGRUPADO_CATEGORIA';
         catFiscal = 'ATENCION_CLINICA';
       } else {
         effCatId = 0;
+        effCatNombre = null;
+        effEtiqueta = null;
         effModo = 'AGRUPADO_CATEGORIA';
         catFiscal = 'ATENCION_CLINICA';
       }
@@ -293,13 +300,13 @@ export const agruparLineasResumenClinico = (items = [], categoriaDeFn, tasaVal =
       const subUsd = round2(grp.reduce((s, x) => s + x.subtotalUsd, 0));
       const montoBs = round2(grp.reduce((s, x) => s + x.subtotalBs, 0));
       const ivaBs = round2(grp.reduce((s, x) => s + x.ivaBs, 0));
-      const etiquetaBase = String(effEtiqueta || '').trim() || (
-        catFiscal === 'ATENCION_CLINICA'
+      const etiquetaBase = String(effEtiqueta || '').trim()
+        || String(effCatNombre || '').trim()
+        || (catFiscal === 'ATENCION_CLINICA'
           ? 'Servicio de Enfermería y Atención Clínica Integral (Incluye insumos médico-quirúrgicos inherentes)'
           : (catFiscal === 'MEDICAMENTOS'
             ? 'Suministro de Medicamentos en Atención Clínica'
-            : (catFiscal === 'IMG_LAB' ? 'Estudios de Imagenología / Laboratorio' : (effCatNombre || 'Servicios Clínicos')))
-      );
+            : (catFiscal === 'IMG_LAB' ? 'Estudios de Imagenología / Laboratorio' : 'Servicios Clínicos')));
       const textoLegal = /seg[uú]n anexo/i.test(etiquetaBase)
         ? etiquetaBase
         : `${etiquetaBase} (Según Anexo No Fiscal N° ${numeroFactura || ''})`;
@@ -373,23 +380,46 @@ export const imprimirHtmlEnIframe = (html) => {
     return;
   }
 
+  let impreso = false;
   const limpiarFrame = () => {
-    if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    setTimeout(() => {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    }, 300);
+  };
+  const lanzarImpresion = () => {
+    if (impreso) return;
+    impreso = true;
+    try {
+      frameWin.focus();
+      frameWin.print();
+    } catch (e) {
+      console.error('Error al abrir el diálogo de impresión:', e);
+    }
   };
 
   frameDoc.open();
   frameDoc.write(html);
   frameDoc.close();
   frameWin.onafterprint = limpiarFrame;
-
-  setTimeout(() => {
-    frameWin.focus();
-    frameWin.print();
-  }, 150);
+  iframe.onload = () => setTimeout(lanzarImpresion, 200);
+  setTimeout(lanzarImpresion, 220);
 };
 
-const construirLeyendaPagos = (pagosLote = [], aplicacionesLote = [], financiadoLoteUSD = 0, numeroOrdenCasheaLote = null, cab = {}, tasaVal = 1, cuentasBancarias = []) => {
+const construirLeyendaPagos = (
+  formaPagoTxt,
+  pagosLote = [],
+  aplicacionesLote = [],
+  financiadoLoteUSD = 0,
+  numeroOrdenCasheaLote = null,
+  cab = {},
+  tasaVal = 1,
+  cuentasBancarias = [],
+  totalBsFactura = 0,
+  totalUsdFactura = 0
+) => {
   const partes = [];
+  let sumaInicialBs = 0;
+
   for (const p of pagosLote) {
     const esUsd = esMetodoUsd(p.metodoPago);
     const bancoObj = p.bancoNombre
@@ -397,23 +427,32 @@ const construirLeyendaPagos = (pagosLote = [], aplicacionesLote = [], financiado
       : (p.cuentaBancariaId ? cuentasBancarias.find((b) => Number(b.id) === Number(p.cuentaBancariaId)) : null);
     const detalleBancoRef = [bancoObj?.banco, p.referencia ? `Ref. ${p.referencia}` : null].filter(Boolean).join(' · ');
     const etiqueta = METODOS_LABEL[p.metodoPago] || p.metodoPago;
-    const montoFmt = esUsd ? `$${fmt2(p.montoMonedaBase)}` : `${fmtBs(p.montoMonedaExt)} Bs.`;
+    const pagoBs = num(p.montoMonedaExt) > 0 ? round2(p.montoMonedaExt) : round2(num(p.montoMonedaBase) * tasaVal);
+    sumaInicialBs = round2(sumaInicialBs + pagoBs);
+    const montoFmt = esUsd ? `$${fmt2(p.montoMonedaBase)}` : `${fmtBs(pagoBs)} Bs.`;
     partes.push(`${esc(etiqueta)}${detalleBancoRef ? ` (${esc(detalleBancoRef)})` : ''}: ${montoFmt}`);
   }
   for (const a of aplicacionesLote) {
+    const antBs = num(a.montoVES) > 0 ? round2(a.montoVES) : round2(num(a.montoUSD) * tasaVal);
+    sumaInicialBs = round2(sumaInicialBs + antBs);
     partes.push(`Anticipo ANT-${a.anticipoPacienteId}: $${fmt2(a.montoUSD)}`);
   }
-  if (num(financiadoLoteUSD) > 0.004) {
-    const finBs = fmtBs(num(financiadoLoteUSD) * tasaVal);
+
+  const es100Financiado = pagosLote.length === 0 && aplicacionesLote.length === 0 && (cab.esCredito || cab.esCashea || num(financiadoLoteUSD) > 0.004);
+  if (num(financiadoLoteUSD) > 0.004 || es100Financiado) {
+    const finUsd = num(financiadoLoteUSD) > 0.004 ? num(financiadoLoteUSD) : num(totalUsdFactura);
+    const finBsNum = es100Financiado
+      ? round2(totalBsFactura)
+      : round2(Math.max(0, round2(totalBsFactura) - sumaInicialBs));
+    const finBs = fmtBs(finBsNum);
     if (cab.esCashea) {
-      partes.push(`Financiado Cashea (${esc(numeroOrdenCasheaLote || cab.numeroOrdenCashea || 'Orden')}): $${fmt2(financiadoLoteUSD)} (${finBs} Bs.)`);
+      partes.push(`Financiado Cashea (${esc(numeroOrdenCasheaLote || cab.numeroOrdenCashea || 'Orden')}): $${fmt2(finUsd)} (${finBs} Bs.)`);
     } else {
-      partes.push(`Saldo CxC (${esc(cab.financiadorTipo || 'PACIENTE')}): $${fmt2(financiadoLoteUSD)} (${finBs} Bs.)`);
+      partes.push(`Saldo CxC (${esc(cab.financiadorTipo || 'PACIENTE')}): $${fmt2(finUsd)} (${finBs} Bs.)`);
     }
   }
-  return partes.length > 0
-    ? `<div class="leyenda-pagos"><b>Pagos / Liquidación:</b> ${partes.join(' | ')}</div>`
-    : '';
+
+  return `<div class="leyenda-pagos"><b>Forma de pago:</b> ${formaPagoTxt}${partes.length > 0 ? ` | ${partes.join(' | ')}` : ''}</div>`;
 };
 
 export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBancarias = [], categoriaDeFn = null) => {
@@ -556,7 +595,18 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
       ? num(snapshot.TotalBs ?? snapshot.totalBs ?? round2(subTotalBs + ivaBs))
       : num(venta.totalMonedaExt ?? round2(subTotalBs + ivaBs));
 
-    const leyendaPagosHtml = construirLeyendaPagos(pagosLote, aplicacionesLote, financiadoLoteUSD, numeroOrdenCasheaLote, cab, tasaVal, cuentasBancarias);
+    const leyendaPagosHtml = construirLeyendaPagos(
+      formaPagoTxt,
+      pagosLote,
+      aplicacionesLote,
+      financiadoLoteUSD,
+      numeroOrdenCasheaLote,
+      cab,
+      tasaVal,
+      cuentasBancarias,
+      totalBs,
+      totalUsd
+    );
     const marcaAnulado = venta.isAnulada
       ? `<div class="watermark-anulado">ANULADO${venta.observacionAnulacion ? `<div class="watermark-sub">${esc(venta.observacionAnulacion)}</div>` : ''}</div>`
       : '';
@@ -571,7 +621,6 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
         <div class="cabecera-fiscal">
           <div class="fila-superior">
             <span><b>Factura N°:</b> ${esc(venta.numeroFactura || '')}</span>
-            <span><b>Forma de pago:</b> ${formaPagoTxt}</span>
             <span><b>Fecha:</b> ${fechaEmision}</span>
           </div>
           <div><b>Cliente:</b> ${esc(cab.cliente?.nombre || 'CLIENTE EVENTUAL')} &nbsp;|&nbsp; <b>RIF:</b> ${esc(cab.cliente?.rif || 'N/A')}</div>
@@ -735,9 +784,8 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
   const cuerpoEspejoHtml = gruposPropios.map((items) => {
     const ref = items[0];
     const tituloSub = String(ref.effEtiqueta || '').trim()
-      || (ref.effCatNombre && ref.catFiscal !== 'ATENCION_CLINICA' ? ref.effCatNombre : null)
+      || String(ref.effCatNombre || '').trim()
       || titulosPorCat[ref.catFiscal]
-      || ref.effCatNombre
       || 'Servicios Clínicos';
 
     let secBs = 0;
@@ -927,6 +975,10 @@ export const imprimirAnexoNoFiscal = (documento) => {
 };
 
 export const obtenerYImprimirDocumentoClinico = async ({ API_URL, headers, empresaId, ventaId, tipo = 'factura', forzarResumen = false }) => {
+  if (!ventaId) {
+    alert('No se encontró el ID de la factura para imprimir.');
+    return null;
+  }
   const res = await fetch(`${API_URL}/Ventas/${ventaId}/documento-clinico?empresaId=${empresaId}&forzarResumen=${forzarResumen ? 'true' : 'false'}`, {
     headers: typeof headers === 'function' ? headers() : headers
   });
@@ -957,6 +1009,7 @@ export const obtenerYImprimirDocumentoClinico = async ({ API_URL, headers, empre
   const lote = {
     items: doc.detalles || [],
     totalBase: doc.totalMonedaBase,
+    totalExt: doc.totalMonedaExt,
     ivaExt: doc.ivaMonedaExt
   };
   imprimirFacturaClinica([{
