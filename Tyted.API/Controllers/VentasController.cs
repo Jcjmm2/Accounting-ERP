@@ -489,6 +489,10 @@ namespace Tyted.API.Controllers
                         var modoImp = esTerceros
                             ? "DETALLADO"
                             : (string.IsNullOrWhiteSpace(catProd?.ModoImpresionFiscal) ? "AGRUPADO_CATEGORIA" : catProd!.ModoImpresionFiscal);
+                        Categoria? catPadre = catProd?.CategoriaPadreFiscalId.HasValue == true
+                            && categoriasMap.TryGetValue(catProd.CategoriaPadreFiscalId.Value, out var cp)
+                            ? cp
+                            : null;
 
                         return new DocumentoClinicoDetalleDto
                         {
@@ -514,6 +518,8 @@ namespace Tyted.API.Controllers
                             ModoImpresionFiscal = modoImp,
                             EtiquetaFiscalResumen = catProd?.EtiquetaFiscalResumen,
                             CategoriaPadreFiscalId = catProd?.CategoriaPadreFiscalId,
+                            CategoriaPadreNombre = catPadre?.Nombre,
+                            CategoriaPadreEtiqueta = catPadre?.EtiquetaFiscalResumen,
                             EsInsumoDescartable = descDef,
                             EsCuentaDeTerceros = esTerceros,
                             MedicoId = d.MedicoId,

@@ -23,6 +23,8 @@ namespace Tyted.API.Models.DTOs
         public string? ModoImpresionFiscal { get; set; }
         public string? EtiquetaFiscalResumen { get; set; }
         public int? CategoriaPadreFiscalId { get; set; }
+        public string? CategoriaPadreNombre { get; set; }
+        public string? CategoriaPadreEtiqueta { get; set; }
         public int? MedicoId { get; set; }
         public string? MedicoNombre { get; set; }
         public string? MedicoRif { get; set; }
@@ -86,6 +88,8 @@ namespace Tyted.API.Models.DTOs
         public string? ModoImpresionFiscal { get; set; }
         public string? EtiquetaFiscalResumen { get; set; }
         public int? CategoriaPadreFiscalId { get; set; }
+        public string? CategoriaPadreNombre { get; set; }
+        public string? CategoriaPadreEtiqueta { get; set; }
         public bool EsInsumoDescartable { get; set; }
         public bool EsCuentaDeTerceros { get; set; }
         public int? MedicoId { get; set; }
