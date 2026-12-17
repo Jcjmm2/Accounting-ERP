@@ -190,9 +190,6 @@ export default function RegistroVentasFiscal() {
   // buscador de productos en el módulo fiscal (ventas sin inventario). Su
   // CuentaContable genera el Haber del asiento contable por línea.
   const [conceptosIngreso, setConceptosIngreso] = useState([]);
-  useEffect(() => {
-    setConceptosIngreso([]);
-  }, [empresaId]);
   const [nuevaLinea, setNuevaLinea] = useState({
     conceptoId: '',
     descripcion: '',
@@ -233,6 +230,10 @@ export default function RegistroVentasFiscal() {
   const empresaId = Number(empresaActiva?.id ?? 0);
   const fechaInicio = periodoActivo?.fechaInicio;
   const fechaFin = periodoActivo?.fechaFin;
+
+  useEffect(() => {
+    setConceptosIngreso([]);
+  }, [empresaId]);
 
   // Tasa de cambio del día (Bs./USD) del contexto global: rige la conversión
   // cuando el usuario captura en dólares (opción secundaria) y la derivación
