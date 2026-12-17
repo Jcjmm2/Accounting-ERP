@@ -1509,7 +1509,7 @@ const Productos = () => {
                   <option value="">Seleccione…</option>
                   {conceptosAMostrar.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.nombreConcepto || c.nombre} ({c.cuentaContable})
+                      {c.nombreMostrar || c.nombreConcepto || c.nombre} ({c.cuentaContable})
                     </option>
                   ))}
                 </select>

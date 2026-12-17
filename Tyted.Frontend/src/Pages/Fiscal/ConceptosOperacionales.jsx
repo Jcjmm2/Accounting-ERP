@@ -63,6 +63,8 @@ export default function ConceptosOperacionales() {
   const [cuentas, setCuentas] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [sincronizando, setSincronizando] = useState(false);
+  const [mostrarForm, setMostrarForm] = useState(false);
   const [busquedaCuenta, setBusquedaCuenta] = useState('');
 
   // Formulario crear/editar (editandoId null = alta). Los campos fiscales ISLR
@@ -71,6 +73,7 @@ export default function ConceptosOperacionales() {
   const [editandoId, setEditandoId] = useState(null);
   const [form, setForm] = useState({
     nombreConcepto: '', tipoOperacion: 'VENTA', cuentaContable: '',
+    cuentaContableId: null, usarNombreCuentaContable: true,
     codigoSeniat: '', tipoPersona: 'PNR', porcentajeRetencion: '', aplicaSustraendo: false,
     aplicaRetencionIslr: false, conceptoIslrSugeridoId: ''
   });
@@ -170,8 +173,10 @@ export default function ConceptosOperacionales() {
 
   const abrirAlta = () => {
     setEditandoId(null);
+    setMostrarForm(true);
     setForm({
       nombreConcepto: '', tipoOperacion: tipoActivo, cuentaContable: '',
+      cuentaContableId: null, usarNombreCuentaContable: tipoActivo !== 'SISTEMA',
       codigoSeniat: '', tipoPersona: 'PNR', porcentajeRetencion: '', aplicaSustraendo: false,
       aplicaRetencionIslr: false, conceptoIslrSugeridoId: ''
     });
@@ -181,11 +186,19 @@ export default function ConceptosOperacionales() {
 
   const abrirEdicion = (concepto) => {
     setEditandoId(concepto.id);
+    setMostrarForm(true);
     const cuenta = String(concepto.cuentaContable || '').trim();
+    const tipoOp = concepto.tipoOperacion || tipoActivo;
+    const usarNombrePlan = Boolean(concepto.usarNombreCuentaContable ?? true);
+    const nombreEdit = tipoOp === 'SISTEMA'
+      ? (concepto.claveSistema || concepto.nombrePersonalizado || concepto.nombreConcepto || '')
+      : (concepto.nombrePersonalizado || concepto.nombreMostrar || concepto.nombreConcepto || '');
     setForm({
-      nombreConcepto: concepto.nombreConcepto || '',
-      tipoOperacion: concepto.tipoOperacion || tipoActivo,
+      nombreConcepto: nombreEdit,
+      tipoOperacion: tipoOp,
       cuentaContable: cuenta,
+      cuentaContableId: concepto.cuentaContableId ?? null,
+      usarNombreCuentaContable: usarNombrePlan,
       codigoSeniat: concepto.codigoSeniat || '',
       tipoPersona: concepto.tipoPersona || 'PNR',
       porcentajeRetencion: concepto.porcentajeRetencion ?? '',
@@ -193,24 +206,40 @@ export default function ConceptosOperacionales() {
       aplicaRetencionIslr: Boolean(concepto.aplicaRetencionIslr),
       conceptoIslrSugeridoId: concepto.conceptoIslrSugeridoId ?? ''
     });
-    if ((concepto.tipoOperacion || tipoActivo) === 'GASTO') cargarIslrSugeribles();
-    // NO se pre-llena la búsqueda con el código guardado: si ese código no
-    // existe en el plan (claves sembradas p. ej. CXC_CLIENTES = 1.1.3.01 o
-    // PROVEEDORES = 2.1.1.01) el filtro devolvía 0 cuentas y el <select>
-    // quedaba vacío, imposibilitando modificar el concepto. Se muestra el plan
-    // completo y la cuenta asignada queda arriba del todo (o como opción
-    // ⚠️ NO EXISTE cuando el código no está en el plan).
+    if (tipoOp === 'GASTO') cargarIslrSugeribles();
     setBusquedaCuenta('');
   };
 
   const cancelar = () => {
     setEditandoId(null);
+    setMostrarForm(false);
     setForm({
       nombreConcepto: '', tipoOperacion: tipoActivo, cuentaContable: '',
+      cuentaContableId: null, usarNombreCuentaContable: tipoActivo !== 'SISTEMA',
       codigoSeniat: '', tipoPersona: 'PNR', porcentajeRetencion: '', aplicaSustraendo: false,
       aplicaRetencionIslr: false, conceptoIslrSugeridoId: ''
     });
     setBusquedaCuenta('');
+  };
+
+  const sincronizarPlan = async () => {
+    if (!empresaId) return;
+    setSincronizando(true);
+    try {
+      const r = await fiscalApi.sincronizarConceptosPlanCuentas(empresaId);
+      const alertasTxt = (r.detallesAlerta || []).length > 0
+        ? `\n\n⚠️ Cuentas con alerta (${r.cuentasConAlerta}):\n` + r.detallesAlerta.slice(0, 8).map((a) => `• ${a.codigo} (${a.nombre}): ${a.motivo}`).join('\n')
+        : '';
+      alert(`✅ Sincronización completada.\n• Actualizados: ${r.actualizados}\n• Creados: ${r.creados}\n• Alertas: ${r.cuentasConAlerta}${alertasTxt}`);
+      const ctas = await contabilidadApi.getCuentas(empresaId);
+      setCuentas((Array.isArray(ctas) ? ctas : (ctas?.$values || [])).map(normalizarCuenta));
+      await cargarConceptos(tipoActivo);
+    } catch (error) {
+      console.error('Error sincronizando conceptos con Plan de Cuentas:', error);
+      alert(`❌ No se pudo sincronizar:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setSincronizando(false);
+    }
   };
 
   // Semilla del catálogo ISLR (Decreto 1.808) para la empresa activa.
@@ -267,8 +296,11 @@ export default function ConceptosOperacionales() {
   };
 
   const guardar = async () => {
-    const nombre = form.nombreConcepto.trim();
     const cuenta = form.cuentaContable.trim();
+    const usarNombrePlan = form.tipoOperacion !== 'SISTEMA' && Boolean(form.usarNombreCuentaContable);
+    const nombre = usarNombrePlan
+      ? (cuentaAsignada?.nombre || form.nombreConcepto || '').trim()
+      : form.nombreConcepto.trim();
     if (!nombre) { alert('⚠️ Indique el nombre del concepto.'); return; }
     if (!cuenta) { alert('⚠️ Asigne la cuenta contable del concepto.'); return; }
     if (cuentaEsPadre) {
@@ -304,6 +336,8 @@ export default function ConceptosOperacionales() {
       nombreConcepto: nombre,
       tipoOperacion: form.tipoOperacion,
       cuentaContable: cuenta,
+      cuentaContableId: cuentaAsignada?.id || form.cuentaContableId || null,
+      usarNombreCuentaContable: form.tipoOperacion === 'SISTEMA' ? true : Boolean(form.usarNombreCuentaContable),
       codigoSeniat: form.tipoOperacion === 'ISLR' ? form.codigoSeniat?.trim() : null,
       tipoPersona: form.tipoOperacion === 'ISLR' ? form.tipoPersona : null,
       porcentajeRetencion: form.tipoOperacion === 'ISLR' ? Number(form.porcentajeRetencion) : null,
@@ -370,7 +404,19 @@ export default function ConceptosOperacionales() {
             {' · '}Asignación de cuentas contables para los asientos automáticos del módulo fiscal
           </span>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <button
+            onClick={sincronizarPlan}
+            disabled={!hayContexto || sincronizando}
+            style={{
+              background: '#0284c7', color: '#fff', border: 'none', borderRadius: '8px',
+              padding: '10px 14px', cursor: hayContexto && !sincronizando ? 'pointer' : 'not-allowed',
+              fontWeight: 'bold', opacity: hayContexto && !sincronizando ? 1 : 0.5
+            }}
+            title="Sincroniza los conceptos con las cuentas reales del Plan de Cuentas (crea faltantes y actualiza nombres vinculados)"
+          >
+            {sincronizando ? '⏳ Sincronizando…' : '🔄 Sincronizar con Plan de Cuentas'}
+          </button>
           {tipoActivo === 'ISLR' && (
             <button
               onClick={sembrarCatalogoIslr}
@@ -503,8 +549,8 @@ export default function ConceptosOperacionales() {
               <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginBottom: '8px' }}>ESTADO DE LAS CUENTAS BASE</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '8px' }}>
                 {CLAVES_SISTEMA.map(({ clave }) => {
-                  const concepto = conceptos.find((c) => c.nombreConcepto === clave);
-                  const cuenta = concepto ? cuentas.find((x) => x.codigo === String(concepto.cuentaContable || '').trim()) : null;
+                  const concepto = conceptos.find((c) => (c.claveSistema || c.nombrePersonalizado || c.nombreConcepto) === clave);
+                  const cuenta = concepto ? cuentas.find((x) => x.id === Number(concepto.cuentaContableId) || x.codigo === String(concepto.cuentaContable || '').trim()) : null;
                   return (
                     <div key={clave} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', background: '#1e293b', border: '1px solid #334155', borderRadius: '6px', padding: '7px 10px', fontSize: '0.78rem' }}>
                       <span style={{ fontFamily: 'monospace', color: '#e2e8f0' }}>{clave}</span>
@@ -527,7 +573,7 @@ export default function ConceptosOperacionales() {
           )}
 
           {/* Formulario de alta/edición */}
-          {Boolean(form.nombreConcepto || editandoId || form.cuentaContable) && (
+          {(mostrarForm || Boolean(form.nombreConcepto || editandoId || form.cuentaContable)) && (
             <div style={{ background: '#1e293b', border: '1px solid #16a34a', borderRadius: '12px', padding: '20px', marginBottom: '20px' }}>
               <h3 style={{ margin: '0 0 12px 0', color: '#34d399', fontSize: '1.05rem' }}>
                 {editandoId ? '✏️ Editar concepto' : '➕ Nuevo concepto'}
@@ -535,7 +581,7 @@ export default function ConceptosOperacionales() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
                 <div>
                   <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-                    {form.tipoOperacion === 'SISTEMA' ? 'Clave de la cuenta base' : 'Nombre del concepto'}
+                    {form.tipoOperacion === 'SISTEMA' ? 'Clave de la cuenta base' : (form.usarNombreCuentaContable ? 'Nombre heredado del Plan de Cuentas' : 'Nombre / Alias operativo')}
                   </label>
                   {form.tipoOperacion === 'SISTEMA' ? (
                     // En modo SISTEMA el nombre NO es texto libre: debe ser una
@@ -550,19 +596,42 @@ export default function ConceptosOperacionales() {
                         <option value={form.nombreConcepto}>{form.nombreConcepto} (actual)</option>
                       )}
                       {CLAVES_SISTEMA
-                        .filter(({ clave }) => editandoId || !conceptos.some((c) => c.nombreConcepto === clave))
+                        .filter(({ clave }) => editandoId || !conceptos.some((c) => (c.claveSistema || c.nombreConcepto) === clave))
                         .map(({ clave, etiqueta }) => (
                           <option key={clave} value={clave}>{etiqueta}</option>
                         ))}
                     </select>
                   ) : (
-                    <input
-                      type="text"
-                      value={form.nombreConcepto}
-                      onChange={(e) => setForm({ ...form, nombreConcepto: e.target.value })}
-                      placeholder="Ej: Servicios de internet"
-                      style={{ ...inputChico, width: '100%' }}
-                    />
+                    <>
+                      <input
+                        type="text"
+                        value={form.usarNombreCuentaContable ? (cuentaAsignada?.nombre || form.nombreConcepto || '') : form.nombreConcepto}
+                        disabled={Boolean(form.usarNombreCuentaContable)}
+                        onChange={(e) => setForm({ ...form, nombreConcepto: e.target.value })}
+                        placeholder={form.usarNombreCuentaContable ? 'Se toma de la cuenta seleccionada…' : 'Ej: Alias operativo personalizado'}
+                        style={{
+                          ...inputChico,
+                          width: '100%',
+                          opacity: form.usarNombreCuentaContable ? 0.75 : 1,
+                          cursor: form.usarNombreCuentaContable ? 'not-allowed' : 'text'
+                        }}
+                      />
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', fontSize: '0.76rem', color: '#93c5fd', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(form.usarNombreCuentaContable)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setForm((prev) => ({
+                              ...prev,
+                              usarNombreCuentaContable: checked,
+                              nombreConcepto: checked && cuentaAsignada?.nombre ? cuentaAsignada.nombre : prev.nombreConcepto
+                            }));
+                          }}
+                        />
+                        ☑️ Usar nombre del Plan de Cuentas
+                      </label>
+                    </>
                   )}
                 </div>
                 <div>
@@ -639,7 +708,18 @@ export default function ConceptosOperacionales() {
                   <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Cuenta contable (sólo de movimiento)</label>
                   <select
                     value={form.cuentaContable}
-                    onChange={(e) => setForm({ ...form, cuentaContable: e.target.value })}
+                    onChange={(e) => {
+                      const cod = e.target.value;
+                      const ctaSel = cuentas.find((c) => c.codigo === cod);
+                      setForm((prev) => ({
+                        ...prev,
+                        cuentaContable: cod,
+                        cuentaContableId: ctaSel?.id ?? null,
+                        nombreConcepto: (prev.tipoOperacion !== 'SISTEMA' && prev.usarNombreCuentaContable && ctaSel?.nombre)
+                          ? ctaSel.nombre
+                          : prev.nombreConcepto
+                      }));
+                    }}
                     style={{ ...inputChico, width: '100%', border: cuentaBloqueada ? '1px solid #f87171' : undefined }}
                   >
                     <option value="">Seleccione la cuenta…</option>
@@ -794,13 +874,23 @@ export default function ConceptosOperacionales() {
                 </thead>
                 <tbody>
                   {conceptos.map((c) => {
-                    const cuenta = cuentas.find((x) => x.codigo === String(c.cuentaContable || '').trim());
-                    const esPadre = Boolean(cuenta && !cuenta.esMovimiento);
-                    const inactiva = Boolean(cuenta && !cuenta.activa);
+                    const cuenta = cuentas.find((x) =>
+                      (c.cuentaContableId && x.id === Number(c.cuentaContableId))
+                      || x.codigo === String(c.cuentaContable || '').trim());
+                    const existe = c.cuentaExiste ?? Boolean(cuenta);
+                    const activa = c.cuentaActiva ?? Boolean(cuenta?.activa);
+                    const esMov = c.esMovimiento ?? Boolean(cuenta?.esMovimiento);
+                    const nombreCuentaReal = c.nombreCuentaContable || cuenta?.nombre || nombreCuentaDe(c.cuentaContable);
+                    const etiquetaPrincipal = c.nombreMostrar || c.nombreConcepto;
                     return (
                       <tr key={c.id} style={{ borderTop: '1px solid #1f2937' }}>
                         <td style={{ padding: '10px 8px' }}>
-                          <b>{c.nombreConcepto}</b>
+                          <b>{etiquetaPrincipal}</b>
+                          {!c.usarNombreCuentaContable && c.tipoOperacion !== 'SISTEMA' && (
+                            <span style={{ marginLeft: '6px', background: '#1e293b', color: '#cbd5e1', border: '1px solid #475569', padding: '1px 6px', borderRadius: '8px', fontSize: '0.68rem' }}>
+                              Alias
+                            </span>
+                          )}
                           {c.aplicaRetencionIslr && (
                             <span
                               title="Concepto GASTO sujeto a retención ISLR (sugerencia; la emisión siempre es explícita por documento)"
@@ -836,17 +926,15 @@ export default function ConceptosOperacionales() {
                         </td>
                         <td style={{ padding: '10px 8px', fontFamily: 'monospace' }}>{c.cuentaContable}</td>
                         <td style={{ padding: '10px 8px' }}>
-                          {nombreCuentaDe(c.cuentaContable) || <span style={{ color: '#f87171' }}>cuenta no encontrada en el plan</span>}
+                          {nombreCuentaReal || <span style={{ color: '#f87171' }}>cuenta no encontrada en el plan</span>}
                         </td>
                         <td style={{ padding: '10px 8px' }}>
-                          {!cuenta ? (
-                            <span style={{ color: '#f87171', fontWeight: 'bold' }}>⚠️ cuenta inexistente</span>
-                          ) : inactiva ? (
-                            <span style={{ color: '#fbbf24', fontWeight: 'bold' }}>⚠️ cuenta inactiva</span>
-                          ) : esPadre ? (
-                            <span style={{ color: '#f87171', fontWeight: 'bold' }}>⚠️ cuenta padre (no apta)</span>
+                          {!existe ? (
+                            <span style={{ color: '#f87171', fontWeight: 'bold' }}>❌ No existe en Plan de Cuentas</span>
+                          ) : (!activa || !esMov) ? (
+                            <span style={{ color: '#fbbf24', fontWeight: 'bold' }}>⚠️ Agrupadora / Inactiva</span>
                           ) : (
-                            <span style={{ color: '#34d399', fontWeight: 'bold' }}>✅ apta</span>
+                            <span style={{ color: '#34d399', fontWeight: 'bold' }}>✅ Activa</span>
                           )}
                         </td>
                         <td style={{ padding: '10px 8px', textAlign: 'center', whiteSpace: 'nowrap' }}>

@@ -289,6 +289,11 @@ export const fiscalApi = {
     return response.data;
   },
 
+  sincronizarConceptosPlanCuentas: async (empresaId) => {
+    const response = await api.post(`/conceptos-operacionales/sincronizar-plan-cuentas?empresaId=${empresaId}`);
+    return response.data;
+  },
+
   // -------------------------------------------------------------------------
   // RESÚMENES DE VENTAS DE LA MÁQUINA FISCAL (cierre Z, Libro de Ventas SENIAT):
   // N° control de la máquina + N° Z + rango de facturas; 1 asiento por resumen.

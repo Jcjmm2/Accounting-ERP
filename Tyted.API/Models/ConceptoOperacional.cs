@@ -33,6 +33,16 @@ namespace Tyted.API.Models
         [Required, StringLength(30)]
         public string CuentaContable { get; set; } = string.Empty;
 
+        /// <summary>FK opcional hacia la cuenta contable oficial en CuentasContables.</summary>
+        public int? CuentaContableId { get; set; }
+
+        [ForeignKey(nameof(CuentaContableId))]
+        [System.Text.Json.Serialization.JsonIgnore]
+        public CuentaContable? CuentaContableNav { get; set; }
+
+        /// <summary>Si es true, hereda y sincroniza el NombreCuenta oficial del Plan de Cuentas; si es false, usa el alias personalizado.</summary>
+        public bool UsarNombreCuentaContable { get; set; } = true;
+
         // ------------------------------------------------------------------
         // ATRIBUTOS FISCALES (ISLR — Decreto 1.808). Sólo se usan cuando
         // TipoOperacion == "ISLR"; en los demás tipos permanecen en NULL/false.

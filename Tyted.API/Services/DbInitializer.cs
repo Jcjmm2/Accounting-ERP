@@ -428,22 +428,29 @@ namespace Tyted.API.Services
 
             foreach (var emp in empresas.Where(e => string.Equals(e.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase)))
             {
+                var ctaHon = context.CuentasContables
+                    .FirstOrDefault(c => c.EmpresaId == emp.Id && c.CodigoCuenta == "2.1.1.1.08");
+
                 var yaTieneConceptoVenta = context.ConceptosOperacionales.Any(c =>
                     c.EmpresaId == emp.Id
                     && c.TipoOperacion == "VENTA"
                     && c.CuentaContable == "2.1.1.1.08");
                 if (yaTieneConceptoVenta) continue;
 
-                var nombreBase = "Honorarios Médicos (Art. 10 LIVA)";
+                var nombreBase = !string.IsNullOrWhiteSpace(ctaHon?.NombreCuenta)
+                    ? ctaHon.NombreCuenta.Trim()
+                    : "Honorarios Médicos por Pagar";
                 if (context.ConceptosOperacionales.Any(c => c.EmpresaId == emp.Id && c.NombreConcepto == nombreBase))
-                    nombreBase = "Honorarios Médicos (VENTA Art. 10 LIVA)";
+                    nombreBase = $"{nombreBase} (Art. 10 LIVA)";
 
                 context.ConceptosOperacionales.Add(new ConceptoOperacional
                 {
                     EmpresaId = emp.Id,
                     NombreConcepto = nombreBase,
                     TipoOperacion = "VENTA",
-                    CuentaContable = "2.1.1.1.08"
+                    CuentaContable = "2.1.1.1.08",
+                    CuentaContableId = ctaHon?.Id,
+                    UsarNombreCuentaContable = true
                 });
             }
             context.SaveChanges();
@@ -492,82 +499,102 @@ namespace Tyted.API.Services
 
         private static void SembrarConceptosOperacionales(TytedContext context)
         {
-            var semilla = new (string Nombre, string Tipo, string Cuenta)[]
+            var clavesSistema = new (string Nombre, string Cuenta)[]
             {
-                // GASTOS (plan 5.1)
-                ("Uniformes", "GASTO", "5.1.1.1.14"),
-                ("Hospedaje", "GASTO", "5.1.1.1.19"),
-                ("Servicios de terceros", "GASTO", "5.1.1.1.17"),
-                ("Gas, luz, agua y aseo", "GASTO", "5.1.2.1.01"),
-                ("Servicio de telefonía", "GASTO", "5.1.2.1.02"),
-                ("Alquileres", "GASTO", "5.1.2.1.11"),
-                // INGRESOS / VENTAS (plan 4.1.1.1)
-                ("Servicios de Internet Satelital", "VENTA", "4.1.1.1.01"),
-                ("Servicios de Internet Residencial", "VENTA", "4.1.1.1.02"),
-                ("Venta de Equipos", "VENTA", "4.1.1.1.03"),
-                // COMPRAS (catálogo listo para uso futuro)
-                ("Compra de equipos Internet Satelital", "COMPRA", "5.1.1.1.16"),
-                // ----------------------------------------------------------------
-                // CUENTAS BASE (SISTEMA): contrapartidas fijas que el motor de
-                // asientos usa en los 4 flujos (venta, resumen Z, compra, gasto).
-                // Cada empresa puede reasignarlas desde 🧮 Conceptos → ⚙️ SISTEMA;
-                // si no existen, el motor cae al mapping global (appsettings).
-                ("CAJA_PRINCIPAL", "SISTEMA", "1.1.1.1.01"),
-                ("CXC_CLIENTES", "SISTEMA", "1.1.3.01"),
-                ("IVA_DEBITO", "SISTEMA", "1.1.5.01"),
-                ("IVA_CREDITO", "SISTEMA", "1.1.5.02"),
-                ("INGRESOS_VENTAS", "SISTEMA", "4.1.1"),
-                ("COMPRAS", "SISTEMA", "5.1.1"),
-                ("INVENTARIO", "SISTEMA", "1.1.2.01"),
-                ("GASTOS", "SISTEMA", "5.1.2"),
-                ("PROVEEDORES", "SISTEMA", "2.1.1.01"),
-                // Retenciones (ISLR e IVA): pasivos que el motor usa en los
-                // asientos de retención (ISLR al emitir) y de pago de facturas
-                // (IVA retenido «al momento del pago»).
-                ("IVA_RETENCION", "SISTEMA", "2.1.5.01"),
-                ("IVA_RETENIDO_CLIENTES", "SISTEMA", "1.1.5.03"),
-                ("HONORARIOS_MEDICOS_POR_PAGAR", "SISTEMA", "2.1.1.1.08"),
-                ("ANTICIPOS_PACIENTES", "SISTEMA", "2.1.4.01"),
-                ("RETENCION_ISLR_POS", "SISTEMA", "1.1.4.02"),
-                ("COMISIONES_BANCARIAS", "SISTEMA", "5.1.2")
+                ("CAJA_PRINCIPAL", "1.1.1.1.01"),
+                ("CXC_CLIENTES", "1.1.3.01"),
+                ("IVA_DEBITO", "1.1.5.01"),
+                ("IVA_CREDITO", "1.1.5.02"),
+                ("INGRESOS_VENTAS", "4.1.1"),
+                ("COMPRAS", "5.1.1"),
+                ("INVENTARIO", "1.1.2.01"),
+                ("GASTOS", "5.1.2"),
+                ("PROVEEDORES", "2.1.1.01"),
+                ("IVA_RETENCION", "2.1.5.01"),
+                ("IVA_RETENIDO_CLIENTES", "1.1.5.03"),
+                ("HONORARIOS_MEDICOS_POR_PAGAR", "2.1.1.1.08"),
+                ("ANTICIPOS_PACIENTES", "2.1.4.01"),
+                ("RETENCION_ISLR_POS", "1.1.4.02"),
+                ("COMISIONES_BANCARIAS", "5.1.2")
             };
 
             var empresas = context.Empresa.Select(e => e.Id).ToList();
             foreach (var empresaId in empresas)
             {
-                if (context.ConceptosOperacionales.Any(c => c.EmpresaId == empresaId))
+                var cuentasEmpresa = context.CuentasContables
+                    .Where(c => c.EmpresaId == empresaId)
+                    .ToList();
+                var cuentasPorCodigo = cuentasEmpresa
+                    .GroupBy(c => c.CodigoCuenta.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+                var existentesEmpresa = context.ConceptosOperacionales
+                    .Where(c => c.EmpresaId == empresaId)
+                    .ToList();
+                var nombresEnUso = new HashSet<string>(
+                    existentesEmpresa.Select(c => c.NombreConcepto.Trim()),
+                    StringComparer.OrdinalIgnoreCase);
+
+                // Asegura claves SISTEMA faltantes y enlaza CuentaContableId si existe la cuenta
+                foreach (var (nombre, cuenta) in clavesSistema)
                 {
-                    // Empresa ya configurada: sólo se completan las CUENTAS BASE
-                    // (SISTEMA) que falten, para que el motor de asientos tenga
-                    // sus contrapartidas mapeadas desde el panel de conceptos.
-                    foreach (var (nombre, tipo, cuenta) in semilla.Where(s => s.Tipo == "SISTEMA"))
+                    cuentasPorCodigo.TryGetValue(cuenta, out var ctaSis);
+                    var existeSis = existentesEmpresa.FirstOrDefault(c =>
+                        c.TipoOperacion == "SISTEMA" && c.NombreConcepto == nombre);
+                    if (existeSis != null)
                     {
-                        if (context.ConceptosOperacionales.Any(c =>
-                            c.EmpresaId == empresaId
-                            && c.TipoOperacion == tipo
-                            && c.NombreConcepto == nombre))
-                            continue;
+                        if (!existeSis.CuentaContableId.HasValue && ctaSis != null)
+                            existeSis.CuentaContableId = ctaSis.Id;
+                        continue;
+                    }
+
+                    var nuevoSis = new ConceptoOperacional
+                    {
+                        EmpresaId = empresaId,
+                        NombreConcepto = nombre,
+                        TipoOperacion = "SISTEMA",
+                        CuentaContable = cuenta,
+                        CuentaContableId = ctaSis?.Id,
+                        UsarNombreCuentaContable = true
+                    };
+                    context.ConceptosOperacionales.Add(nuevoSis);
+                    nombresEnUso.Add(nombre);
+                }
+
+                // Si la empresa aún no tiene conceptos operativos (VENTA/GASTO/COMPRA),
+                // los genera directamente desde sus cuentas reales activas y de movimiento.
+                var tieneOperativos = existentesEmpresa.Any(c =>
+                    c.TipoOperacion == "VENTA" || c.TipoOperacion == "GASTO" || c.TipoOperacion == "COMPRA");
+                if (!tieneOperativos)
+                {
+                    foreach (var cta in cuentasEmpresa
+                        .Where(c => c.Activa && c.EsMovimiento)
+                        .OrderBy(c => c.CodigoCuenta))
+                    {
+                        var cod = (cta.CodigoCuenta ?? string.Empty).Trim();
+                        string? tipoOp = null;
+                        if (cod.StartsWith("4.1", StringComparison.OrdinalIgnoreCase))
+                            tipoOp = "VENTA";
+                        else if (cod.StartsWith("5.", StringComparison.OrdinalIgnoreCase)
+                            || cod.StartsWith("6.", StringComparison.OrdinalIgnoreCase))
+                            tipoOp = "GASTO";
+
+                        if (tipoOp == null) continue;
+
+                        var baseNombre = string.IsNullOrWhiteSpace(cta.NombreCuenta) ? cod : cta.NombreCuenta.Trim();
+                        var nombreFinal = nombresEnUso.Contains(baseNombre) ? $"{baseNombre} ({cod})" : baseNombre;
+                        nombresEnUso.Add(nombreFinal);
 
                         context.ConceptosOperacionales.Add(new ConceptoOperacional
                         {
                             EmpresaId = empresaId,
-                            NombreConcepto = nombre,
-                            TipoOperacion = tipo,
-                            CuentaContable = cuenta
+                            NombreConcepto = nombreFinal,
+                            TipoOperacion = tipoOp,
+                            CuentaContable = cod,
+                            CuentaContableId = cta.Id,
+                            UsarNombreCuentaContable = true
                         });
                     }
-                    continue;
-                }
-
-                foreach (var (nombre, tipo, cuenta) in semilla)
-                {
-                    context.ConceptosOperacionales.Add(new ConceptoOperacional
-                    {
-                        EmpresaId = empresaId,
-                        NombreConcepto = nombre,
-                        TipoOperacion = tipo,
-                        CuentaContable = cuenta
-                    });
                 }
             }
 

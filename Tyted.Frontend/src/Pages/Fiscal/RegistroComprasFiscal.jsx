@@ -34,6 +34,11 @@ export default function RegistroComprasFiscal() {
 
   // --- ALTAS FISCALES ---
   const [proveedores, setProveedores] = useState([]);
+  const [proveedoresEmpresaId, setProveedoresEmpresaId] = useState(null);
+  useEffect(() => {
+    setProveedores([]);
+    setProveedoresEmpresaId(null);
+  }, [empresaId]);
   // --- ALTA RÁPIDA DE PROVEEDOR FISCAL (botón ➕ junto al selector) ---
   const [modalProveedorRapido, setModalProveedorRapido] = useState(false);
   const [proveedorNuevo, setProveedorNuevo] = useState({ rif: '', razonsocial: '', telefono: '', direccion: '' });
@@ -63,15 +68,16 @@ export default function RegistroComprasFiscal() {
   }, [libro.cargarCompras, mostrarConsultas, mostrarReporte]);
 
   const asegurarCatalogos = async (necesitaConceptosGasto = false) => {
-    if (proveedores.length === 0) {
+    if (proveedoresEmpresaId !== empresaId || proveedores.length === 0) {
       try {
         const data = await fiscalApi.getProveedores(empresaId);
         setProveedores(Array.isArray(data) ? data : (data?.$values || []));
+        setProveedoresEmpresaId(empresaId);
       } catch (error) {
         console.warn('Error cargando proveedores:', error);
       }
     }
-    if (necesitaConceptosGasto && (!altaGasto.conceptosGasto || altaGasto.conceptosGasto.length === 0)) {
+    if (necesitaConceptosGasto) {
       await altaGasto.cargarConceptos();
     }
   };
