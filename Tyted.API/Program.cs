@@ -145,6 +145,7 @@ builder.Services.AddScoped<RetencionIslrService>();
 builder.Services.AddScoped<EmpresaAccessService>();
 // Fiscal: gastos declarativos (sin inventario) con contabilización automática
 builder.Services.AddScoped<GastoService>();
+builder.Services.AddScoped<ValidadorDuplicadoFiscalCompraService>();
 // Bancos y conciliación bancaria (auxiliar multimoneda)
 builder.Services.AddScoped<BancosService>();
 // Cesión de cartera y factoring indexado (Cashea)

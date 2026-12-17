@@ -3,6 +3,8 @@ import { ConfigContext } from '../../Context/ConfigContext';
 import { fmt, TIPOS_TRANSACCION } from './libroComprasHelpers';
 import SelectorPeriodoDoc from './SelectorPeriodoDoc';
 import { diaIso } from './periodoDocHelper';
+import AlertaDuplicadoFiscal from './AlertaDuplicadoFiscal';
+import { normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
 import {
   barraPieFormulario,
   botonIconoInline,
@@ -27,8 +29,14 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
     totalesFormCompra, contabilizarAuto, setContabilizarAuto,
     guardandoCompra, guardarCompraFiscal,
     cambiarFechaCompra, cambiarPeriodoCompra, avisoPeriodo,
-    avisoEmision, esEmisionAnterior
+    avisoEmision, esEmisionAnterior, duplicado
   } = alta;
+
+  const manejarBlurFiscal = (campo, valor) => {
+    const normalizado = normalizarDocTexto(valor);
+    setFormCompra((prev) => ({ ...prev, [campo]: normalizado }));
+    duplicado?.verificarDuplicado({ [campo]: normalizado });
+  };
 
   return (
     <>
@@ -80,11 +88,28 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
       <div className="fiscal-grid" style={{ ...grid12, marginBottom: '14px' }}>
         <div className="fiscal-span-3">
           <label style={labelFiscal}>N° Factura *</label>
-          <input type="text" value={formCompra.numeroFactura} onChange={(e) => setFormCompra({ ...formCompra, numeroFactura: e.target.value })} placeholder="F-0001" style={controlFiscal} />
+          <input
+            type="text"
+            value={formCompra.numeroFactura}
+            onChange={(e) => setFormCompra({ ...formCompra, numeroFactura: e.target.value })}
+            onBlur={(e) => manejarBlurFiscal('numeroFactura', e.target.value)}
+            placeholder="F-0001"
+            style={{
+              ...controlFiscal,
+              borderColor: duplicado?.estadoDuplicado?.existeExacto ? '#ef4444' : undefined
+            }}
+          />
         </div>
         <div className="fiscal-span-3">
           <label style={labelFiscal}>N° Control {formCompra.tipoTransaccion === '01' ? '*' : '(opcional 02/03)'}</label>
-          <input type="text" value={formCompra.numeroControl} onChange={(e) => setFormCompra({ ...formCompra, numeroControl: e.target.value })} placeholder="00-00000000 (o S/N)" style={controlFiscal} />
+          <input
+            type="text"
+            value={formCompra.numeroControl}
+            onChange={(e) => setFormCompra({ ...formCompra, numeroControl: e.target.value })}
+            onBlur={(e) => manejarBlurFiscal('numeroControl', e.target.value)}
+            placeholder="00-00000000 (o S/N)"
+            style={controlFiscal}
+          />
         </div>
         <div className="fiscal-span-3">
           <label style={labelFiscal}>Tipo (SENIAT)</label>
@@ -97,6 +122,13 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
           <input type="text" value="Bs. (VES)" readOnly title="La factura de compra fiscal se registra en bolívares" style={{ ...controlFiscal, color: '#94a3b8' }} />
         </div>
       </div>
+
+      <AlertaDuplicadoFiscal
+        verificando={duplicado?.verificandoDuplicado}
+        estadoDuplicado={duplicado?.estadoDuplicado}
+        confirmarMaquinaDistinta={duplicado?.confirmarMaquinaDistinta}
+        onToggleConfirmarMaquinaDistinta={duplicado?.setConfirmarMaquinaDistinta}
+      />
 
       {/* Aviso: factura emitida en fecha anterior al periodo de imputación */}
       {esEmisionAnterior && (
@@ -197,7 +229,20 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
             🧾 Contabilizar automáticamente
           </label>
           <button onClick={onCancelar} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
-          <button onClick={guardarCompraFiscal} disabled={guardandoCompra} style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 18px', cursor: guardandoCompra ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoCompra ? 0.6 : 1 }}>
+          <button
+            onClick={guardarCompraFiscal}
+            disabled={guardandoCompra || duplicado?.bloqueadoPorDuplicado}
+            style={{
+              background: '#16a34a',
+              color: '#fff',
+              border: 'none',
+              borderRadius: '8px',
+              padding: '9px 18px',
+              cursor: guardandoCompra ? 'wait' : (duplicado?.bloqueadoPorDuplicado ? 'not-allowed' : 'pointer'),
+              fontWeight: 'bold',
+              opacity: (guardandoCompra || duplicado?.bloqueadoPorDuplicado) ? 0.55 : 1
+            }}
+          >
             {guardandoCompra ? '⏳ Guardando…' : '💾 Guardar factura'}
           </button>
         </div>

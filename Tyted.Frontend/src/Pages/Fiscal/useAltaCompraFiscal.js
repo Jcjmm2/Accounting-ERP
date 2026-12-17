@@ -1,7 +1,8 @@
-import { useState, useContext } from 'react';
+import { useState, useContext, useRef } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { guiaCuentasBase } from './libroComprasHelpers';
+import { useVerificacionDuplicadoFiscal, normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
 import {
   fechaHoy,
   periodoSeleccionadoParaAlta,
@@ -36,11 +37,20 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
   const { tasa, periodos, periodoActivo } = useContext(ConfigContext);
 
   const [guardandoCompra, setGuardandoCompra] = useState(false);
+  const enviandoRef = useRef(false);
   const [contabilizarAuto, setContabilizarAuto] = useState(true);
   const [formCompra, setFormCompra] = useState(() => formCompraInicial(periodos, periodoActivo));
   const [lineasCompra, setLineasCompra] = useState([]);
   const [buscadorProd, setBuscadorProd] = useState('');
   const [resultadosProd, setResultadosProd] = useState([]);
+
+  const duplicado = useVerificacionDuplicadoFiscal({
+    empresaId,
+    codigoProv: formCompra.codigoProv,
+    numeroFactura: formCompra.numeroFactura,
+    numeroControl: formCompra.numeroControl,
+    tipoTransaccion: formCompra.tipoTransaccion
+  });
 
   // Limpia el modo FACTURA al abrirlo, usando el periodo global de trabajo.
   const limpiar = () => {
@@ -48,6 +58,7 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
     setLineasCompra([]);
     setBuscadorProd('');
     setResultadosProd([]);
+    duplicado.limpiarVerificacion();
   };
 
   // --- PERIODO DE IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071) ---
@@ -133,39 +144,53 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
   };
 
   const guardarCompraFiscal = async () => {
-    if (lineasCompra.length === 0) { alert('⚠️ Agregue al menos una línea a la compra fiscal.'); return; }
+    if (enviandoRef.current) return false;
+    if (lineasCompra.length === 0) { alert('⚠️ Agregue al menos una línea a la compra fiscal.'); return false; }
     // PERIODO DE IMPUTACIÓN ABIERTO + emisión ≤ cierre del periodo (el backend
     // vuelve a validar ambas reglas al crear el documento).
-    if (!periodoDocCompra) { alert('⚠️ Seleccione el periodo de imputación (Libro / Forma 30).'); return; }
-    if (esPeriodoCerrado(periodoDocCompra)) { alert(`⚠️ El periodo de imputación «${periodoDocCompra.nombre || etiquetaPeriodo(periodoDocCompra)}» está CERRADO.`); return; }
+    if (!periodoDocCompra) { alert('⚠️ Seleccione el periodo de imputación (Libro / Forma 30).'); return false; }
+    if (esPeriodoCerrado(periodoDocCompra)) { alert(`⚠️ El periodo de imputación «${periodoDocCompra.nombre || etiquetaPeriodo(periodoDocCompra)}» está CERRADO.`); return false; }
     const emision = validarEmisionVsImputacion({ fechaEmision: formCompra.fecha, periodoImputacion: periodoDocCompra });
-    if (!emision.valida) { alert(`⚠️ ${emision.error}`); return; }
-    if (!formCompra.codigoProv) { alert('⚠️ Seleccione el proveedor (su RIF alimenta el Libro de Compras).'); return; }
-    if (!formCompra.numeroFactura?.trim()) { alert('⚠️ Indique el N° de factura (dato obligatorio del Libro de Compras).'); return; }
-    if (formCompra.tipoTransaccion === '01' && !formCompra.numeroControl?.trim()) {
+    if (!emision.valida) { alert(`⚠️ ${emision.error}`); return false; }
+    if (!formCompra.codigoProv) { alert('⚠️ Seleccione el proveedor (su RIF alimenta el Libro de Compras).'); return false; }
+    const numFactNorm = normalizarDocTexto(formCompra.numeroFactura);
+    const numCtrlNorm = normalizarDocTexto(formCompra.numeroControl);
+    if (!numFactNorm) { alert('⚠️ Indique el N° de factura (dato obligatorio del Libro de Compras).'); return false; }
+    if (formCompra.tipoTransaccion === '01' && !numCtrlNorm) {
       alert('⚠️ El N° de control es obligatorio para el tipo 01 (Registro).\n\nEs un dato obligatorio del Libro de Compras; si el documento no tiene control, escriba «S/N».');
-      return;
+      return false;
     }
 
-    const confirmado = window.confirm(
-      'Registrar la compra fiscal (documento declarativo).\n\n' +
-      `Periodo de imputación: ${etiquetaPeriodo(periodoDocCompra)}\n` +
-      `Fecha de emisión (factura): ${formCompra.fecha || '—'}\n` +
-      'NO afecta el inventario: sin aumento de stock, sin actualización de costos y sin kardex.' +
-      (contabilizarAuto ? '\nSe generará además su comprobante contable en el periodo de imputación.' : '')
-    );
-    if (!confirmado) return;
+    if (duplicado.estadoDuplicado?.existeExacto) {
+      alert(duplicado.estadoDuplicado.mensaje);
+      return false;
+    }
+    if (duplicado.estadoDuplicado?.esAlertaMismoNumeroDistintoControl && !duplicado.confirmarMaquinaDistinta) {
+      alert(`${duplicado.estadoDuplicado.mensaje}\n\nMarque la casilla de confirmación antes de guardar.`);
+      return false;
+    }
 
-    setGuardandoCompra(true);
+    enviandoRef.current = true;
     try {
+      const confirmado = window.confirm(
+        'Registrar la compra fiscal (documento declarativo).\n\n' +
+        `Periodo de imputación: ${etiquetaPeriodo(periodoDocCompra)}\n` +
+        `Fecha de emisión (factura): ${formCompra.fecha || '—'}\n` +
+        'NO afecta el inventario: sin aumento de stock, sin actualización de costos y sin kardex.' +
+        (contabilizarAuto ? '\nSe generará además su comprobante contable en el periodo de imputación.' : '')
+      );
+      if (!confirmado) return false;
+
+      setGuardandoCompra(true);
       const creada = await fiscalApi.crearCompraFiscal({
         empresaId,
         codigoProv: Number(formCompra.codigoProv),
         periodoFiscalId: formCompra.periodoId ? Number(formCompra.periodoId) : null,
         fechaCompra: `${formCompra.fecha}T12:00:00`,
-        numeroFactura: formCompra.numeroFactura,
-        numeroControl: formCompra.numeroControl || null,
+        numeroFactura: numFactNorm,
+        numeroControl: numCtrlNorm || null,
         tipoTransaccion: formCompra.tipoTransaccion,
+        confirmarDuplicadoMaquinaDistinta: Boolean(duplicado.confirmarMaquinaDistinta),
         // El formulario fiscal captura en BOLÍVARES: TipoMoneda VES le indica al
         // backend que los costos llegan en CostoUnitarioMonedaExt (Bs. exactos).
         tipoMoneda: 'VES',
@@ -198,9 +223,13 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
       return true;
     } catch (error) {
       console.error('Error creando compra fiscal:', error);
+      if (error?.response?.status === 409) {
+        await duplicado.verificarDuplicado({ numeroFactura: numFactNorm, numeroControl: numCtrlNorm });
+      }
       alert(`❌ No se pudo registrar la compra fiscal:\n${mensajeErrorApi(error)}`);
       return false;
     } finally {
+      enviandoRef.current = false;
       setGuardandoCompra(false);
     }
   };
@@ -214,6 +243,7 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
     contabilizarAuto, setContabilizarAuto,
     guardandoCompra,
     guardarCompraFiscal, limpiar,
+    duplicado,
     // Periodo de imputación elegido y aviso si difiere del periodo global.
     periodoDocCompra,
     cambiarFechaCompra, cambiarPeriodoCompra,

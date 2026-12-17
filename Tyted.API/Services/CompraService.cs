@@ -10,12 +10,18 @@ namespace Tyted.API.Services
         private readonly TytedContext _context;
         private readonly MotorAsientosAutomaticos? _motor;
         private readonly BancosService? _bancos;
+        private readonly ValidadorDuplicadoFiscalCompraService _validadorDuplicado;
 
-        public CompraService(TytedContext context, MotorAsientosAutomaticos? motor = null, BancosService? bancos = null)
+        public CompraService(
+            TytedContext context,
+            MotorAsientosAutomaticos? motor = null,
+            BancosService? bancos = null,
+            ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null)
         {
             _context = context;
             _motor = motor;
             _bancos = bancos;
+            _validadorDuplicado = validadorDuplicado ?? new ValidadorDuplicadoFiscalCompraService(context);
         }
 
         public async Task<Compra> RegistrarCompraAsync(Compra compra, int usuarioId = 1, bool contabilizarAutomaticamente = true)
@@ -25,6 +31,23 @@ namespace Tyted.API.Services
             {
                 if (compra.Detalles == null || !compra.Detalles.Any())
                     throw new InvalidOperationException("La compra no tiene productos detallados.");
+
+                if (!string.IsNullOrWhiteSpace(compra.NumeroFactura))
+                    compra.NumeroFactura = ValidadorDuplicadoFiscalCompraService.NormalizarDocumento(compra.NumeroFactura);
+                if (!string.IsNullOrWhiteSpace(compra.NumeroControl))
+                    compra.NumeroControl = ValidadorDuplicadoFiscalCompraService.NormalizarDocumentoNullable(compra.NumeroControl);
+                compra.TipoTransaccion = ValidadorDuplicadoFiscalCompraService.NormalizarTipoTransaccion(compra.TipoTransaccion);
+
+                if (compra.CodigoProv.HasValue && !string.IsNullOrWhiteSpace(compra.NumeroFactura))
+                {
+                    await _validadorDuplicado.ValidarYArrojarSiDuplicadoAsync(
+                        compra.EmpresaId,
+                        compra.CodigoProv,
+                        compra.NumeroFactura,
+                        compra.NumeroControl,
+                        compra.TipoTransaccion,
+                        compra.ConfirmarDuplicadoMaquinaDistinta);
+                }
 
                 // 1. Vincular la compra al contexto
                 _context.Compras.Add(compra);
@@ -316,7 +339,7 @@ namespace Tyted.API.Services
             // prescindir de él porque refieren a un documento afectado.
             if (string.IsNullOrWhiteSpace(compra.NumeroFactura))
                 throw new Exception("El N° de factura de la compra fiscal es obligatorio (dato del Libro de Compras).");
-            compra.NumeroFactura = compra.NumeroFactura.Trim();
+            compra.NumeroFactura = ValidadorDuplicadoFiscalCompraService.NormalizarDocumento(compra.NumeroFactura);
 
             compra.TipoTransaccion = string.IsNullOrWhiteSpace(compra.TipoTransaccion)
                 ? "01"
@@ -328,8 +351,15 @@ namespace Tyted.API.Services
                 throw new Exception(
                     "El N° de control de la factura es obligatorio (tipo 01 Registro; dato del Libro de Compras). " +
                     "Si el documento no tiene control, escriba «S/N».");
-            if (!string.IsNullOrWhiteSpace(compra.NumeroControl))
-                compra.NumeroControl = compra.NumeroControl.Trim();
+            compra.NumeroControl = ValidadorDuplicadoFiscalCompraService.NormalizarDocumentoNullable(compra.NumeroControl);
+
+            await _validadorDuplicado.ValidarYArrojarSiDuplicadoAsync(
+                compra.EmpresaId,
+                compra.CodigoProv,
+                compra.NumeroFactura,
+                compra.NumeroControl,
+                compra.TipoTransaccion,
+                compra.ConfirmarDuplicadoMaquinaDistinta);
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -445,7 +475,15 @@ namespace Tyted.API.Services
                 compra.TasaDeCambio = tasa;
 
                 _context.Compras.Add(compra);
-                await _context.SaveChangesAsync();
+                try
+                {
+                    await _context.SaveChangesAsync();
+                }
+                catch (DbUpdateException ex) when (ValidadorDuplicadoFiscalCompraService.EsViolacionIndiceUnicoPostgres(ex))
+                {
+                    throw new DuplicadoFiscalException(
+                        $"⛔ Factura duplicada: Ya existe una compra activa para este proveedor con la factura N° {compra.NumeroFactura} (Control: {compra.NumeroControl ?? "S/N"}).");
+                }
                 await transaction.CommitAsync();
                 return compra;
             }

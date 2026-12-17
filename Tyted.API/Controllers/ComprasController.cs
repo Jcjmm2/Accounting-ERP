@@ -18,13 +18,20 @@ namespace Tyted.API.Controllers
         // compra (integración administrativo-contable, plan BE-F4).
         private readonly MotorAsientosAutomaticos _motor;
         private readonly EmpresaAccessService _access;
+        private readonly ValidadorDuplicadoFiscalCompraService _validadorDuplicado;
 
-        public ComprasController(TytedContext context, CompraService compraService, MotorAsientosAutomaticos motor, EmpresaAccessService access)
+        public ComprasController(
+            TytedContext context,
+            CompraService compraService,
+            MotorAsientosAutomaticos motor,
+            EmpresaAccessService access,
+            ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null)
         {
             _context = context;
             _compraService = compraService;
             _motor = motor;
             _access = access;
+            _validadorDuplicado = validadorDuplicado ?? new ValidadorDuplicadoFiscalCompraService(context);
         }
 
         // GET: api/Compras
@@ -86,10 +93,45 @@ namespace Tyted.API.Controllers
                 var creada = await _compraService.CrearCompraFiscalAsync(compra);
                 return Ok(creada);
             }
+            catch (DuplicadoFiscalException ex)
+            {
+                return Conflict(new
+                {
+                    message = ex.Message,
+                    esAlertaMismoNumeroDistintoControl = ex.EsAlertaMismoNumeroDistintoControl,
+                    detalle = ex.Detalle
+                });
+            }
             catch (Exception ex)
             {
                 return BadRequest(new { message = ex.Message });
             }
+        }
+
+        [HttpGet("verificar-duplicado")]
+        public async Task<ActionResult<ResultadoVerificacionDuplicadoFiscal>> VerificarDuplicado(
+            [FromQuery] int empresaId,
+            [FromQuery] int? codigoProv,
+            [FromQuery] string? numeroFactura,
+            [FromQuery] string? numeroControl,
+            [FromQuery] string? tipoTransaccion,
+            [FromQuery] int? excluirId,
+            [FromQuery] string? excluirOrigen)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras");
+
+            var resultado = await _validadorDuplicado.VerificarAsync(
+                empresaId,
+                codigoProv,
+                numeroFactura,
+                numeroControl,
+                tipoTransaccion,
+                excluirId,
+                excluirOrigen);
+            return Ok(resultado);
         }
 
         // GET: api/Compras/5
@@ -131,6 +173,15 @@ namespace Tyted.API.Controllers
                 var nuevaCompra = await _compraService.RegistrarCompraAsync(compra, usuarioId);
                 return CreatedAtAction(nameof(GetCompra),
                     new { id = nuevaCompra.Id, empresaId = nuevaCompra.EmpresaId }, nuevaCompra);
+            }
+            catch (DuplicadoFiscalException ex)
+            {
+                return Conflict(new
+                {
+                    message = ex.Message,
+                    esAlertaMismoNumeroDistintoControl = ex.EsAlertaMismoNumeroDistintoControl,
+                    detalle = ex.Detalle
+                });
             }
             catch (Exception ex)
             {
@@ -182,9 +233,9 @@ namespace Tyted.API.Controllers
             try
             {
                 compra.TipoTransaccion = dto.TipoTransaccion;
-                compra.NumeroControl = dto.NumeroControl;
+                compra.NumeroControl = ValidadorDuplicadoFiscalCompraService.NormalizarDocumentoNullable(dto.NumeroControl);
                 if (!string.IsNullOrWhiteSpace(dto.NumeroFactura))
-                    compra.NumeroFactura = dto.NumeroFactura;
+                    compra.NumeroFactura = ValidadorDuplicadoFiscalCompraService.NormalizarDocumento(dto.NumeroFactura);
 
                 // Proveedor solo si la factura aún no está contabilizada.
                 if (!compra.AsientoContableId.HasValue && dto.ProveedorId.HasValue && dto.ProveedorId.Value > 0)
@@ -194,6 +245,16 @@ namespace Tyted.API.Controllers
                         return BadRequest("El proveedor no pertenece a la empresa de la compra.");
                     compra.CodigoProv = dto.ProveedorId.Value;
                 }
+
+                await _validadorDuplicado.ValidarYArrojarSiDuplicadoAsync(
+                    compra.EmpresaId,
+                    compra.CodigoProv,
+                    compra.NumeroFactura,
+                    compra.NumeroControl,
+                    compra.TipoTransaccion,
+                    dto.ConfirmarDuplicadoMaquinaDistinta,
+                    excluirId: compra.Id,
+                    excluirOrigen: "COMPRA");
 
                 // Edición de fecha y/o periodo de imputación (permitida incluso con asiento
                 // automático: valida periodos abiertos y sincroniza el comprobante contable).
@@ -265,6 +326,24 @@ namespace Tyted.API.Controllers
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
                 return Ok(compra);
+            }
+            catch (DuplicadoFiscalException ex)
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new
+                {
+                    message = ex.Message,
+                    esAlertaMismoNumeroDistintoControl = ex.EsAlertaMismoNumeroDistintoControl,
+                    detalle = ex.Detalle
+                });
+            }
+            catch (DbUpdateException ex) when (ValidadorDuplicadoFiscalCompraService.EsViolacionIndiceUnicoPostgres(ex))
+            {
+                await transaction.RollbackAsync();
+                return Conflict(new
+                {
+                    message = $"⛔ Factura duplicada: Ya existe una compra activa para este proveedor con la factura N° {compra.NumeroFactura} (Control: {compra.NumeroControl ?? "S/N"})."
+                });
             }
             catch (InvalidOperationException ex)
             {
