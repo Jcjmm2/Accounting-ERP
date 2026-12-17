@@ -279,6 +279,16 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .HasForeignKey(c => c.EmpresaId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            modelBuilder.Entity<ConceptoOperacional>()
+                .Property(c => c.UsarNombreCuentaContable)
+                .HasDefaultValue(true);
+
+            modelBuilder.Entity<ConceptoOperacional>()
+                .HasOne(c => c.CuentaContableNav)
+                .WithMany()
+                .HasForeignKey(c => c.CuentaContableId)
+                .OnDelete(DeleteBehavior.SetNull);
+
             // Gasto → concepto (borrado en cascada del enlace, no del gasto)
             modelBuilder.Entity<Gasto>()
                 .HasOne(g => g.ConceptoOperacional)

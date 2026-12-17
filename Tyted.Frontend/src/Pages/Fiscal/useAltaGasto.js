@@ -1,4 +1,4 @@
-import { useState, useContext, useMemo } from 'react';
+import { useState, useContext, useMemo, useEffect } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { guiaCuentasBase } from './libroComprasHelpers';
@@ -47,13 +47,16 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
   // Conceptos de operación tipo GASTO (catálogo por empresa, puente con el
   // plan de cuentas): reemplazan la lista estática de categorías.
   const [conceptosGasto, setConceptosGasto] = useState([]);
+  useEffect(() => {
+    setConceptosGasto([]);
+  }, [empresaId]);
   const [formGasto, setFormGasto] = useState(() => formGastoInicial(periodos, periodoActivo));
   // Modo híbrido ISLR: preselección de la casilla de emisión (desmarcable).
   const [islrEnGasto, setIslrEnGasto] = useState(false);
 
-  // Catálogo de conceptos GASTO (una sola vez por sesión).
+  // Catálogo de conceptos GASTO de la empresa activa (siempre actualizado por empresaId).
   const cargarConceptos = async () => {
-    if (conceptosGasto.length > 0) return;
+    if (!empresaId) { setConceptosGasto([]); return; }
     try {
       const data = await fiscalApi.getConceptos({ empresaId, tipo: 'GASTO' });
       setConceptosGasto(Array.isArray(data) ? data : (data?.$values || []));
@@ -178,7 +181,8 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     const tasasActivas = [...new Set(lineasGastoCalc.filter((linea) => linea.baseBs > 0).map((linea) => linea.tasaIVA))];
     const alicuota = tasasActivas.length === 1 ? tasasActivas[0] : 0;
     const descripciones = lineasGastoCalc.map((linea) => linea.descripcion.trim()).filter(Boolean);
-    const conceptoDocumento = (descripciones.join(' / ') || conceptosGasto.find((x) => Number(x.id) === Number(conceptoGastoId))?.nombreConcepto || 'Gasto fiscal').slice(0, 300);
+    const conceptoObj = conceptosGasto.find((x) => Number(x.id) === Number(conceptoGastoId));
+    const conceptoDocumento = (descripciones.join(' / ') || conceptoObj?.nombreMostrar || conceptoObj?.nombreConcepto || 'Gasto fiscal').slice(0, 300);
     const etiquetaIva = `IVA total Bs. ${totalesGasto.iva.toFixed(2)} (alícuotas: ${tasasActivas.join('%, ')}%)`;
 
     const confirmado = window.confirm(

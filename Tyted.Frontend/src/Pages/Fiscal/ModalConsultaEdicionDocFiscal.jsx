@@ -341,7 +341,7 @@ export default function ModalConsultaEdicionDocFiscal({
                     <option value="">Seleccione concepto contable…</option>
                     {conceptosGasto.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.nombreConcepto} (Cta: {c.cuentaContable})
+                        {c.nombreMostrar || c.nombreConcepto} (Cta: {c.cuentaContable})
                       </option>
                     ))}
                   </select>

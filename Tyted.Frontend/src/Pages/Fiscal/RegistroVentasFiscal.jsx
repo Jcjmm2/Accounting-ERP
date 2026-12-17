@@ -190,6 +190,9 @@ export default function RegistroVentasFiscal() {
   // buscador de productos en el módulo fiscal (ventas sin inventario). Su
   // CuentaContable genera el Haber del asiento contable por línea.
   const [conceptosIngreso, setConceptosIngreso] = useState([]);
+  useEffect(() => {
+    setConceptosIngreso([]);
+  }, [empresaId]);
   const [nuevaLinea, setNuevaLinea] = useState({
     conceptoId: '',
     descripcion: '',
@@ -632,14 +635,12 @@ export default function RegistroVentasFiscal() {
     setMostrarForm(true);
     await cargarClientesEmpresa();
     // Categorías de ingreso (conceptos tipo VENTA) de la empresa activa:
-    // sustituyen al buscador de productos en la venta fiscal declarativa.
-    if (conceptosIngreso.length === 0) {
-      try {
-        const data = await fiscalApi.getConceptos({ empresaId, tipo: 'VENTA' });
-        setConceptosIngreso(Array.isArray(data) ? data : (data?.$values || []));
-      } catch (error) {
-        console.warn('Error cargando conceptos de ingreso:', error);
-      }
+    // se recargan siempre en apertura para evitar caché de otra empresa o nombres desactualizados.
+    try {
+      const data = await fiscalApi.getConceptos({ empresaId, tipo: 'VENTA' });
+      setConceptosIngreso(Array.isArray(data) ? data : (data?.$values || []));
+    } catch (error) {
+      console.warn('Error cargando conceptos de ingreso:', error);
     }
   };
 
@@ -1486,14 +1487,14 @@ export default function RegistroVentasFiscal() {
                       setNuevaLinea({
                         ...nuevaLinea,
                         conceptoId: e.target.value,
-                        descripcion: concepto ? concepto.nombreConcepto : '' // Autocompleta la descripción
+                        descripcion: concepto ? (concepto.nombreMostrar || concepto.nombreConcepto) : ''
                       });
                     }}
                     style={controlFiscal}
                   >
                     <option value="">Seleccione…</option>
                     {conceptosIngreso.map((c) => (
-                      <option key={c.id} value={c.id}>{c.nombreConcepto} (Cta: {c.cuentaContable})</option>
+                      <option key={c.id} value={c.id}>{c.nombreMostrar || c.nombreConcepto} (Cta: {c.cuentaContable})</option>
                     ))}
                   </select>
                 </div>
@@ -1504,7 +1505,7 @@ export default function RegistroVentasFiscal() {
                     type="text"
                     value={nuevaLinea.descripcion}
                     onChange={(e) => setNuevaLinea({ ...nuevaLinea, descripcion: e.target.value })}
-                    placeholder="Ej: Facturación mensual Internet"
+                    placeholder="Ej: Descripción del servicio o venta"
                     style={controlFiscal}
                   />
                 </div>
@@ -1579,7 +1580,7 @@ export default function RegistroVentasFiscal() {
                           {l.descripcion || '—'}
                           {conceptoLinea && (
                             <span style={{ display: 'block', color: '#64748b', fontSize: '0.72rem' }}>
-                              {conceptoLinea.nombreConcepto} · Cta {conceptoLinea.cuentaContable}
+                              {conceptoLinea.nombreMostrar || conceptoLinea.nombreConcepto} · Cta {conceptoLinea.cuentaContable}
                             </span>
                           )}
                         </td>

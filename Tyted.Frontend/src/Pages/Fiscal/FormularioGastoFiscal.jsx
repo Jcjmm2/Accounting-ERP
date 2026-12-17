@@ -112,7 +112,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
             <option value="">Seleccione un concepto…</option>
             {conceptosGasto.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.nombreConcepto} (Cta: {c.cuentaContable}{c.aplicaRetencionIslr ? ' · 📑 ISLR' : ''})
+                {c.nombreMostrar || c.nombreConcepto} (Cta: {c.cuentaContable}{c.aplicaRetencionIslr ? ' · 📑 ISLR' : ''})
               </option>
             ))}
           </select>
@@ -186,7 +186,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
               📑 Emitir retención ISLR al finalizar
             </label>
             <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-              El concepto «{conceptoSel.nombreConcepto}» está marcado como sujeto a ISLR
+              El concepto «{conceptoSel.nombreMostrar || conceptoSel.nombreConcepto}» está marcado como sujeto a ISLR
               {Number(conceptoSel.conceptoIslrSugeridoId) > 0 ? ' (concepto ISLR sugerido preseleccionado)' : ''}.
               La emisión es explícita por documento: se confirma en el modal y el monto se congela en Bs. con correlativo SENIAT.
             </span>

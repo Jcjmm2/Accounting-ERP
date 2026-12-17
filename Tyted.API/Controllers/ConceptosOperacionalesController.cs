@@ -112,7 +112,7 @@ namespace Tyted.API.Controllers
 
         // GET: api/conceptos-operacionales?empresaId=1&tipo=GASTO
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<ConceptoOperacional>>> GetConceptos(
+        public async Task<ActionResult<IEnumerable<ConceptoOperacionalDto>>> GetConceptos(
             [FromQuery] int empresaId,
             [FromQuery] string? tipo)
         {
@@ -123,14 +123,28 @@ namespace Tyted.API.Controllers
 
             var query = _context.ConceptosOperacionales
                 .AsNoTracking()
-                .AsQueryable();
-
-            query = query.Where(c => c.EmpresaId == empresaId);
+                .Where(c => c.EmpresaId == empresaId);
 
             if (!string.IsNullOrWhiteSpace(tipo))
                 query = query.Where(c => c.TipoOperacion == tipo.ToUpper());
 
-            return await query.OrderBy(c => c.NombreConcepto).ToListAsync();
+            var conceptos = await query.ToListAsync();
+            var cuentasEmpresa = await _context.CuentasContables
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId)
+                .ToListAsync();
+
+            var cuentasPorId = cuentasEmpresa.ToDictionary(c => c.Id);
+            var cuentasPorCodigo = cuentasEmpresa
+                .GroupBy(c => c.CodigoCuenta.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var resultado = conceptos
+                .Select(c => MapearConceptoDto(c, cuentasPorId, cuentasPorCodigo))
+                .OrderBy(c => c.NombreMostrar)
+                .ToList();
+
+            return Ok(resultado);
         }
 
         // POST: api/conceptos-operacionales/importar
@@ -166,19 +180,32 @@ namespace Tyted.API.Controllers
             if (destinoActual.Count > 0)
                 _context.ConceptosOperacionales.RemoveRange(destinoActual);
 
-            var clon = origen.Select(c => new ConceptoOperacional
+            var cuentasDestinoPorCodigo = (await _context.CuentasContables
+                    .AsNoTracking()
+                    .Where(c => c.EmpresaId == request.EmpresaDestinoId)
+                    .ToListAsync())
+                .GroupBy(c => c.CodigoCuenta.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var clon = origen.Select(c =>
             {
-                EmpresaId = request.EmpresaDestinoId,
-                NombreConcepto = c.NombreConcepto,
-                TipoOperacion = c.TipoOperacion,
-                CuentaContable = c.CuentaContable,
-                CodigoSeniat = c.CodigoSeniat,
-                TipoPersona = c.TipoPersona,
-                PorcentajeRetencion = c.PorcentajeRetencion,
-                AplicaSustraendo = c.AplicaSustraendo,
-                MontoSustraendoBs = c.MontoSustraendoBs,
-                AplicaRetencionIslr = c.AplicaRetencionIslr,
-                ConceptoIslrSugeridoId = null
+                cuentasDestinoPorCodigo.TryGetValue((c.CuentaContable ?? string.Empty).Trim(), out var ctaDest);
+                return new ConceptoOperacional
+                {
+                    EmpresaId = request.EmpresaDestinoId,
+                    NombreConcepto = c.NombreConcepto,
+                    TipoOperacion = c.TipoOperacion,
+                    CuentaContable = c.CuentaContable,
+                    CuentaContableId = ctaDest?.Id,
+                    UsarNombreCuentaContable = c.UsarNombreCuentaContable,
+                    CodigoSeniat = c.CodigoSeniat,
+                    TipoPersona = c.TipoPersona,
+                    PorcentajeRetencion = c.PorcentajeRetencion,
+                    AplicaSustraendo = c.AplicaSustraendo,
+                    MontoSustraendoBs = c.MontoSustraendoBs,
+                    AplicaRetencionIslr = c.AplicaRetencionIslr,
+                    ConceptoIslrSugeridoId = null
+                };
             }).ToList();
 
             await _context.ConceptosOperacionales.AddRangeAsync(clon);
@@ -232,7 +259,7 @@ namespace Tyted.API.Controllers
 
         // GET: api/conceptos-operacionales/5
         [HttpGet("{id}")]
-        public async Task<ActionResult<ConceptoOperacional>> GetConcepto(int id)
+        public async Task<ActionResult<ConceptoOperacionalDto>> GetConcepto(int id)
         {
             var concepto = await _context.ConceptosOperacionales
                 .AsNoTracking()
@@ -243,21 +270,39 @@ namespace Tyted.API.Controllers
             // AISLAMIENTO POR EMPRESA: la empresa se toma de la fila en BD.
             await _access.ValidarAccesoYRolAsync(User, concepto.EmpresaId,
                 "AdminEmpresa", "Contador", "Auditor", "AlmacenCompras", "FacturacionCaja");
-            return concepto;
+
+            var cuentasEmpresa = await _context.CuentasContables
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == concepto.EmpresaId)
+                .ToListAsync();
+            var cuentasPorId = cuentasEmpresa.ToDictionary(c => c.Id);
+            var cuentasPorCodigo = cuentasEmpresa
+                .GroupBy(c => c.CodigoCuenta.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            return Ok(MapearConceptoDto(concepto, cuentasPorId, cuentasPorCodigo));
         }
 
         // POST: api/conceptos-operacionales
         [HttpPost]
         public async Task<ActionResult<ConceptoOperacional>> PostConcepto(ConceptoOperacional concepto)
         {
-            if (concepto is null || string.IsNullOrWhiteSpace(concepto.NombreConcepto))
-                return BadRequest(new { message = "El nombre del concepto es obligatorio." });
+            if (concepto is null)
+                return BadRequest(new { message = "Datos del concepto inválidos." });
 
             await _access.ValidarAccesoYRolAsync(User, concepto.EmpresaId, "AdminEmpresa", "Contador");
 
             concepto.TipoOperacion = (concepto.TipoOperacion ?? "GASTO").ToUpper();
             if (!TiposValidos.Contains(concepto.TipoOperacion))
                 return BadRequest(new { message = "El tipo de operación debe ser COMPRA, VENTA, GASTO, ISLR o SISTEMA." });
+
+            var errorCuenta = await ResolverYValidarCuentaContableAsync(concepto);
+            if (errorCuenta != null)
+                return BadRequest(new { message = errorCuenta });
+
+            if (string.IsNullOrWhiteSpace(concepto.NombreConcepto))
+                return BadRequest(new { message = "El nombre del concepto es obligatorio." });
+            concepto.NombreConcepto = concepto.NombreConcepto.Trim();
 
             // Atributos fiscales ISLR: normaliza persona/código SENIAT y calcula el
             // sustraendo en el SERVIDOR con la Unidad Tributaria VIGENTE.
@@ -272,10 +317,9 @@ namespace Tyted.API.Controllers
 
             var duplicado = await _context.ConceptosOperacionales.AnyAsync(c =>
                 c.EmpresaId == concepto.EmpresaId
-                && c.NombreConcepto == concepto.NombreConcepto
-                && c.TipoOperacion == concepto.TipoOperacion);
+                && c.NombreConcepto == concepto.NombreConcepto);
             if (duplicado)
-                return BadRequest(new { message = "Ya existe un concepto con ese nombre para esta empresa y tipo de operación." });
+                return BadRequest(new { message = "Ya existe un concepto con ese nombre para esta empresa." });
 
             _context.ConceptosOperacionales.Add(concepto);
             await _context.SaveChangesAsync();
@@ -293,8 +337,6 @@ namespace Tyted.API.Controllers
             // toma de la fila en BD, nunca del payload del cliente.
             await _access.ValidarAccesoYRolAsync(User, concepto.EmpresaId, "AdminEmpresa", "Contador");
 
-            concepto.NombreConcepto = datos.NombreConcepto?.Trim() ?? concepto.NombreConcepto;
-            concepto.CuentaContable = datos.CuentaContable?.Trim() ?? concepto.CuentaContable;
             if (!string.IsNullOrWhiteSpace(datos.TipoOperacion))
             {
                 var tipo = datos.TipoOperacion.ToUpper();
@@ -302,6 +344,19 @@ namespace Tyted.API.Controllers
                     return BadRequest(new { message = "El tipo de operación debe ser COMPRA, VENTA, GASTO, ISLR o SISTEMA." });
                 concepto.TipoOperacion = tipo;
             }
+
+            concepto.UsarNombreCuentaContable = datos.UsarNombreCuentaContable;
+            concepto.CuentaContableId = datos.CuentaContableId;
+            concepto.CuentaContable = datos.CuentaContable?.Trim() ?? concepto.CuentaContable;
+            if (!string.IsNullOrWhiteSpace(datos.NombreConcepto))
+                concepto.NombreConcepto = datos.NombreConcepto.Trim();
+
+            var errorCuenta = await ResolverYValidarCuentaContableAsync(concepto);
+            if (errorCuenta != null)
+                return BadRequest(new { message = errorCuenta });
+
+            if (string.IsNullOrWhiteSpace(concepto.NombreConcepto))
+                return BadRequest(new { message = "El nombre del concepto es obligatorio." });
 
             // Atributos fiscales ISLR (Decreto 1.808): el formulario los envía en
             // cada guardado; sin este bloque la edición NO persistía el código
@@ -321,14 +376,13 @@ namespace Tyted.API.Controllers
             if (errorSujecion != null)
                 return BadRequest(new { message = errorSujecion });
 
-            // Paridad con POST: el nombre debe ser único por empresa y tipo.
+            // Paridad con POST: el nombre debe ser único por empresa.
             var duplicado = await _context.ConceptosOperacionales.AnyAsync(c =>
                 c.EmpresaId == concepto.EmpresaId
                 && c.Id != id
-                && c.NombreConcepto == concepto.NombreConcepto
-                && c.TipoOperacion == concepto.TipoOperacion);
+                && c.NombreConcepto == concepto.NombreConcepto);
             if (duplicado)
-                return BadRequest(new { message = "Ya existe un concepto con ese nombre para esta empresa y tipo de operación." });
+                return BadRequest(new { message = "Ya existe un concepto con ese nombre para esta empresa." });
 
             try
             {
@@ -459,6 +513,305 @@ namespace Tyted.API.Controllers
                 recalculados
             });
         }
+
+        // -------------------------------------------------------------------------
+        // SINCRONIZACIÓN MASIVA CON EL PLAN DE CUENTAS DE LA EMPRESA
+        // POST: api/conceptos-operacionales/sincronizar-plan-cuentas?empresaId=1
+        // -------------------------------------------------------------------------
+        [HttpPost("sincronizar-plan-cuentas")]
+        public async Task<IActionResult> SincronizarPlanCuentas([FromQuery] int empresaId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "AdministradorSistema");
+
+            var cuentasEmpresa = await _context.CuentasContables
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId)
+                .ToListAsync();
+
+            var cuentasPorId = cuentasEmpresa.ToDictionary(c => c.Id);
+            var cuentasPorCodigo = cuentasEmpresa
+                .GroupBy(c => c.CodigoCuenta.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var conceptosEmpresa = await _context.ConceptosOperacionales
+                .Where(c => c.EmpresaId == empresaId)
+                .ToListAsync();
+
+            var nombresEnUso = new HashSet<string>(
+                conceptosEmpresa.Select(c => c.NombreConcepto.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+
+            int actualizados = 0;
+            int creados = 0;
+            var detallesAlerta = new List<object>();
+
+            // 1. Vincular y actualizar existentes (NUNCA eliminar conceptos con historial)
+            foreach (var c in conceptosEmpresa)
+            {
+                var cta = ResolverCuentaEnMemoria(c, cuentasPorId, cuentasPorCodigo);
+                if (cta == null)
+                {
+                    detallesAlerta.Add(new
+                    {
+                        conceptoId = c.Id,
+                        nombre = c.NombreConcepto,
+                        tipo = c.TipoOperacion,
+                        codigo = c.CuentaContable,
+                        motivo = "No existe en el Plan de Cuentas"
+                    });
+                    continue;
+                }
+
+                if (!cta.Activa || !cta.EsMovimiento)
+                {
+                    detallesAlerta.Add(new
+                    {
+                        conceptoId = c.Id,
+                        nombre = c.NombreConcepto,
+                        tipo = c.TipoOperacion,
+                        codigo = cta.CodigoCuenta,
+                        motivo = !cta.Activa ? "Cuenta inactiva" : "Cuenta agrupadora/título (no admite movimiento)"
+                    });
+                }
+
+                bool modificado = false;
+                if (c.CuentaContableId != cta.Id)
+                {
+                    c.CuentaContableId = cta.Id;
+                    modificado = true;
+                }
+
+                if (!string.Equals((c.CuentaContable ?? string.Empty).Trim(), cta.CodigoCuenta.Trim(), StringComparison.Ordinal))
+                {
+                    c.CuentaContable = cta.CodigoCuenta.Trim();
+                    modificado = true;
+                }
+
+                // Candado: claves internas de SISTEMA nunca cambian de nombre
+                if (!string.Equals(c.TipoOperacion, "SISTEMA", StringComparison.OrdinalIgnoreCase)
+                    && c.UsarNombreCuentaContable
+                    && !string.IsNullOrWhiteSpace(cta.NombreCuenta))
+                {
+                    var nombreNuevo = cta.NombreCuenta.Trim();
+                    if (!string.Equals(c.NombreConcepto, nombreNuevo, StringComparison.Ordinal))
+                    {
+                        if (!nombresEnUso.Contains(nombreNuevo))
+                        {
+                            nombresEnUso.Remove(c.NombreConcepto.Trim());
+                            c.NombreConcepto = nombreNuevo;
+                            nombresEnUso.Add(nombreNuevo);
+                            modificado = true;
+                        }
+                    }
+                }
+
+                if (modificado) actualizados++;
+            }
+
+            // 2. Alta automática de cuentas activas y de movimiento faltantes (4.1* -> VENTA, 5.*/6.* -> GASTO)
+            foreach (var cta in cuentasEmpresa
+                .Where(x => x.Activa && x.EsMovimiento)
+                .OrderBy(x => x.CodigoCuenta))
+            {
+                var codigo = (cta.CodigoCuenta ?? string.Empty).Trim();
+                string? tipoDestino = null;
+                if (codigo.StartsWith("4.1", StringComparison.OrdinalIgnoreCase))
+                    tipoDestino = "VENTA";
+                else if (codigo.StartsWith("5.", StringComparison.OrdinalIgnoreCase)
+                    || codigo.StartsWith("6.", StringComparison.OrdinalIgnoreCase))
+                    tipoDestino = "GASTO";
+
+                if (tipoDestino == null)
+                    continue;
+
+                bool yaCubierta = conceptosEmpresa.Any(c =>
+                {
+                    bool mismaCuenta = (c.CuentaContableId.HasValue && c.CuentaContableId.Value == cta.Id)
+                        || string.Equals((c.CuentaContable ?? string.Empty).Trim(), codigo, StringComparison.OrdinalIgnoreCase);
+                    if (!mismaCuenta) return false;
+
+                    if (tipoDestino == "VENTA")
+                        return string.Equals(c.TipoOperacion, "VENTA", StringComparison.OrdinalIgnoreCase);
+
+                    return string.Equals(c.TipoOperacion, "GASTO", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(c.TipoOperacion, "COMPRA", StringComparison.OrdinalIgnoreCase);
+                });
+
+                if (yaCubierta)
+                    continue;
+
+                var nombreBase = string.IsNullOrWhiteSpace(cta.NombreCuenta) ? codigo : cta.NombreCuenta.Trim();
+                var nombreFinal = nombresEnUso.Contains(nombreBase) ? $"{nombreBase} ({codigo})" : nombreBase;
+                if (nombresEnUso.Contains(nombreFinal))
+                    nombreFinal = $"{nombreFinal} [{tipoDestino}]";
+
+                nombresEnUso.Add(nombreFinal);
+                var nuevoConcepto = new ConceptoOperacional
+                {
+                    EmpresaId = empresaId,
+                    NombreConcepto = nombreFinal,
+                    TipoOperacion = tipoDestino,
+                    CuentaContable = codigo,
+                    CuentaContableId = cta.Id,
+                    UsarNombreCuentaContable = true
+                };
+                conceptosEmpresa.Add(nuevoConcepto);
+                _context.ConceptosOperacionales.Add(nuevoConcepto);
+                creados++;
+            }
+
+            await _context.SaveChangesAsync();
+
+            return Ok(new
+            {
+                actualizados,
+                creados,
+                cuentasConAlerta = detallesAlerta.Count,
+                detallesAlerta
+            });
+        }
+
+        private async Task<string?> ResolverYValidarCuentaContableAsync(ConceptoOperacional concepto)
+        {
+            var codigo = (concepto.CuentaContable ?? string.Empty).Trim();
+            CuentaContable? cuenta = null;
+
+            if (concepto.CuentaContableId.HasValue && concepto.CuentaContableId.Value > 0)
+            {
+                cuenta = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == concepto.CuentaContableId.Value && c.EmpresaId == concepto.EmpresaId);
+                if (cuenta == null)
+                    return "La cuenta contable indicada no existe en el Plan de Cuentas de esta empresa.";
+            }
+            else if (!string.IsNullOrWhiteSpace(codigo))
+            {
+                cuenta = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.EmpresaId == concepto.EmpresaId && c.CodigoCuenta == codigo);
+            }
+
+            bool empresaTienePlan = await _context.CuentasContables
+                .AsNoTracking()
+                .AnyAsync(c => c.EmpresaId == concepto.EmpresaId);
+
+            if (cuenta == null)
+            {
+                if (empresaTienePlan || concepto.CuentaContableId.HasValue)
+                    return $"La cuenta contable '{codigo}' no existe en el Plan de Cuentas de esta empresa.";
+
+                // Sin Plan de Cuentas sembrado (escenarios aislados de prueba ISLR)
+                concepto.CuentaContable = codigo;
+                return null;
+            }
+
+            if (!cuenta.Activa)
+                return $"La cuenta contable {cuenta.CodigoCuenta} - {cuenta.NombreCuenta} está inactiva.";
+
+            if (!cuenta.EsMovimiento)
+                return $"La cuenta contable {cuenta.CodigoCuenta} - {cuenta.NombreCuenta} es una cuenta agrupadora/título y no admite movimientos.";
+
+            concepto.CuentaContableId = cuenta.Id;
+            concepto.CuentaContable = cuenta.CodigoCuenta.Trim();
+
+            if (!string.Equals(concepto.TipoOperacion, "SISTEMA", StringComparison.OrdinalIgnoreCase)
+                && concepto.UsarNombreCuentaContable
+                && !string.IsNullOrWhiteSpace(cuenta.NombreCuenta))
+            {
+                concepto.NombreConcepto = cuenta.NombreCuenta.Trim();
+            }
+
+            return null;
+        }
+
+        private static CuentaContable? ResolverCuentaEnMemoria(
+            ConceptoOperacional c,
+            IDictionary<int, CuentaContable> cuentasPorId,
+            IDictionary<string, CuentaContable> cuentasPorCodigo)
+        {
+            if (c.CuentaContableId.HasValue && cuentasPorId.TryGetValue(c.CuentaContableId.Value, out var byId))
+                return byId;
+            var codigo = (c.CuentaContable ?? string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(codigo) && cuentasPorCodigo.TryGetValue(codigo, out var byCode))
+                return byCode;
+            return null;
+        }
+
+        private static ConceptoOperacionalDto MapearConceptoDto(
+            ConceptoOperacional c,
+            IDictionary<int, CuentaContable> cuentasPorId,
+            IDictionary<string, CuentaContable> cuentasPorCodigo)
+        {
+            var cta = ResolverCuentaEnMemoria(c, cuentasPorId, cuentasPorCodigo);
+            bool esSistema = string.Equals(c.TipoOperacion, "SISTEMA", StringComparison.OrdinalIgnoreCase);
+            string nombreEfectivo = (!esSistema && c.UsarNombreCuentaContable && !string.IsNullOrWhiteSpace(cta?.NombreCuenta))
+                ? cta!.NombreCuenta
+                : c.NombreConcepto;
+
+            bool cuentaExiste = cta != null;
+            bool cuentaActiva = cta?.Activa ?? false;
+            bool esMovimiento = cta?.EsMovimiento ?? false;
+
+            return new ConceptoOperacionalDto
+            {
+                Id = c.Id,
+                EmpresaId = c.EmpresaId,
+                Tipo = c.TipoOperacion,
+                TipoOperacion = c.TipoOperacion,
+                ClaveSistema = esSistema ? c.NombreConcepto : null,
+                CuentaContable = c.CuentaContable,
+                CuentaContableId = c.CuentaContableId ?? cta?.Id,
+                UsarNombreCuentaContable = c.UsarNombreCuentaContable,
+                Activo = true,
+                NombreCuentaContable = cta?.NombreCuenta,
+                NombrePersonalizado = c.NombreConcepto,
+                NombreMostrar = nombreEfectivo,
+                NombreConcepto = nombreEfectivo,
+                CuentaExiste = cuentaExiste,
+                CuentaActiva = cuentaActiva,
+                EsMovimiento = esMovimiento,
+                CuentaValida = cuentaExiste && cuentaActiva && esMovimiento,
+                CodigoSeniat = c.CodigoSeniat,
+                TipoPersona = c.TipoPersona,
+                PorcentajeRetencion = c.PorcentajeRetencion,
+                AplicaSustraendo = c.AplicaSustraendo,
+                MontoSustraendoBs = c.MontoSustraendoBs,
+                AplicaRetencionIslr = c.AplicaRetencionIslr,
+                ConceptoIslrSugeridoId = c.ConceptoIslrSugeridoId
+            };
+        }
+    }
+
+    public class ConceptoOperacionalDto
+    {
+        public int Id { get; set; }
+        public int EmpresaId { get; set; }
+        public string Tipo { get; set; } = string.Empty;
+        public string TipoOperacion { get; set; } = string.Empty;
+        public string? ClaveSistema { get; set; }
+        public string CuentaContable { get; set; } = string.Empty;
+        public int? CuentaContableId { get; set; }
+        public bool UsarNombreCuentaContable { get; set; }
+        public bool Activo { get; set; } = true;
+        public string? NombreCuentaContable { get; set; }
+        public string NombrePersonalizado { get; set; } = string.Empty;
+        public string NombreMostrar { get; set; } = string.Empty;
+        public string NombreConcepto { get; set; } = string.Empty;
+        public bool CuentaExiste { get; set; }
+        public bool CuentaActiva { get; set; }
+        public bool EsMovimiento { get; set; }
+        public bool CuentaValida { get; set; }
+        public string? CodigoSeniat { get; set; }
+        public string? TipoPersona { get; set; }
+        public decimal? PorcentajeRetencion { get; set; }
+        public bool AplicaSustraendo { get; set; }
+        public decimal? MontoSustraendoBs { get; set; }
+        public bool AplicaRetencionIslr { get; set; }
+        public int? ConceptoIslrSugeridoId { get; set; }
     }
 
     /// <summary>Solicitud de actualización de la Unidad Tributaria vigente (Gaceta Oficial).</summary>

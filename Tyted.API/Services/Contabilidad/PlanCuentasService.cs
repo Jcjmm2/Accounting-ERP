@@ -111,9 +111,13 @@ public class PlanCuentasService
         // sólo se actualizan campos, de modo que EF Core genera un UPDATE (un
         // INSERT con Id explícito provocaría el error 544 de SQL Server:
         // "Cannot insert explicit value for identity column").
+        var codigoAnterior = (existente.CodigoCuenta ?? string.Empty).Trim();
+        var codigoNuevo = datos.CodigoCuenta.Trim();
+        var nombreNuevo = datos.NombreCuenta.Trim();
+
         existente.EmpresaId = datos.EmpresaId;
-        existente.CodigoCuenta = datos.CodigoCuenta.Trim();
-        existente.NombreCuenta = datos.NombreCuenta.Trim();
+        existente.CodigoCuenta = codigoNuevo;
+        existente.NombreCuenta = nombreNuevo;
         existente.TipoCuenta = string.IsNullOrWhiteSpace(datos.TipoCuenta) ? existente.TipoCuenta : datos.TipoCuenta.Trim();
         // Sin naturaleza en el payload se conserva la actual (normalizada, por
         // si la cuenta aún guarda el formato histórico "Deudora"/"Acreedora").
@@ -125,6 +129,38 @@ public class PlanCuentasService
         existente.AceptaTerceros = datos.AceptaTerceros;
         existente.AceptaCentroCosto = datos.AceptaCentroCosto;
         existente.Activa = datos.Activa;
+
+        // Sincronización en vivo con ConceptosOperacionales vinculados por ID o por código anterior.
+        var conceptosVinculados = await _context.ConceptosOperacionales
+            .Where(c => c.EmpresaId == existente.EmpresaId
+                && (c.CuentaContableId == existente.Id || c.CuentaContable == codigoAnterior))
+            .ToListAsync();
+
+        if (conceptosVinculados.Count > 0)
+        {
+            var nombresEmpresa = await _context.ConceptosOperacionales
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == existente.EmpresaId)
+                .Select(c => new { c.Id, c.NombreConcepto })
+                .ToListAsync();
+
+            foreach (var concepto in conceptosVinculados)
+            {
+                concepto.CuentaContableId = existente.Id;
+                concepto.CuentaContable = codigoNuevo;
+
+                if (!string.Equals(concepto.TipoOperacion, "SISTEMA", StringComparison.OrdinalIgnoreCase)
+                    && concepto.UsarNombreCuentaContable
+                    && !string.IsNullOrWhiteSpace(nombreNuevo))
+                {
+                    bool colision = nombresEmpresa.Any(x =>
+                        x.Id != concepto.Id
+                        && string.Equals(x.NombreConcepto, nombreNuevo, StringComparison.OrdinalIgnoreCase));
+                    if (!colision)
+                        concepto.NombreConcepto = nombreNuevo;
+                }
+            }
+        }
 
         await _context.SaveChangesAsync();
         return existente;
