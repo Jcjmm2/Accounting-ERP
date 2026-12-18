@@ -103,6 +103,26 @@ export const fiscalApi = {
   },
 
   // Campos fiscales del documento: tipo de transacción SENIAT (01/02/03) y N° Control
+  verificarDuplicadoCompraGasto: async ({
+    empresaId,
+    codigoProv,
+    numeroFactura,
+    numeroControl,
+    tipoTransaccion,
+    excluirId,
+    excluirOrigen
+  } = {}) => {
+    const params = { empresaId };
+    if (codigoProv) params.codigoProv = codigoProv;
+    if (numeroFactura) params.numeroFactura = numeroFactura;
+    if (numeroControl) params.numeroControl = numeroControl;
+    if (tipoTransaccion) params.tipoTransaccion = tipoTransaccion;
+    if (excluirId) params.excluirId = excluirId;
+    if (excluirOrigen) params.excluirOrigen = excluirOrigen;
+    const response = await api.get('/Compras/verificar-duplicado', { params });
+    return response.data;
+  },
+
   actualizarFiscalVenta: async (id, datos) => {
     const response = await api.put(`/Ventas/${id}/fiscal`, datos);
     return response.data;

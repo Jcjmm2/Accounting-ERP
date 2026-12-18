@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { fmt } from './libroComprasHelpers';
+import AlertaDuplicadoFiscal from './AlertaDuplicadoFiscal';
+import { useVerificacionDuplicadoFiscal, normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
 import {
   etiquetaPeriodo,
   esPeriodoCerrado,
@@ -27,6 +29,7 @@ const TIPOS_SENIAT = [
 
 export default function ModalConsultaEdicionDocFiscal({
   docWrapper,
+  empresaId,
   proveedores = [],
   conceptosGasto = [],
   periodos = [],
@@ -37,9 +40,11 @@ export default function ModalConsultaEdicionDocFiscal({
 }) {
   const [modoEdicion, setModoEdicion] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const enviandoRef = useRef(false);
 
   const esGasto = Boolean(docWrapper?.esGasto);
   const doc = docWrapper?.dato || docWrapper || {};
+  const empresaIdEfectiva = empresaId || doc.empresaId;
 
   // Si ya tiene asiento contable o retenciones vigentes, se protegen montos/proveedor
   const tieneAsiento = Boolean(doc.asientoContableId);
@@ -95,7 +100,24 @@ export default function ModalConsultaEdicionDocFiscal({
     setModoEdicion(false);
   }, [docWrapper]);
 
+  const duplicado = useVerificacionDuplicadoFiscal({
+    empresaId: empresaIdEfectiva,
+    codigoProv: form.proveedorId,
+    numeroFactura: form.numeroFactura,
+    numeroControl: form.numeroControl,
+    tipoTransaccion: form.tipoTransaccion,
+    excluirId: doc.id,
+    excluirOrigen: esGasto ? 'GASTO' : 'COMPRA',
+    habilitado: Boolean(docWrapper && modoEdicion)
+  });
+
   if (!docWrapper) return null;
+
+  const manejarBlurFiscalModal = (campo, valor) => {
+    const normalizado = normalizarDocTexto(valor);
+    setForm((prev) => ({ ...prev, [campo]: normalizado }));
+    duplicado.verificarDuplicado({ [campo]: normalizado });
+  };
 
   const recalcularIva = (nuevaBase, nuevaTasa) => {
     const b = Number(nuevaBase) || 0;
@@ -123,6 +145,7 @@ export default function ModalConsultaEdicionDocFiscal({
 
   const manejarGuardar = async (e) => {
     e.preventDefault();
+    if (enviandoRef.current) return;
     if (!form.fecha) {
       alert('⚠️ La fecha del documento es obligatoria.');
       return;
@@ -138,9 +161,21 @@ export default function ModalConsultaEdicionDocFiscal({
         return;
       }
     }
+    if (duplicado.estadoDuplicado?.existeExacto) {
+      alert(duplicado.estadoDuplicado.mensaje);
+      return;
+    }
+    if (duplicado.estadoDuplicado?.esAlertaMismoNumeroDistintoControl && !duplicado.confirmarMaquinaDistinta) {
+      alert(`${duplicado.estadoDuplicado.mensaje}\n\nMarque la casilla de confirmación antes de guardar.`);
+      return;
+    }
+
+    const numFactNorm = normalizarDocTexto(form.numeroFactura);
+    const numCtrlNorm = normalizarDocTexto(form.numeroControl);
+    enviandoRef.current = true;
     setGuardando(true);
     try {
-      await onGuardarCambios({
+      const ok = await onGuardarCambios({
         esGasto,
         id: doc.id,
         bloqueadoContable,
@@ -148,9 +183,10 @@ export default function ModalConsultaEdicionDocFiscal({
           fecha: `${form.fecha}T12:00:00`,
           periodoFiscalId: form.periodoFiscalId ? Number(form.periodoFiscalId) : null,
           proveedorId: form.proveedorId ? Number(form.proveedorId) : null,
-          numeroFactura: form.numeroFactura.trim() || null,
-          numeroControl: form.numeroControl.trim() || null,
+          numeroFactura: numFactNorm || null,
+          numeroControl: numCtrlNorm || null,
           tipoTransaccion: form.tipoTransaccion,
+          confirmarDuplicadoMaquinaDistinta: Boolean(duplicado.confirmarMaquinaDistinta),
           conceptoOperacionalId: form.conceptoOperacionalId ? Number(form.conceptoOperacionalId) : null,
           concepto: form.conceptoTexto.trim(),
           esCredito: form.esCredito,
@@ -161,8 +197,13 @@ export default function ModalConsultaEdicionDocFiscal({
           total: totalCalculado
         }
       });
-      setModoEdicion(false);
+      if (ok !== false) {
+        setModoEdicion(false);
+      } else {
+        await duplicado.verificarDuplicado({ numeroFactura: numFactNorm, numeroControl: numCtrlNorm });
+      }
     } finally {
+      enviandoRef.current = false;
       setGuardando(false);
     }
   };
@@ -289,8 +330,12 @@ export default function ModalConsultaEdicionDocFiscal({
                 value={form.numeroFactura}
                 disabled={!modoEdicion}
                 onChange={(e) => setForm({ ...form, numeroFactura: e.target.value })}
+                onBlur={(e) => modoEdicion && manejarBlurFiscalModal('numeroFactura', e.target.value)}
                 placeholder="000148"
-                style={inputModal}
+                style={{
+                  ...inputModal,
+                  border: duplicado.estadoDuplicado?.existeExacto ? '1px solid #ef4444' : inputModal.border
+                }}
               />
             </div>
 
@@ -301,6 +346,7 @@ export default function ModalConsultaEdicionDocFiscal({
                 value={form.numeroControl}
                 disabled={!modoEdicion}
                 onChange={(e) => setForm({ ...form, numeroControl: e.target.value })}
+                onBlur={(e) => modoEdicion && manejarBlurFiscalModal('numeroControl', e.target.value)}
                 placeholder="00-000145"
                 style={inputModal}
               />
@@ -361,6 +407,14 @@ export default function ModalConsultaEdicionDocFiscal({
               </>
             )}
           </div>
+          {modoEdicion && (
+            <AlertaDuplicadoFiscal
+              verificando={duplicado.verificandoDuplicado}
+              estadoDuplicado={duplicado.estadoDuplicado}
+              confirmarMaquinaDistinta={duplicado.confirmarMaquinaDistinta}
+              onToggleConfirmarMaquinaDistinta={duplicado.setConfirmarMaquinaDistinta}
+            />
+          )}
           {/* Sección de montos fiscales en Bs. */}
           <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '8px', padding: '14px', marginBottom: '14px' }}>
             <div style={{ fontSize: '0.78rem', fontWeight: 'bold', color: '#93c5fd', marginBottom: '10px' }}>
@@ -455,8 +509,17 @@ export default function ModalConsultaEdicionDocFiscal({
                   style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>
                   Cancelar edición
                 </button>
-                <button type="submit" disabled={guardando}
-                  style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 18px', cursor: 'pointer', fontWeight: 'bold' }}>
+                <button type="submit" disabled={guardando || duplicado.bloqueadoPorDuplicado}
+                  style={{
+                    background: '#16a34a',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '8px 18px',
+                    cursor: (guardando || duplicado.bloqueadoPorDuplicado) ? 'not-allowed' : 'pointer',
+                    fontWeight: 'bold',
+                    opacity: (guardando || duplicado.bloqueadoPorDuplicado) ? 0.55 : 1
+                  }}>
                   {guardando ? '⏳ Guardando…' : '💾 Guardar cambios'}
                 </button>
               </>

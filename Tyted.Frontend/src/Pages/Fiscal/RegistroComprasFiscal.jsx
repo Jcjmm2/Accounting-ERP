@@ -187,9 +187,11 @@ export default function RegistroComprasFiscal() {
       alert('✅ Registro fiscal actualizado correctamente.');
       setDocConsultaEdicion(null);
       await libro.cargarCompras();
+      return true;
     } catch (error) {
       console.error('Error actualizando documento fiscal:', error);
       alert(`❌ No se pudo actualizar el registro:\n${mensajeErrorApi(error)}`);
+      return false;
     }
   };
   const contabilizar = async (c) => {
@@ -490,6 +492,7 @@ export default function RegistroComprasFiscal() {
       {/* --- MODAL UNIFICADO DE CONSULTA Y EDICIÓN (Gastos y Facturas) --- */}
       <ModalConsultaEdicionDocFiscal
         docWrapper={docConsultaEdicion}
+        empresaId={empresaId}
         proveedores={proveedores}
         conceptosGasto={altaGasto.conceptosGasto || []}
         periodos={periodos || []}

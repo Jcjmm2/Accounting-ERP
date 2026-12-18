@@ -64,6 +64,15 @@ public class GastosController : ControllerBase
             var creado = await _gastoService.CrearGastoAsync(gasto, usuario);
             return Ok(creado);
         }
+        catch (DuplicadoFiscalException ex)
+        {
+            return Conflict(new
+            {
+                message = ex.Message,
+                esAlertaMismoNumeroDistintoControl = ex.EsAlertaMismoNumeroDistintoControl,
+                detalle = ex.Detalle
+            });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { message = ex.Message });

@@ -3,6 +3,8 @@ import { ConfigContext } from '../../Context/ConfigContext';
 import { fmt, TIPOS_TRANSACCION } from './libroComprasHelpers';
 import SelectorPeriodoDoc from './SelectorPeriodoDoc';
 import { diaIso } from './periodoDocHelper';
+import AlertaDuplicadoFiscal from './AlertaDuplicadoFiscal';
+import { normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
 import {
   barraPieFormulario,
   botonIconoInline,
@@ -28,8 +30,14 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
     contabilizarGastoAuto, setContabilizarGastoAuto,
     guardandoGasto, guardarGasto,
     cambiarFechaGasto, cambiarPeriodoGasto, avisoPeriodo,
-    avisoEmision, esEmisionAnterior
+    avisoEmision, esEmisionAnterior, duplicado
   } = alta;
+
+  const manejarBlurFiscal = (campo, valor) => {
+    const normalizado = normalizarDocTexto(valor);
+    setFormGasto((prev) => ({ ...prev, [campo]: normalizado }));
+    duplicado?.verificarDuplicado({ [campo]: normalizado });
+  };
   const hayLineaGravada = lineasGastoCalc.some((linea) => linea.tasaIVA > 0 && linea.baseBs > 0);
 
   return (
@@ -83,11 +91,28 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
       <div className="fiscal-grid" style={{ ...grid12, marginBottom: '12px' }}>
         <div className="fiscal-span-3">
           <label style={labelFiscal}>N° Factura/Documento *</label>
-          <input type="text" value={formGasto.numeroFactura} onChange={(e) => setFormGasto({ ...formGasto, numeroFactura: e.target.value })} placeholder="F-0001 / Boleta" style={controlFiscal} />
+          <input
+            type="text"
+            value={formGasto.numeroFactura}
+            onChange={(e) => setFormGasto({ ...formGasto, numeroFactura: e.target.value })}
+            onBlur={(e) => manejarBlurFiscal('numeroFactura', e.target.value)}
+            placeholder="F-0001 / Boleta"
+            style={{
+              ...controlFiscal,
+              borderColor: duplicado?.estadoDuplicado?.existeExacto ? '#ef4444' : undefined
+            }}
+          />
         </div>
         <div className="fiscal-span-3">
           <label style={labelFiscal}>N° Control *</label>
-          <input type="text" value={formGasto.numeroControl} onChange={(e) => setFormGasto({ ...formGasto, numeroControl: e.target.value })} placeholder="00-00000000 (o S/N)" style={controlFiscal} />
+          <input
+            type="text"
+            value={formGasto.numeroControl}
+            onChange={(e) => setFormGasto({ ...formGasto, numeroControl: e.target.value })}
+            onBlur={(e) => manejarBlurFiscal('numeroControl', e.target.value)}
+            placeholder="00-00000000 (o S/N)"
+            style={controlFiscal}
+          />
         </div>
         <div className="fiscal-span-3">
           <label style={labelFiscal}>Tipo (SENIAT)</label>
@@ -119,7 +144,14 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
         </div>
       </div>
 
-      {/* Aviso: documento emitido en fecha anterior al periodo de imputación */}
+      {/* Aviso: factura emitida en fecha anterior al periodo de imputación */}
+      <AlertaDuplicadoFiscal
+        verificando={duplicado?.verificandoDuplicado}
+        estadoDuplicado={duplicado?.estadoDuplicado}
+        confirmarMaquinaDistinta={duplicado?.confirmarMaquinaDistinta}
+        onToggleConfirmarMaquinaDistinta={duplicado?.setConfirmarMaquinaDistinta}
+      />
+
       {esEmisionAnterior && (
         <div style={{ background: '#172554', border: '1px solid #3b82f6', color: '#93c5fd', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', marginBottom: '14px' }}>
           ℹ️ {avisoEmision}
@@ -210,7 +242,20 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
             🧾 Contabilizar automáticamente
           </label>
           <button onClick={onCancelar} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
-          <button onClick={guardarGasto} disabled={guardandoGasto} style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 18px', cursor: guardandoGasto ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoGasto ? 0.6 : 1 }}>
+          <button
+            onClick={guardarGasto}
+            disabled={guardandoGasto || duplicado?.bloqueadoPorDuplicado}
+            style={{
+              background: '#16a34a',
+              color: '#fff',
+              border: 'none',
+              borderRadius: '8px',
+              padding: '9px 18px',
+              cursor: guardandoGasto ? 'wait' : (duplicado?.bloqueadoPorDuplicado ? 'not-allowed' : 'pointer'),
+              fontWeight: 'bold',
+              opacity: (guardandoGasto || duplicado?.bloqueadoPorDuplicado) ? 0.55 : 1
+            }}
+          >
             {guardandoGasto ? '⏳ Guardando…' : '💾 Guardar gasto'}
           </button>
         </div>

@@ -1179,5 +1179,7 @@ namespace Tyted.API.Controllers
         public int? PeriodoFiscalId { get; set; }
         /// <summary>Proveedor (editable solo si aún no está contabilizado).</summary>
         public int? ProveedorId { get; set; }
+        /// <summary>Confirma edición cuando coincide N° Factura con otro serial de máquina fiscal.</summary>
+        public bool ConfirmarDuplicadoMaquinaDistinta { get; set; }
     }
 }

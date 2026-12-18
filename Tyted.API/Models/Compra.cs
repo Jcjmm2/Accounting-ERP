@@ -132,6 +132,10 @@ namespace Tyted.API.Models
 
         /// <summary>Fecha de registro/imputación (dentro del periodo fiscal de imputación); FechaCompra es la de EMISIÓN impresa en el Libro de Compras.</summary>
         public DateTime? FechaRegistroFiscal { get; set; }
+
+        /// <summary>Flag transitorio de confirmación cuando coincide N° Factura con otro serial de máquina fiscal.</summary>
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public bool ConfirmarDuplicadoMaquinaDistinta { get; set; }
     }
 
 }

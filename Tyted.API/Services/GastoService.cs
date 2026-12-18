@@ -15,10 +15,12 @@ namespace Tyted.API.Services;
 public class GastoService
 {
     private readonly TytedContext _context;
+    private readonly ValidadorDuplicadoFiscalCompraService _validadorDuplicado;
 
-    public GastoService(TytedContext context)
+    public GastoService(TytedContext context, ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null)
     {
         _context = context;
+        _validadorDuplicado = validadorDuplicado ?? new ValidadorDuplicadoFiscalCompraService(context);
     }
 
     /// <summary>Listado filtrado por empresa y rango del periodo contable activo.</summary>
@@ -120,15 +122,23 @@ public class GastoService
         if (string.IsNullOrWhiteSpace(control))
             throw new InvalidOperationException(
                 "El N° de control del gasto es obligatorio (dato del Libro de Compras). Si el documento no tiene control, escriba «S/N».");
-        gasto.NumeroFactura = gasto.NumeroFactura.Trim();
-        gasto.NumeroControl = control;
+        gasto.NumeroFactura = ValidadorDuplicadoFiscalCompraService.NormalizarDocumento(gasto.NumeroFactura);
+        gasto.NumeroControl = ValidadorDuplicadoFiscalCompraService.NormalizarDocumento(control);
 
         // Tipo de transacción SENIAT (01 Registro / 02 Complemento / 03 Anulación).
         gasto.TipoTransaccion = string.IsNullOrWhiteSpace(gasto.TipoTransaccion)
             ? "01"
-            : gasto.TipoTransaccion.Trim();
+            : gasto.TipoTransaccion.Trim().ToUpperInvariant();
         if (gasto.TipoTransaccion is not ("01" or "02" or "03"))
             throw new InvalidOperationException("El tipo de transacción SENIAT del gasto debe ser 01, 02 o 03.");
+
+        await _validadorDuplicado.ValidarYArrojarSiDuplicadoAsync(
+            gasto.EmpresaId,
+            gasto.CodigoProv,
+            gasto.NumeroFactura,
+            gasto.NumeroControl,
+            gasto.TipoTransaccion,
+            dto.ConfirmarDuplicadoMaquinaDistinta);
 
         // Concepto operacional (puente con el plan de cuentas): debe ser de la
         // misma empresa y de tipo GASTO. Su CuentaContable define el Debe al
@@ -287,7 +297,15 @@ public class GastoService
         gasto.Usuario = string.IsNullOrWhiteSpace(usuario) ? "FISCAL" : usuario;
 
         _context.Gastos.Add(gasto);
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ValidadorDuplicadoFiscalCompraService.EsViolacionIndiceUnicoPostgres(ex))
+        {
+            throw new DuplicadoFiscalException(
+                $"⛔ Factura duplicada: Ya existe un gasto activo para este proveedor con la factura N° {gasto.NumeroFactura} (Control: {gasto.NumeroControl}).");
+        }
         return gasto;
     }
 }

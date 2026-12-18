@@ -1,7 +1,8 @@
-import { useState, useContext, useMemo, useEffect } from 'react';
+import { useState, useContext, useMemo, useEffect, useRef } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { guiaCuentasBase } from './libroComprasHelpers';
+import { useVerificacionDuplicadoFiscal, normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
 import {
   fechaHoy,
   periodoSeleccionadoParaAlta,
@@ -43,6 +44,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
   const { tasa, periodos, periodoActivo } = useContext(ConfigContext);
 
   const [guardandoGasto, setGuardandoGasto] = useState(false);
+  const enviandoRef = useRef(false);
   const [contabilizarGastoAuto, setContabilizarGastoAuto] = useState(true);
   // Conceptos de operación tipo GASTO (catálogo por empresa, puente con el
   // plan de cuentas): reemplazan la lista estática de categorías.
@@ -53,6 +55,14 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
   const [formGasto, setFormGasto] = useState(() => formGastoInicial(periodos, periodoActivo));
   // Modo híbrido ISLR: preselección de la casilla de emisión (desmarcable).
   const [islrEnGasto, setIslrEnGasto] = useState(false);
+
+  const duplicado = useVerificacionDuplicadoFiscal({
+    empresaId,
+    codigoProv: formGasto.codigoProv,
+    numeroFactura: formGasto.numeroFactura,
+    numeroControl: formGasto.numeroControl,
+    tipoTransaccion: formGasto.tipoTransaccion
+  });
 
   // Catálogo de conceptos GASTO de la empresa activa (siempre actualizado por empresaId).
   const cargarConceptos = async () => {
@@ -69,6 +79,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
   const limpiar = () => {
     setFormGasto(formGastoInicial(periodos, periodoActivo));
     setIslrEnGasto(false);
+    duplicado.limpiarVerificacion();
   };
 
   // --- PERIODO DE IMPUTACIÓN (Art. 33/35 LIVA, Art. 75 PA 0071) ---
@@ -145,33 +156,45 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
   };
 
   const guardarGasto = async () => {
+    if (enviandoRef.current) return false;
     // PERIODO DE IMPUTACIÓN ABIERTO + emisión ≤ cierre del periodo (el backend
     // vuelve a validar ambas reglas al crear el gasto).
-    if (!periodoDocGasto) { alert('⚠️ Seleccione el periodo de imputación (Libro / Forma 30).'); return; }
-    if (esPeriodoCerrado(periodoDocGasto)) { alert(`⚠️ El periodo de imputación «${periodoDocGasto.nombre || etiquetaPeriodo(periodoDocGasto)}» está CERRADO.`); return; }
+    if (!periodoDocGasto) { alert('⚠️ Seleccione el periodo de imputación (Libro / Forma 30).'); return false; }
+    if (esPeriodoCerrado(periodoDocGasto)) { alert(`⚠️ El periodo de imputación «${periodoDocGasto.nombre || etiquetaPeriodo(periodoDocGasto)}» está CERRADO.`); return false; }
     const emision = validarEmisionVsImputacion({ fechaEmision: formGasto.fecha, periodoImputacion: periodoDocGasto });
-    if (!emision.valida) { alert(`⚠️ ${emision.error}`); return; }
-    if (!formGasto.conceptoId) { alert('⚠️ Seleccione el concepto contable (GASTO).'); return; }
-    if (!formGasto.numeroFactura?.trim()) { alert('⚠️ Indique el N° de factura/documento del gasto (dato obligatorio del Libro de Compras).'); return; }
-    if (!formGasto.numeroControl?.trim()) {
+    if (!emision.valida) { alert(`⚠️ ${emision.error}`); return false; }
+    if (!formGasto.conceptoId) { alert('⚠️ Seleccione el concepto contable (GASTO).'); return false; }
+    const numFactNorm = normalizarDocTexto(formGasto.numeroFactura);
+    const numCtrlNorm = normalizarDocTexto(formGasto.numeroControl);
+    if (!numFactNorm) { alert('⚠️ Indique el N° de factura/documento del gasto (dato obligatorio del Libro de Compras).'); return false; }
+    if (!numCtrlNorm) {
       alert('⚠️ Indique el N° de control del gasto (dato obligatorio del Libro de Compras).\n\nSi el documento no tiene control (p. ej. boleta de pago), escriba «S/N».');
-      return;
+      return false;
     }
     if (!lineasGastoCalc.some((linea) => linea.baseBs > 0)) {
       alert('⚠️ Indique al menos una línea con monto base mayor a cero.');
-      return;
+      return false;
     }
     const hayLineaGravada = lineasGastoCalc.some((linea) => linea.tasaIVA > 0 && linea.baseBs > 0);
     const proveedorSeleccionado = proveedores.find((p) => Number(p.codigoProv) === Number(formGasto.codigoProv));
     if (hayLineaGravada && (!proveedorSeleccionado || !String(proveedorSeleccionado.rif || proveedorSeleccionado.RIF || '').trim())) {
       alert('⚠️ Los gastos con IVA (crédito fiscal) requieren seleccionar un proveedor con RIF.');
-      return;
+      return false;
     }
     // Retención ISLR desde el formulario (modo híbrido): exige sujeto retenido.
     if (islrEnGasto && !formGasto.codigoProv) {
       alert('⚠️ Marcó «Emitir retención ISLR»: seleccione el proveedor (sujeto retenido con RIF) o desmarque la casilla.');
-      return;
+      return false;
     }
+    if (duplicado.estadoDuplicado?.existeExacto) {
+      alert(duplicado.estadoDuplicado.mensaje);
+      return false;
+    }
+    if (duplicado.estadoDuplicado?.esAlertaMismoNumeroDistintoControl && !duplicado.confirmarMaquinaDistinta) {
+      alert(`${duplicado.estadoDuplicado.mensaje}\n\nMarque la casilla de confirmación antes de guardar.`);
+      return false;
+    }
+
     // Capturas previas al confirm (el estado se limpia tras guardar).
     const emitirIslrAlFinalizar = islrEnGasto;
     const conceptoGastoId = formGasto.conceptoId;
@@ -185,17 +208,18 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     const conceptoDocumento = (descripciones.join(' / ') || conceptoObj?.nombreMostrar || conceptoObj?.nombreConcepto || 'Gasto fiscal').slice(0, 300);
     const etiquetaIva = `IVA total Bs. ${totalesGasto.iva.toFixed(2)} (alícuotas: ${tasasActivas.join('%, ')}%)`;
 
-    const confirmado = window.confirm(
-      `Registrar el gasto «${conceptoDocumento}» por Bs. ${totalesGasto.base.toFixed(2)} — ${etiquetaIva}; total Bs. ${totalesGasto.total.toFixed(2)}.\n\n` +
-      `Periodo de imputación: ${etiquetaPeriodo(periodoDocGasto)}\n` +
-      `Fecha de emisión (documento): ${formGasto.fecha || '—'}\n` +
-      'El monto es la BASE sin IVA; el gasto es un documento fiscal propio: NO toca inventario ni compras.' +
-      (contabilizarGastoAuto ? ' Se generará su comprobante contable en el periodo de imputación (Debe Gastos + IVA Crédito / Haber Caja o Proveedores).' : '')
-    );
-    if (!confirmado) return;
-
-    setGuardandoGasto(true);
+    enviandoRef.current = true;
     try {
+      const confirmado = window.confirm(
+        `Registrar el gasto «${conceptoDocumento}» por Bs. ${totalesGasto.base.toFixed(2)} — ${etiquetaIva}; total Bs. ${totalesGasto.total.toFixed(2)}.\n\n` +
+        `Periodo de imputación: ${etiquetaPeriodo(periodoDocGasto)}\n` +
+        `Fecha de emisión (documento): ${formGasto.fecha || '—'}\n` +
+        'El monto es la BASE sin IVA; el gasto es un documento fiscal propio: NO toca inventario ni compras.' +
+        (contabilizarGastoAuto ? ' Se generará su comprobante contable en el periodo de imputación (Debe Gastos + IVA Crédito / Haber Caja o Proveedores).' : '')
+      );
+      if (!confirmado) return false;
+
+      setGuardandoGasto(true);
       const creado = await fiscalApi.crearGasto({
         empresaId,
         periodoFiscalId: formGasto.periodoId ? Number(formGasto.periodoId) : null,
@@ -207,9 +231,10 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
         codigoProv: formGasto.codigoProv ? Number(formGasto.codigoProv) : null,
         // Datos fiscales del documento soporte (columnas N° Factura/N° Control
         // y Tipo de transacción del Libro de Compras SENIAT).
-        numeroFactura: formGasto.numeroFactura.trim(),
-        numeroControl: formGasto.numeroControl.trim(),
+        numeroFactura: numFactNorm,
+        numeroControl: numCtrlNorm,
         tipoTransaccion: formGasto.tipoTransaccion,
+        confirmarDuplicadoMaquinaDistinta: Boolean(duplicado.confirmarMaquinaDistinta),
         // Verdad fiscal en Bs. EXACTOS (montoMonedaExt/ivaMonedaExt) + moneda
         // base USD derivada con la tasa para el asiento contable.
         monto: Number((totalesGasto.base / tasaDia).toFixed(2)),
@@ -263,9 +288,13 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
       return true;
     } catch (error) {
       console.error('Error creando gasto:', error);
+      if (error?.response?.status === 409) {
+        await duplicado.verificarDuplicado({ numeroFactura: numFactNorm, numeroControl: numCtrlNorm });
+      }
       alert(`❌ No se pudo registrar el gasto:\n${mensajeErrorApi(error)}`);
       return false;
     } finally {
+      enviandoRef.current = false;
       setGuardandoGasto(false);
     }
   };
@@ -279,6 +308,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     contabilizarGastoAuto, setContabilizarGastoAuto,
     guardandoGasto,
     guardarGasto, limpiar,
+    duplicado,
     // Periodo de imputación elegido y aviso si difiere del periodo global.
     periodoDocGasto,
     cambiarFechaGasto, cambiarPeriodoGasto,

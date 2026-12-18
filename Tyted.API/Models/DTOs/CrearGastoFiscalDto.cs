@@ -26,6 +26,7 @@ public class CrearGastoFiscalDto
     public decimal Iva { get; set; }
     public decimal Total { get; set; }
     public decimal Alicuota { get; set; }
+    public bool ConfirmarDuplicadoMaquinaDistinta { get; set; }
     public List<CrearGastoFiscalDetalleDto>? Detalles { get; set; }
 }
 
