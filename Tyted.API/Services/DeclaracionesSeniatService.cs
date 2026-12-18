@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 
 namespace Tyted.API.Services;
@@ -82,8 +83,8 @@ public static class DeclaracionesSeniatService
             var tipoDocumento = (r.Compra?.TipoTransaccion ?? "01").Trim();
             if (tipoDocumento is not ("01" or "02" or "03")) tipoDocumento = "01";
 
-            var numeroFactura = string.IsNullOrWhiteSpace(r.NumeroFactura) ? "0" : r.NumeroFactura.Trim();
-            var numeroControl = (r.NumeroControl ?? string.Empty).Trim();
+            var numeroFactura = IdentificacionFiscalHelper.SanitizarParaSeniat(string.IsNullOrWhiteSpace(r.NumeroFactura) ? "0" : r.NumeroFactura);
+            var numeroControl = IdentificacionFiscalHelper.SanitizarParaSeniat(r.NumeroControl);
             var montoExento = Math.Max(0m, r.MontoFacturaBs - r.BaseImponibleBs - r.IvaCalculadoBs);
 
             lineas.Add(string.Join("\t",
@@ -147,12 +148,12 @@ public static class DeclaracionesSeniatService
                 errores.Add($"Comprobante {r.NumeroComprobante}: RIF del proveedor inválido («{r.ProveedorRif}»).");
 
             // Máximo 10 caracteres alfanuméricos; sin factura se declara "0".
-            var factura = SanitizarAlfanumerico(r.NumeroFactura);
+            var factura = SanitizarAlfanumerico(IdentificacionFiscalHelper.SanitizarParaSeniat(r.NumeroFactura));
             if (factura.Length == 0) factura = "0";
             else if (factura.Length > 10) factura = factura[^10..];
 
             // Sólo el secuencial numérico del control (máx. 8); si no existe: NA.
-            var control = SanitizarAlfanumerico(r.NumeroControl);
+            var control = SanitizarAlfanumerico(IdentificacionFiscalHelper.SanitizarParaSeniat(r.NumeroControl));
             if (control.Length == 0) control = "NA";
             else if (control.Length > 8) control = control[^8..];
 

@@ -563,6 +563,15 @@ const Productos = () => {
       setErrorModal("Debe seleccionar una 'Tasa IVA'.");
       return;
     }
+    const tasaSelObj = tasasIva.find((t) => String(t.idTasaIVA) === String(productoForm.idTasaIVA));
+    if (Number(tasaSelObj?.porcentaje ?? 0) === 0 && /ADMINISTRATIV/i.test(descripcion)) {
+      const okAdminExento = window.confirm(
+        `⚠️ Alerta Fiscal (Art. 19 num. 5 LIVA):\n\n` +
+        `El ítem "${descripcion}" está configurado como EXENTO (0%), pero los "GASTOS ADMINISTRATIVOS" u otros cargos no asistenciales normalmente deben gravarse al 16% salvo que correspondan a un servicio clínico asistencial específico.\n\n` +
+        `¿Confirma guardarlo como EXENTO (0%)? (Pulse Cancelar para cambiar a 16% o renombrar el ítem).`
+      );
+      if (!okAdminExento) return;
+    }
     if (!productoForm.conceptoOperacionalId) {
       setErrorModal("Debe seleccionar un 'Concepto Contable (VENTA)' válido.");
       return;

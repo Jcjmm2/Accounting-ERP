@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Tyted.API.Services;
 
@@ -41,16 +42,15 @@ public class ProveedoresController : ControllerBase
         // 2. Aplicar filtro Razón Social (Búsqueda parcial, insensible a mayúsculas)
         if (!string.IsNullOrEmpty(razonsocial))
         {
-            // El .ToLower() asegura que la búsqueda sea insensible a mayúsculas/minúsculas.
-            // (p.Razonsocial ?? "") maneja campos nulos de la DB de forma segura.
-            query = query.Where(p => (p.Razonsocial ?? "").ToLower().Contains(razonsocial.ToLower()));
+            var termNom = IdentificacionFiscalHelper.NormalizarTextoMaestro(razonsocial);
+            query = query.Where(p => (p.Razonsocial ?? "").ToUpper().Contains(termNom));
         }
 
         // 3. Aplicar filtro RIF (Búsqueda parcial, aplicada sobre el resultado del filtro anterior)
         if (!string.IsNullOrEmpty(rif))
         {
-            // El filtro RIF generalmente no necesita ToLower, pero mantiene la seguridad de nulos.
-            query = query.Where(p => (p.RIF ?? "").Contains(rif));
+            var termRif = IdentificacionFiscalHelper.LimpiarParaComparacion(rif);
+            query = query.Where(p => (p.RIF ?? "").Replace("-", "").Replace(".", "").ToUpper().Contains(termRif));
         }
         
         // 4. Ejecutar la consulta con todos los filtros aplicados
@@ -75,13 +75,14 @@ public class ProveedoresController : ControllerBase
             return Ok(new List<Proveedor>()); 
         }
 
-        string term = q.Trim().ToLower();
+        string term = q.Trim().ToUpperInvariant();
+        string termDoc = IdentificacionFiscalHelper.LimpiarParaComparacion(q);
 
         // Lógica de búsqueda: Busca si el término coincide en Razonsocial O en RIF
         var proveedores = await _context.Proveedores
             .Where(p => p.EmpresaId == empresaId &&
-                        ((p.Razonsocial != null && p.Razonsocial.ToLower().Contains(term)) ||
-                        (p.RIF != null && p.RIF.Contains(term)))
+                        ((p.Razonsocial != null && p.Razonsocial.ToUpper().Contains(term)) ||
+                        (p.RIF != null && termDoc.Length > 0 && p.RIF.Replace("-", "").Replace(".", "").ToUpper().Contains(termDoc)))
             )
             .ToListAsync();
 
@@ -115,7 +116,35 @@ public class ProveedoresController : ControllerBase
         if (proveedor == null || proveedor.EmpresaId <= 0)
             return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
         await _access.ValidarAccesoYRolAsync(User, proveedor.EmpresaId,
-            "AdminEmpresa", "AlmacenCompras");
+            "AdminEmpresa", "Contador", "AlmacenCompras");
+
+        proveedor.Razonsocial = IdentificacionFiscalHelper.NormalizarTextoMaestro(proveedor.Razonsocial);
+        proveedor.Direccion = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(proveedor.Direccion);
+        proveedor.Contacto = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(proveedor.Contacto);
+
+        if (string.IsNullOrWhiteSpace(proveedor.Razonsocial))
+            return BadRequest(new { message = "La razón social del proveedor es obligatoria." });
+
+        var resDoc = IdentificacionFiscalHelper.ValidarYNormalizarDocumento(
+            proveedor.RIF,
+            tipoIdentificacion: "RIF",
+            exigirRif: true,
+            permitirClienteEventual: false);
+        if (!resDoc.EsValido)
+            return BadRequest(new { message = resDoc.Error, dvSugerido = resDoc.DvSugerido });
+
+        proveedor.RIF = resDoc.Canonico;
+
+        var rifsExistentes = await _context.Proveedores
+            .AsNoTracking()
+            .Where(p => p.EmpresaId == proveedor.EmpresaId && p.RIF != null)
+            .Select(p => new { p.CodigoProv, p.RIF, p.Razonsocial })
+            .ToListAsync();
+        var duplicado = rifsExistentes.FirstOrDefault(p =>
+            IdentificacionFiscalHelper.LimpiarParaComparacion(p.RIF) == proveedor.RIF);
+        if (duplicado != null)
+            return Conflict(new { message = $"Ya existe un proveedor registrado con el RIF {resDoc.Formateado} ({duplicado.Razonsocial})." });
+
         _context.Proveedores.Add(proveedor);
         await _context.SaveChangesAsync();
         
@@ -128,16 +157,44 @@ public class ProveedoresController : ControllerBase
     [HttpPut("{id}")]
     public async Task<IActionResult> PutProveedor(int id, Proveedor proveedor)
     {
-        if (id != proveedor.CodigoProv)
+        if (proveedor == null || id != proveedor.CodigoProv)
         {
             return BadRequest(); // 400
         }
 
         var existente = await _context.Proveedores.FirstOrDefaultAsync(p => p.CodigoProv == id);
         if (existente == null) return NotFound();
-        await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "AlmacenCompras");
+        await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "Contador", "AlmacenCompras");
         if (proveedor.EmpresaId != existente.EmpresaId)
             return BadRequest("No se puede cambiar la empresa del proveedor.");
+
+        proveedor.Razonsocial = IdentificacionFiscalHelper.NormalizarTextoMaestro(proveedor.Razonsocial);
+        proveedor.Direccion = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(proveedor.Direccion);
+        proveedor.Contacto = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(proveedor.Contacto);
+
+        if (string.IsNullOrWhiteSpace(proveedor.Razonsocial))
+            return BadRequest(new { message = "La razón social del proveedor es obligatoria." });
+
+        var resDoc = IdentificacionFiscalHelper.ValidarYNormalizarDocumento(
+            proveedor.RIF,
+            tipoIdentificacion: "RIF",
+            exigirRif: true,
+            permitirClienteEventual: false);
+        if (!resDoc.EsValido)
+            return BadRequest(new { message = resDoc.Error, dvSugerido = resDoc.DvSugerido });
+
+        proveedor.RIF = resDoc.Canonico;
+
+        var rifsExistentes = await _context.Proveedores
+            .AsNoTracking()
+            .Where(p => p.EmpresaId == existente.EmpresaId && p.CodigoProv != id && p.RIF != null)
+            .Select(p => new { p.CodigoProv, p.RIF, p.Razonsocial })
+            .ToListAsync();
+        var duplicado = rifsExistentes.FirstOrDefault(p =>
+            IdentificacionFiscalHelper.LimpiarParaComparacion(p.RIF) == proveedor.RIF);
+        if (duplicado != null)
+            return Conflict(new { message = $"Ya existe otro proveedor registrado con el RIF {resDoc.Formateado} ({duplicado.Razonsocial})." });
+
         _context.Entry(existente).CurrentValues.SetValues(proveedor);
 
         try

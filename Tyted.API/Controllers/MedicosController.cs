@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Tyted.API.Services;
 
@@ -51,16 +52,36 @@ namespace Tyted.API.Controllers
         public async Task<ActionResult<Medico>> Crear([FromBody] Medico medico)
         {
             if (medico == null) return BadRequest("Datos inválidos.");
+            if (medico.EmpresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+
+            medico.NombreCompleto = IdentificacionFiscalHelper.NormalizarTextoMaestro(medico.NombreCompleto);
+            medico.Especialidad = IdentificacionFiscalHelper.NormalizarTextoMaestro(medico.Especialidad);
             if (string.IsNullOrWhiteSpace(medico.NombreCompleto) || string.IsNullOrWhiteSpace(medico.Rif))
                 return BadRequest(new { message = "El nombre completo y el RIF del médico son obligatorios." });
 
             await _access.ValidarAccesoYRolAsync(User, medico.EmpresaId, "AdminEmpresa");
 
-            // Evita duplicados por RIF dentro de la misma empresa.
-            bool existe = await _context.Medicos.AnyAsync(m =>
-                m.EmpresaId == medico.EmpresaId && m.Rif == medico.Rif);
-            if (existe)
-                return BadRequest(new { message = "Ya existe un médico con ese RIF en la empresa." });
+            var resDoc = IdentificacionFiscalHelper.ValidarYNormalizarDocumento(
+                medico.Rif,
+                tipoIdentificacion: "RIF",
+                exigirRif: true,
+                permitirClienteEventual: false);
+            if (!resDoc.EsValido)
+                return BadRequest(new { message = resDoc.Error, dvSugerido = resDoc.DvSugerido });
+
+            medico.Rif = resDoc.Canonico;
+
+            // Evita duplicados por RIF normalizado dentro de la misma empresa.
+            var rifsExistentes = await _context.Medicos
+                .AsNoTracking()
+                .Where(m => m.EmpresaId == medico.EmpresaId)
+                .Select(m => new { m.Id, m.Rif, m.NombreCompleto })
+                .ToListAsync();
+            var duplicado = rifsExistentes.FirstOrDefault(m =>
+                IdentificacionFiscalHelper.LimpiarParaComparacion(m.Rif) == medico.Rif);
+            if (duplicado != null)
+                return Conflict(new { message = $"Ya existe un médico registrado con el RIF {resDoc.Formateado} ({duplicado.NombreCompleto})." });
 
             _context.Medicos.Add(medico);
             await _context.SaveChangesAsync();
@@ -70,7 +91,7 @@ namespace Tyted.API.Controllers
         [HttpPut("{id}")]
         public async Task<IActionResult> Actualizar(int id, [FromBody] Medico medico)
         {
-            if (id != medico.Id)
+            if (medico == null || id != medico.Id)
                 return BadRequest("El ID de la URL no coincide con el cuerpo de la petición.");
 
             var existente = await _context.Medicos.FirstOrDefaultAsync(m => m.Id == id);
@@ -78,6 +99,31 @@ namespace Tyted.API.Controllers
             await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa");
             if (medico.EmpresaId != existente.EmpresaId)
                 return BadRequest("No se puede cambiar la empresa del médico.");
+
+            medico.NombreCompleto = IdentificacionFiscalHelper.NormalizarTextoMaestro(medico.NombreCompleto);
+            medico.Especialidad = IdentificacionFiscalHelper.NormalizarTextoMaestro(medico.Especialidad);
+            if (string.IsNullOrWhiteSpace(medico.NombreCompleto) || string.IsNullOrWhiteSpace(medico.Rif))
+                return BadRequest(new { message = "El nombre completo y el RIF del médico son obligatorios." });
+
+            var resDoc = IdentificacionFiscalHelper.ValidarYNormalizarDocumento(
+                medico.Rif,
+                tipoIdentificacion: "RIF",
+                exigirRif: true,
+                permitirClienteEventual: false);
+            if (!resDoc.EsValido)
+                return BadRequest(new { message = resDoc.Error, dvSugerido = resDoc.DvSugerido });
+
+            medico.Rif = resDoc.Canonico;
+
+            var rifsExistentes = await _context.Medicos
+                .AsNoTracking()
+                .Where(m => m.EmpresaId == existente.EmpresaId && m.Id != id)
+                .Select(m => new { m.Id, m.Rif, m.NombreCompleto })
+                .ToListAsync();
+            var duplicado = rifsExistentes.FirstOrDefault(m =>
+                IdentificacionFiscalHelper.LimpiarParaComparacion(m.Rif) == medico.Rif);
+            if (duplicado != null)
+                return Conflict(new { message = $"Ya existe otro médico con el RIF {resDoc.Formateado} ({duplicado.NombreCompleto})." });
 
             _context.Entry(existente).CurrentValues.SetValues(medico);
             try

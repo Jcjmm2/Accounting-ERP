@@ -533,8 +533,7 @@ namespace Tyted.API.Services
                 // 5. LÓGICA DE CUENTAS POR COBRAR (CXC — Crédito Total o Mixto no-Cashea)
                 if (venta.EsCredito || (venta.EsVentaMixta && !venta.EsVentaCashea))
                 {
-                    var esClienteEventual = string.Equals(clienteVenta.Rif?.Trim(), "V-00000000-0", StringComparison.OrdinalIgnoreCase)
-                        || (clienteVenta.Nombre?.Contains("EVENTUAL", StringComparison.OrdinalIgnoreCase) == true);
+                    var esClienteEventual = Helpers.IdentificacionFiscalHelper.EsClienteEventual(clienteVenta.Rif, clienteVenta.Nombre);
                     if (esClienteEventual)
                     {
                         throw new InvalidOperationException("No se permiten ventas a crédito o mixtas con saldo CxC para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");

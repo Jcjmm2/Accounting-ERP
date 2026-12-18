@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 
 #nullable enable
@@ -29,11 +30,7 @@ namespace Tyted.API.Services
         }
 
         public static bool EsClienteEventual(string? rif, string? nombre)
-        {
-            var r = (rif ?? string.Empty).Trim().ToUpperInvariant();
-            var n = (nombre ?? string.Empty).Trim().ToUpperInvariant();
-            return r == "V-00000000-0" || n.Contains("EVENTUAL");
-        }
+            => IdentificacionFiscalHelper.EsClienteEventual(rif, nombre);
 
         public async Task<bool> EsEmpresaClinicaAsync(int empresaId)
         {
@@ -275,7 +272,8 @@ namespace Tyted.API.Services
             int? historiaClinicaDestinoId,
             string? motivo,
             string usuarioSolicitante,
-            string supervisorAutorizador)
+            string supervisorAutorizador,
+            string? tipoIdentificacion = null)
         {
             if (!await EsEmpresaClinicaAsync(empresaId))
                 throw new InvalidOperationException("La gestión de Historias Clínicas solo está disponible para empresas con perfil ERP_CLINICA.");
@@ -284,8 +282,26 @@ namespace Tyted.API.Services
                 .FirstOrDefaultAsync(c => c.Id == clienteOrigenId && c.EmpresaId == empresaId)
                 ?? throw new InvalidOperationException("El paciente/cliente origen no existe en esta empresa.");
 
-            var cedulaNorm = string.IsNullOrWhiteSpace(nuevaCedula) ? null : nuevaCedula.Trim().ToUpperInvariant();
-            var nombreNorm = string.IsNullOrWhiteSpace(nuevoNombre) ? null : nuevoNombre.Trim();
+            string? cedulaNorm = null;
+            string? tipoDocNorm = null;
+            if (!string.IsNullOrWhiteSpace(nuevaCedula))
+            {
+                var limpio = IdentificacionFiscalHelper.LimpiarParaComparacion(nuevaCedula);
+                var exigirRif = limpio.Length > 0 && limpio[0] is 'J' or 'G' or 'C';
+                var tipoUso = !string.IsNullOrWhiteSpace(tipoIdentificacion)
+                    ? tipoIdentificacion
+                    : (string.IsNullOrWhiteSpace(clienteOrigen.TipoIdentificacion) ? "RIF" : clienteOrigen.TipoIdentificacion);
+                var resDoc = IdentificacionFiscalHelper.ValidarYNormalizarDocumento(
+                    nuevaCedula,
+                    tipoUso,
+                    exigirRif: exigirRif,
+                    permitirClienteEventual: false);
+                if (!resDoc.EsValido)
+                    throw new InvalidOperationException(resDoc.Error ?? "Documento inválido.");
+                cedulaNorm = resDoc.Canonico;
+                tipoDocNorm = resDoc.TipoIdentificacion;
+            }
+            var nombreNorm = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(nuevoNombre);
 
             // Caso A: Fusión / Vinculación contra una Historia Clínica existente distinta
             if (historiaClinicaDestinoId.HasValue && historiaClinicaDestinoId.Value > 0
@@ -302,14 +318,18 @@ namespace Tyted.API.Services
 
                 if (cedulaNorm != null)
                 {
-                    var conflictoOtro = await _context.Clientes
+                    var candidatos = await _context.Clientes
                         .AsNoTracking()
-                        .FirstOrDefaultAsync(c => c.EmpresaId == empresaId
-                            && c.Rif == cedulaNorm
+                        .Where(c => c.EmpresaId == empresaId
+                            && c.Rif != null
                             && c.Id != clienteOrigen.Id
-                            && (clienteDestino == null || c.Id != clienteDestino.Id));
+                            && (clienteDestino == null || c.Id != clienteDestino.Id))
+                        .Select(c => new { c.Nombre, c.Rif, c.NumeroHistoriaClinica })
+                        .ToListAsync();
+                    var conflictoOtro = candidatos.FirstOrDefault(c =>
+                        IdentificacionFiscalHelper.LimpiarParaComparacion(c.Rif) == cedulaNorm);
                     if (conflictoOtro != null)
-                        throw new InvalidOperationException($"La cédula {cedulaNorm} ya pertenece a otro paciente ({conflictoOtro.Nombre} · {conflictoOtro.NumeroHistoriaClinica ?? "S/HC"}).");
+                        throw new DuplicadoFiscalException($"La cédula {IdentificacionFiscalHelper.FormatearDocumentoVisual(cedulaNorm, tipoDocNorm)} ya pertenece a otro paciente ({conflictoOtro.Nombre} · {conflictoOtro.NumeroHistoriaClinica ?? "S/HC"}).");
                 }
 
                 if (clienteDestino != null)
@@ -364,6 +384,7 @@ namespace Tyted.API.Services
                     if (cedulaNorm != null)
                     {
                         clienteDestino.Rif = cedulaNorm;
+                        clienteDestino.TipoIdentificacion = tipoDocNorm ?? clienteDestino.TipoIdentificacion;
                         hcDestino.CedulaPrincipal = cedulaNorm;
                     }
                     if (nombreNorm != null)
@@ -410,6 +431,7 @@ namespace Tyted.API.Services
                 if (cedulaNorm != null)
                 {
                     clienteOrigen.Rif = cedulaNorm;
+                    clienteOrigen.TipoIdentificacion = tipoDocNorm ?? clienteOrigen.TipoIdentificacion;
                     hcDestino.CedulaPrincipal = cedulaNorm;
                 }
                 if (nombreNorm != null)
@@ -447,15 +469,19 @@ namespace Tyted.API.Services
             if (cedulaNorm == null && nombreNorm == null)
                 throw new InvalidOperationException("Indique la nueva cédula/RIF o seleccione una historia clínica para vincular.");
 
-            if (cedulaNorm != null && !string.Equals(cedulaNorm, clienteOrigen.Rif, StringComparison.OrdinalIgnoreCase))
+            if (cedulaNorm != null && !string.Equals(cedulaNorm, IdentificacionFiscalHelper.LimpiarParaComparacion(clienteOrigen.Rif), StringComparison.OrdinalIgnoreCase))
             {
-                var colision = await _context.Clientes
+                var candidatos = await _context.Clientes
                     .AsNoTracking()
-                    .FirstOrDefaultAsync(c => c.EmpresaId == empresaId && c.Rif == cedulaNorm && c.Id != clienteOrigen.Id);
+                    .Where(c => c.EmpresaId == empresaId && c.Rif != null && c.Id != clienteOrigen.Id)
+                    .Select(c => new { c.Nombre, c.Rif, c.NumeroHistoriaClinica })
+                    .ToListAsync();
+                var colision = candidatos.FirstOrDefault(c =>
+                    IdentificacionFiscalHelper.LimpiarParaComparacion(c.Rif) == cedulaNorm);
                 if (colision != null)
                 {
-                    throw new InvalidOperationException(
-                        $"La cédula {cedulaNorm} ya está registrada para '{colision.Nombre}' ({colision.NumeroHistoriaClinica ?? "Sin HC"}). " +
+                    throw new DuplicadoFiscalException(
+                        $"La cédula {IdentificacionFiscalHelper.FormatearDocumentoVisual(cedulaNorm, tipoDocNorm)} ya está registrada para '{colision.Nombre}' ({colision.NumeroHistoriaClinica ?? "Sin HC"}). " +
                         "Use la opción de Fusionar / Vincular Historia para unificar ambos registros.");
                 }
             }
@@ -495,6 +521,7 @@ namespace Tyted.API.Services
             if (cedulaNorm != null)
             {
                 clienteOrigen.Rif = cedulaNorm;
+                clienteOrigen.TipoIdentificacion = tipoDocNorm ?? clienteOrigen.TipoIdentificacion;
                 hcActual.CedulaPrincipal = cedulaNorm;
             }
             if (nombreNorm != null)

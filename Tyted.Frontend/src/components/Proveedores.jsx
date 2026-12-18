@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
+import {
+    formatearDocumentoVisual,
+    normalizarMayusculas,
+    descomponerDocumento,
+    validarDocumentoFiscal
+} from '../Utils/identificacionFiscal';
 
 const Proveedores = () => {
     const { API_URL, empresaActiva } = useContext(ConfigContext);
@@ -53,6 +60,20 @@ const Proveedores = () => {
 
     const handleGuardar = async (e) => {
         e.preventDefault();
+        const razonNorm = normalizarMayusculas(formData.razonsocial);
+        const dirNorm = normalizarMayusculas(formData.direccion);
+        const contactoNorm = normalizarMayusculas(formData.contacto);
+        if (!razonNorm) {
+            alert('La razón social es obligatoria.');
+            return;
+        }
+        const partes = descomponerDocumento(formData.rif, 'RIF', false);
+        const validDoc = validarDocumentoFiscal({ ...partes, tipoIdentificacion: 'RIF', exigirRif: true });
+        if (!validDoc.valido) {
+            alert(validDoc.error);
+            return;
+        }
+
         const metodo = editando ? 'PUT' : 'POST';
         const url = editando 
             ? `${API_URL}/Proveedores/${formData.codigoProv}` 
@@ -62,7 +83,14 @@ const Proveedores = () => {
             const res = await fetch(url, {
                 method: metodo,
                 headers: getAuthHeaders(),
-                body: JSON.stringify({ ...formData, empresaId })
+                body: JSON.stringify({
+                    ...formData,
+                    rif: validDoc.canonico,
+                    razonsocial: razonNorm,
+                    direccion: dirNorm || null,
+                    contacto: contactoNorm || null,
+                    empresaId
+                })
             });
 
             if (res.ok) {
@@ -71,8 +99,10 @@ const Proveedores = () => {
                 cargarProveedores();
                 alert(editando ? "Proveedor actualizado" : "Proveedor creado con éxito");
             } else {
-                const error = await res.text();
-                alert("Error: " + error);
+                const texto = await res.text();
+                let msg = texto;
+                try { msg = JSON.parse(texto)?.message || texto; } catch { /* texto plano */ }
+                alert("Error: " + msg);
             }
         } catch (error) {
             console.error("Error en la operación:", error);
@@ -126,7 +156,7 @@ const Proveedores = () => {
                     <tbody>
                         {proveedores.map(p => (
                             <tr key={p.codigoProv}>
-                                <td>{p.rif}</td>
+                                <td style={{ fontFamily: 'monospace' }}>{formatearDocumentoVisual(p.rif, 'RIF')}</td>
                                 <td><strong>{p.razonsocial}</strong></td>
                                 <td>{p.telefono || 'N/A'}</td>
                                 <td>{p.contacto || 'N/A'}</td>
@@ -148,13 +178,16 @@ const Proveedores = () => {
                         <h3>{editando ? 'Editar Proveedor' : 'Nuevo Proveedor'}</h3>
                         <form onSubmit={handleGuardar}>
                             <div className="form-group">
-                                <label>RIF:</label>
-                                <input 
-                                    type="text" 
-                                    required 
-                                    value={formData.rif} 
-                                    onChange={e => setFormData({...formData, rif: e.target.value})}
-                                    disabled={editando} // El RIF no suele cambiarse
+                                <InputIdentificacionFiscal
+                                    label="RIF (Módulo 11 obligatorio) *"
+                                    value={formData.rif}
+                                    tipoIdentificacion="RIF"
+                                    permitirSoloCedula={false}
+                                    tema="light"
+                                    onChange={(res) => setFormData((prev) => ({
+                                        ...prev,
+                                        rif: res.valido ? res.canonico : res.rawCanonicoParcial
+                                    }))}
                                 />
                             </div>
                             <div className="form-group">
@@ -163,7 +196,8 @@ const Proveedores = () => {
                                     type="text" 
                                     required 
                                     value={formData.razonsocial} 
-                                    onChange={e => setFormData({...formData, razonsocial: e.target.value})}
+                                    onChange={e => setFormData({...formData, razonsocial: e.target.value.toUpperCase()})}
+                                    onBlur={e => setFormData({...formData, razonsocial: normalizarMayusculas(e.target.value)})}
                                 />
                             </div>
                             <div className="form-group">
@@ -171,7 +205,8 @@ const Proveedores = () => {
                                 <input 
                                     type="text" 
                                     value={formData.direccion} 
-                                    onChange={e => setFormData({...formData, direccion: e.target.value})}
+                                    onChange={e => setFormData({...formData, direccion: e.target.value.toUpperCase()})}
+                                    onBlur={e => setFormData({...formData, direccion: normalizarMayusculas(e.target.value)})}
                                 />
                             </div>
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
@@ -188,7 +223,8 @@ const Proveedores = () => {
                                     <input 
                                         type="text" 
                                         value={formData.contacto} 
-                                        onChange={e => setFormData({...formData, contacto: e.target.value})}
+                                        onChange={e => setFormData({...formData, contacto: e.target.value.toUpperCase()})}
+                                        onBlur={e => setFormData({...formData, contacto: normalizarMayusculas(e.target.value)})}
                                     />
                                 </div>
                             </div>

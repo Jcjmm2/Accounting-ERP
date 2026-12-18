@@ -87,7 +87,7 @@ public class HistoriasClinicasTests
 
         var r1 = Assert.IsType<OkObjectResult>(await ctrl.Crear(new Cliente
         {
-            EmpresaId = 1, Nombre = "MARÍA PÉREZ", Rif = "V-15000111-1", EsPaciente = false
+            EmpresaId = 1, Nombre = "MARÍA PÉREZ", Rif = "V-15000111-7", EsPaciente = false
         }));
         var p1 = Assert.IsType<Cliente>(r1.Value);
         Assert.True(p1.EsPaciente);
@@ -96,7 +96,7 @@ public class HistoriasClinicasTests
 
         var r2 = Assert.IsType<OkObjectResult>(await ctrl.Crear(new Cliente
         {
-            EmpresaId = 1, Nombre = "CARLOS RUIZ", Rif = "V-16000222-2", EsPaciente = true
+            EmpresaId = 1, Nombre = "CARLOS RUIZ", Rif = "V-16000222-7", EsPaciente = true
         }));
         var p2 = Assert.IsType<Cliente>(r2.Value);
         Assert.Equal("HC-000002", p2.NumeroHistoriaClinica);
@@ -104,7 +104,7 @@ public class HistoriasClinicasTests
         // En empresa CONTABLE NO debe autogenerar historia clínica
         var rContable = Assert.IsType<OkObjectResult>(await ctrlAdmin.Crear(new Cliente
         {
-            EmpresaId = 2, Nombre = "CLIENTE CONTABLE", Rif = "V-17000333-3", EsPaciente = false
+            EmpresaId = 2, Nombre = "CLIENTE CONTABLE", Rif = "V-17000333-7", EsPaciente = false
         }));
         var cContable = Assert.IsType<Cliente>(rContable.Value);
         Assert.Null(cContable.NumeroHistoriaClinica);
@@ -132,21 +132,21 @@ public class HistoriasClinicasTests
 
         var ok = Assert.IsType<OkObjectResult>(await clientesCtrl.Crear(new Cliente
         {
-            EmpresaId = 1, Nombre = "JUAN GÓMEZ", Rif = "V-18000444-9", EsPaciente = true
+            EmpresaId = 1, Nombre = "JUAN GÓMEZ", Rif = "V-18000445-5", EsPaciente = true
         }));
         var pac = Assert.IsType<Cliente>(ok.Value);
 
         // Sin clave de supervisor debe rechazarse
         var badSinClave = await hcCtrl.CorregirOFusionar(new CorregirOFusionarHistoriaDto
         {
-            EmpresaId = 1, ClienteOrigenId = pac.Id, NuevaCedula = "V-18000444-4", Motivo = "Error de tipeo"
+            EmpresaId = 1, ClienteOrigenId = pac.Id, NuevaCedula = "V-18000444-7", Motivo = "Error de tipeo"
         });
         Assert.IsType<BadRequestObjectResult>(badSinClave);
 
         // Con clave incorrecta debe rechazarse
         var badClaveMala = await hcCtrl.CorregirOFusionar(new CorregirOFusionarHistoriaDto
         {
-            EmpresaId = 1, ClienteOrigenId = pac.Id, NuevaCedula = "V-18000444-4",
+            EmpresaId = 1, ClienteOrigenId = pac.Id, NuevaCedula = "V-18000444-7",
             ClaveSupervisor = "Incorrecta", Motivo = "Error de tipeo"
         });
         Assert.IsType<BadRequestObjectResult>(badClaveMala);
@@ -154,18 +154,18 @@ public class HistoriasClinicasTests
         // Con clave válida del supervisor AdminEmpresa debe aprobarse y dejar auditoría
         var okSuper = await hcCtrl.CorregirOFusionar(new CorregirOFusionarHistoriaDto
         {
-            EmpresaId = 1, ClienteOrigenId = pac.Id, NuevaCedula = "V-18000444-4",
+            EmpresaId = 1, ClienteOrigenId = pac.Id, NuevaCedula = "V-18000444-7",
             ClaveSupervisor = "ClaveSuper123!", Motivo = "Error en último dígito"
         });
         Assert.IsType<OkObjectResult>(okSuper);
 
         var pacPost = await context.Clientes.SingleAsync(c => c.Id == pac.Id);
-        Assert.Equal("V-18000444-4", pacPost.Rif);
+        Assert.Equal("V180004447", pacPost.Rif);
         Assert.Equal("HC-000001", pacPost.NumeroHistoriaClinica);
 
         var audit = await context.HistoriasClinicasAuditoria.SingleAsync(a => a.TipoEvento == "CORRECCION_CEDULA");
-        Assert.Equal("V-18000444-9", audit.CedulaAnterior);
-        Assert.Equal("V-18000444-4", audit.CedulaNueva);
+        Assert.Equal("V180004455", audit.CedulaAnterior);
+        Assert.Equal("V180004447", audit.CedulaNueva);
         Assert.Equal("cajero1", audit.UsuarioSolicitante);
         Assert.Equal("admin_clinica", audit.SupervisorAutorizador);
     }
@@ -188,12 +188,12 @@ public class HistoriasClinicasTests
 
         var p1 = Assert.IsType<Cliente>(Assert.IsType<OkObjectResult>(await clientesCtrl.Crear(new Cliente
         {
-            EmpresaId = 1, Nombre = "ANA TORRES", Rif = "V-11111111-1", EsPaciente = true
+            EmpresaId = 1, Nombre = "ANA TORRES", Rif = "V-11111111-8", EsPaciente = true
         })).Value);
 
         var pDuplicado = Assert.IsType<Cliente>(Assert.IsType<OkObjectResult>(await clientesCtrl.Crear(new Cliente
         {
-            EmpresaId = 1, Nombre = "ANA TORRES (MAL TIPEO)", Rif = "V-11111112-1", EsPaciente = true
+            EmpresaId = 1, Nombre = "ANA TORRES (MAL TIPEO)", Rif = "V-11111112-6", EsPaciente = true
         })).Value);
 
         Assert.Equal("HC-000001", p1.NumeroHistoriaClinica);
@@ -233,7 +233,7 @@ public class HistoriasClinicasTests
         var titular = await context.Clientes.SingleAsync();
         Assert.Equal(p1.Id, titular.Id);
         Assert.Equal("HC-000001", titular.NumeroHistoriaClinica);
-        Assert.Equal("V-11111111-8", titular.Rif);
+        Assert.Equal("V111111118", titular.Rif);
 
         var ventaTrans = await context.Ventas.SingleAsync();
         Assert.Equal(p1.Id, ventaTrans.ClienteId);
@@ -251,8 +251,8 @@ public class HistoriasClinicasTests
         var auditFusion = await context.HistoriasClinicasAuditoria.SingleAsync(a => a.TipoEvento == "FUSION_PACIENTE");
         Assert.Equal("HC-000002", auditFusion.HistoriaAnterior);
         Assert.Equal("HC-000001", auditFusion.HistoriaNueva);
-        Assert.Equal("V-11111112-1", auditFusion.CedulaAnterior);
-        Assert.Equal("V-11111111-8", auditFusion.CedulaNueva);
+        Assert.Equal("V111111126", auditFusion.CedulaAnterior);
+        Assert.Equal("V111111118", auditFusion.CedulaNueva);
         Assert.Contains("Ventas", auditFusion.RegistrosReasignados);
         Assert.Contains("Anticipos:1", auditFusion.RegistrosReasignados);
     }

@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
+import {
+    formatearDocumentoVisual,
+    normalizarMayusculas,
+    descomponerDocumento,
+    validarDocumentoFiscal
+} from '../Utils/identificacionFiscal';
 
 // RIF de persona JURÍDICA (J-/G-) vs persona natural (V-/E-/P-).
 const esJuridico = (rif) => /^[JG]/.test(String(rif || '').trim().toUpperCase());
@@ -38,7 +45,7 @@ const Clientes = () => {
     const [clienteHcSel, setClienteHcSel] = useState(null);
     const [historiasHc, setHistoriasHc] = useState([]);
     const [formHc, setFormHc] = useState({
-        nuevaCedula: '', nuevoNombre: '', historiaClinicaDestinoId: '',
+        nuevaCedula: '', tipoIdentificacion: 'RIF', nuevoNombre: '', historiaClinicaDestinoId: '',
         motivo: '', usernameSupervisor: '', claveSupervisor: ''
     });
     const [modalAuditoria, setModalAuditoria] = useState(false);
@@ -46,6 +53,7 @@ const Clientes = () => {
 
     const [nuevoCliente, setNuevoCliente] = useState({
         rif: '',
+        tipoIdentificacion: 'RIF',
         nombre: '',
         telefono: '',
         direccion: '',
@@ -104,6 +112,7 @@ const Clientes = () => {
         setEditandoId(cliente.id);
         setNuevoCliente({
             rif: cliente.rif || '',
+            tipoIdentificacion: cliente.tipoIdentificacion || 'RIF',
             nombre: cliente.nombre || '',
             telefono: cliente.telefono || '',
             direccion: cliente.direccion || '',
@@ -118,27 +127,51 @@ const Clientes = () => {
     const cerrarModal = () => {
         setMostrarModal(false);
         setEditandoId(null);
-        setNuevoCliente({ rif: '', nombre: '', telefono: '', direccion: '', permitirCredito: false, esPaciente: false, numeroHistoriaClinica: '', fechaNacimiento: '' });
+        setNuevoCliente({ rif: '', tipoIdentificacion: 'RIF', nombre: '', telefono: '', direccion: '', permitirCredito: false, esPaciente: false, numeroHistoriaClinica: '', fechaNacimiento: '' });
     };
 
     // 3. GUARDAR (CREAR O EDITAR)
     const handleGuardar = async (e) => {
         e.preventDefault();
-    
-        // VERIFICACIÓN CRÍTICA:
-        if (editandoId === null) {
-            console.log("Creando nuevo...");
-        } else {
-            console.log("Editando ID:", editandoId);
+
+        const nombreNorm = normalizarMayusculas(nuevoCliente.nombre);
+        const dirNorm = normalizarMayusculas(nuevoCliente.direccion);
+        if (!nombreNorm) {
+            alert('❌ El nombre o razón social es obligatorio.');
+            return;
+        }
+
+        const partesDoc = descomponerDocumento(nuevoCliente.rif, nuevoCliente.tipoIdentificacion, true);
+        let rifEnviar = null;
+        let tipoEnviar = nuevoCliente.tipoIdentificacion || 'RIF';
+
+        if (partesDoc.numero) {
+            const validDoc = validarDocumentoFiscal({
+                ...partesDoc,
+                exigirRif: false,
+                permitirClienteEventual: true
+            });
+            if (!validDoc.valido) {
+                alert('❌ ' + validDoc.error);
+                return;
+            }
+            rifEnviar = validDoc.canonico;
+            tipoEnviar = validDoc.tipoIdentificacion;
+        } else if (!nuevoCliente.numeroHistoriaClinica?.trim()) {
+            alert('❌ Indique el RIF / Cédula o el N° de Historia Clínica.');
+            return;
         }
 
         const metodo = editandoId ? 'PUT' : 'POST';
-        // Si editandoId existe, la URL debe ser .../api/Clientes/5
         const url = editandoId ? `${API_URL}/Clientes/${editandoId}` : `${API_URL}/Clientes`;
 
         try {
             const payload = {
                 ...nuevoCliente,
+                rif: rifEnviar,
+                tipoIdentificacion: tipoEnviar,
+                nombre: nombreNorm,
+                direccion: dirNorm || null,
                 id: editandoId || 0,
                 empresaId,
                 esPaciente: nuevoCliente.esPaciente || false,
@@ -157,8 +190,10 @@ const Clientes = () => {
                 cerrarModal();
                 listarClientes();
             } else {
-                const errorTexto = await res.text();
-                alert("❌ Error del servidor: " + errorTexto);
+                const texto = await res.text();
+                let msg = texto;
+                try { msg = JSON.parse(texto)?.message || texto; } catch { /* texto plano */ }
+                alert("❌ Error del servidor: " + msg);
             }
         } catch (error) {
             console.error("Error de red:", error);
@@ -192,6 +227,7 @@ const Clientes = () => {
         setClienteHcSel(c);
         setFormHc({
             nuevaCedula: c.rif || '',
+            tipoIdentificacion: c.tipoIdentificacion || 'RIF',
             nuevoNombre: c.nombre || '',
             historiaClinicaDestinoId: c.historiaClinicaId ? String(c.historiaClinicaId) : '',
             motivo: '',
@@ -223,7 +259,8 @@ const Clientes = () => {
                     empresaId,
                     clienteOrigenId: clienteHcSel.id,
                     nuevaCedula: formHc.nuevaCedula.trim() || null,
-                    nuevoNombre: formHc.nuevoNombre.trim() || null,
+                    tipoIdentificacion: formHc.tipoIdentificacion || 'RIF',
+                    nuevoNombre: normalizarMayusculas(formHc.nuevoNombre) || null,
                     historiaClinicaDestinoId: formHc.historiaClinicaDestinoId ? Number(formHc.historiaClinicaDestinoId) : null,
                     motivo: formHc.motivo.trim() || null,
                     usernameSupervisor: formHc.usernameSupervisor.trim() || null,
@@ -302,7 +339,7 @@ const Clientes = () => {
                     <tbody>
                         {clientes.map(c => (
                             <tr key={c.id} className="border-b hover:bg-slate-50 transition-colors">
-                                <td className="p-4 font-mono text-sm">{c.rif}</td>
+                                <td className="p-4 font-mono text-sm">{formatearDocumentoVisual(c.rif, c.tipoIdentificacion) || 'S/RIF'}</td>
                                 <td className="p-4 font-bold text-slate-700">{c.nombre}</td>
                                 <td className="p-4 text-slate-600">{c.telefono || 'N/A'}</td>
                                 <td className="p-4 text-center">
@@ -360,18 +397,27 @@ const Clientes = () => {
                         
                         <form onSubmit={handleGuardar} className="p-6 space-y-4">
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">RIF / CI</label>
-                                <input required type="text" className="w-full p-2 border rounded-lg"
-                                    disabled={editandoId} // Normalmente el RIF no se edita por integridad
+                                <InputIdentificacionFiscal
+                                    label="RIF / Cédula (CI)"
                                     value={nuevoCliente.rif}
-                                    onChange={e => setNuevoCliente({...nuevoCliente, rif: e.target.value.toUpperCase()})}/>
+                                    tipoIdentificacion={nuevoCliente.tipoIdentificacion}
+                                    permitirSoloCedula={true}
+                                    permitirClienteEventual={true}
+                                    tema="light"
+                                    onChange={(res) => setNuevoCliente((prev) => ({
+                                        ...prev,
+                                        rif: res.valido ? res.canonico : res.rawCanonicoParcial,
+                                        tipoIdentificacion: res.tipoIdentificacion
+                                    }))}
+                                />
                             </div>
                             
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">Nombre</label>
-                                <input required type="text" className="w-full p-2 border rounded-lg"
+                                <label className="text-[10px] font-black text-slate-500 uppercase">Nombre / Razón Social</label>
+                                <input required type="text" className="w-full p-2 border rounded-lg uppercase"
                                     value={nuevoCliente.nombre}
-                                    onChange={e => setNuevoCliente({...nuevoCliente, nombre: e.target.value.toUpperCase()})}/>
+                                    onChange={e => setNuevoCliente({...nuevoCliente, nombre: e.target.value.toUpperCase()})}
+                                    onBlur={e => setNuevoCliente({...nuevoCliente, nombre: normalizarMayusculas(e.target.value)})}/>
                             </div>
 
                             <div className="grid grid-cols-2 gap-4">
@@ -393,9 +439,10 @@ const Clientes = () => {
 
                             <div>
                                 <label className="text-[10px] font-black text-slate-500 uppercase">Dirección</label>
-                                <textarea className="w-full p-2 border rounded-lg h-20"
+                                <textarea className="w-full p-2 border rounded-lg h-20 uppercase"
                                     value={nuevoCliente.direccion}
-                                    onChange={e => setNuevoCliente({...nuevoCliente, direccion: e.target.value})}/>
+                                    onChange={e => setNuevoCliente({...nuevoCliente, direccion: e.target.value.toUpperCase()})}
+                                    onBlur={e => setNuevoCliente({...nuevoCliente, direccion: normalizarMayusculas(e.target.value)})}/>
                             </div>
 
                             {esClinica && (
@@ -438,17 +485,27 @@ const Clientes = () => {
                         </div>
                         <form onSubmit={guardarCorreccionHc} className="p-5 space-y-3 text-sm">
                             <div className="p-2 bg-slate-50 rounded border text-xs">
-                                <b>{clienteHcSel.nombre}</b> · RIF actual: <code>{clienteHcSel.rif || 'S/R'}</code> · HC: <b>{clienteHcSel.numeroHistoriaClinica || 'S/HC'}</b>
+                                <b>{clienteHcSel.nombre}</b> · RIF actual: <code>{formatearDocumentoVisual(clienteHcSel.rif, clienteHcSel.tipoIdentificacion) || 'S/R'}</code> · HC: <b>{clienteHcSel.numeroHistoriaClinica || 'S/HC'}</b>
                             </div>
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">Nueva Cédula / RIF</label>
-                                <input className="w-full p-2 border rounded-lg uppercase" value={formHc.nuevaCedula}
-                                    onChange={e => setFormHc({ ...formHc, nuevaCedula: e.target.value.toUpperCase() })} />
+                                <InputIdentificacionFiscal
+                                    label="Nueva Cédula / RIF"
+                                    value={formHc.nuevaCedula}
+                                    tipoIdentificacion={formHc.tipoIdentificacion}
+                                    permitirSoloCedula={true}
+                                    tema="light"
+                                    onChange={(res) => setFormHc((prev) => ({
+                                        ...prev,
+                                        nuevaCedula: res.valido ? res.canonico : res.rawCanonicoParcial,
+                                        tipoIdentificacion: res.tipoIdentificacion
+                                    }))}
+                                />
                             </div>
                             <div>
                                 <label className="text-[10px] font-black text-slate-500 uppercase">Nombre</label>
                                 <input className="w-full p-2 border rounded-lg uppercase" value={formHc.nuevoNombre}
-                                    onChange={e => setFormHc({ ...formHc, nuevoNombre: e.target.value.toUpperCase() })} />
+                                    onChange={e => setFormHc({ ...formHc, nuevoNombre: e.target.value.toUpperCase() })}
+                                    onBlur={e => setFormHc({ ...formHc, nuevoNombre: normalizarMayusculas(e.target.value) })} />
                             </div>
                             <div>
                                 <label className="text-[10px] font-black text-slate-500 uppercase">Fusionar con Historia existente (opc.)</label>
