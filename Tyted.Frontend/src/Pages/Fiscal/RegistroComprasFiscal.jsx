@@ -15,6 +15,12 @@ import TablaDocumentosCombinados from './TablaDocumentosCombinados';
 import ModalRetencionIslr from './ModalRetencionIslr';
 import ModalRelacionRetencionesIslr from './ModalRelacionRetencionesIslr';
 import ModalConsultaEdicionDocFiscal from './ModalConsultaEdicionDocFiscal';
+import InputIdentificacionFiscal from '../../components/Common/InputIdentificacionFiscal';
+import {
+  normalizarMayusculas,
+  descomponerDocumento,
+  validarDocumentoFiscal
+} from '../../Utils/identificacionFiscal';
 import { controlFiscal, labelFiscal } from '../../components/Fiscal/fiscalFormStyles';
 
 export default function RegistroComprasFiscal() {
@@ -84,12 +90,14 @@ export default function RegistroComprasFiscal() {
   // Alta rápida de proveedor (botón ➕ junto al selector): crea el tercero en la
   // empresa activa y lo asigna al formulario activo (FACTURA o GASTO).
   const altaProveedorRapido = async () => {
-    const rif = proveedorNuevo.rif.trim().toUpperCase();
-    const razonsocial = proveedorNuevo.razonsocial.trim();
-    if (!razonsocial || !rif) { alert('⚠️ Indique la razón social y el RIF del proveedor.'); return; }
+    const razonsocial = normalizarMayusculas(proveedorNuevo.razonsocial);
+    if (!razonsocial) { alert('⚠️ Indique la razón social del proveedor.'); return; }
+    const partes = descomponerDocumento(proveedorNuevo.rif, 'RIF', false);
+    const validDoc = validarDocumentoFiscal({ ...partes, tipoIdentificacion: 'RIF', exigirRif: true });
+    if (!validDoc.valido) { alert(`⚠️ ${validDoc.error}`); return; }
     setGuardandoProveedorRapido(true);
     try {
-      const nuevo = await fiscalApi.crearProveedor({ ...proveedorNuevo, rif, razonsocial, empresaId });
+      const nuevo = await fiscalApi.crearProveedor({ ...proveedorNuevo, rif: validDoc.canonico, razonsocial, empresaId });
       setProveedores((prev) => [...prev, nuevo]);
       const codigoProv = String(nuevo?.codigoProv ?? '');
       if (tipoAlta === 'FACTURA') altaCompra.setFormCompra((f) => ({ ...f, codigoProv }));
@@ -534,12 +542,28 @@ export default function RegistroComprasFiscal() {
             </p>
             <div style={{ display: 'grid', gap: '12px' }}>
               <div>
-                <label style={labelFiscal}>RIF *</label>
-                <input type="text" value={proveedorNuevo.rif} onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, rif: e.target.value.toUpperCase() })} placeholder="J-00000000-0" style={controlFiscal} />
+                <InputIdentificacionFiscal
+                  label="RIF (Módulo 11 obligatorio) *"
+                  value={proveedorNuevo.rif}
+                  tipoIdentificacion="RIF"
+                  permitirSoloCedula={false}
+                  tema="dark"
+                  onChange={(res) => setProveedorNuevo((prev) => ({
+                    ...prev,
+                    rif: res.valido ? res.canonico : res.rawCanonicoParcial
+                  }))}
+                />
               </div>
               <div>
                 <label style={labelFiscal}>Razón Social *</label>
-                <input type="text" value={proveedorNuevo.razonsocial} onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, razonsocial: e.target.value })} placeholder="Razón social" style={controlFiscal} />
+                <input
+                  type="text"
+                  value={proveedorNuevo.razonsocial}
+                  onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, razonsocial: e.target.value.toUpperCase() })}
+                  onBlur={(e) => setProveedorNuevo({ ...proveedorNuevo, razonsocial: normalizarMayusculas(e.target.value) })}
+                  placeholder="RAZÓN SOCIAL"
+                  style={controlFiscal}
+                />
               </div>
             </div>
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>

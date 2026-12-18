@@ -175,7 +175,8 @@ namespace Tyted.API.Controllers
                     dto.HistoriaClinicaDestinoId,
                     dto.Motivo,
                     usuarioSolicitante,
-                    supervisor);
+                    supervisor,
+                    dto.TipoIdentificacion);
 
                 await tx.CommitAsync();
 
@@ -190,6 +191,7 @@ namespace Tyted.API.Controllers
                         titular.EmpresaId,
                         titular.Nombre,
                         titular.Rif,
+                        titular.TipoIdentificacion,
                         titular.EsPaciente,
                         titular.HistoriaClinicaId,
                         titular.NumeroHistoriaClinica,
@@ -206,6 +208,11 @@ namespace Tyted.API.Controllers
                     auditoria
                 });
             }
+            catch (DuplicadoFiscalException ex)
+            {
+                await tx.RollbackAsync();
+                return Conflict(new { message = ex.Message });
+            }
             catch (InvalidOperationException ex)
             {
                 await tx.RollbackAsync();
@@ -219,6 +226,7 @@ namespace Tyted.API.Controllers
         public int EmpresaId { get; set; }
         public int ClienteOrigenId { get; set; }
         public string? NuevaCedula { get; set; }
+        public string? TipoIdentificacion { get; set; }
         public string? NuevoNombre { get; set; }
         public int? HistoriaClinicaDestinoId { get; set; }
         public string? Motivo { get; set; }

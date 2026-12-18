@@ -663,6 +663,10 @@ namespace Tyted.API.Migrations
                     b.Property<string>("Telefono")
                         .HasColumnType("text");
 
+                    b.Property<string>("TipoIdentificacion")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("EmpresaId");

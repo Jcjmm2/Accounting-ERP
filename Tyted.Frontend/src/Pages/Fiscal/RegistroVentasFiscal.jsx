@@ -1,6 +1,12 @@
 import { useState, useContext, useEffect, useCallback, useRef } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
+import InputIdentificacionFiscal from '../../components/Common/InputIdentificacionFiscal';
+import {
+  normalizarMayusculas,
+  descomponerDocumento,
+  validarDocumentoFiscal
+} from '../../Utils/identificacionFiscal';
 import { obtenerYImprimirDocumentoClinico } from '../../Utils/impresionClinica';
 import {
   estructuraLibroVentas,
@@ -167,7 +173,7 @@ export default function RegistroVentasFiscal() {
   const [clientesEmpresaId, setClientesEmpresaId] = useState(null);
   // --- ALTA RÁPIDA DE CLIENTE FISCAL (botón ➕ junto al selector) ---
   const [modalClienteRapido, setModalClienteRapido] = useState(false);
-  const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '' });
+  const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '', tipoIdentificacion: 'RIF' });
   const [guardandoClienteRapido, setGuardandoClienteRapido] = useState(false);
   const [formVenta, setFormVenta] = useState({
     fecha: fechaAjustadaAlPeriodo(periodoInicialAlta, fechaHoy()),
@@ -649,15 +655,23 @@ export default function RegistroVentasFiscal() {
   const abrirAltaClienteRapida = () => setModalClienteRapido(true);
 
   const altaClienteRapido = async () => {
-    const nombre = clienteNuevo.nombre.trim();
-    const rif = clienteNuevo.rif.trim().toUpperCase();
-    if (!nombre || !rif) { alert('⚠️ Indique el nombre/razón social y el RIF del cliente.'); return; }
+    const nombre = normalizarMayusculas(clienteNuevo.nombre);
+    if (!nombre) { alert('⚠️ Indique el nombre/razón social del cliente.'); return; }
+    const partes = descomponerDocumento(clienteNuevo.rif, clienteNuevo.tipoIdentificacion, true);
+    const validDoc = validarDocumentoFiscal({ ...partes, exigirRif: false });
+    if (!validDoc.valido) { alert(`⚠️ ${validDoc.error}`); return; }
     setGuardandoClienteRapido(true);
     try {
-      const nuevo = await fiscalApi.crearCliente({ nombre, rif, empresaId, esPaciente: false });
+      const nuevo = await fiscalApi.crearCliente({
+        nombre,
+        rif: validDoc.canonico,
+        tipoIdentificacion: validDoc.tipoIdentificacion,
+        empresaId,
+        esPaciente: false
+      });
       setClientes((prev) => [...prev.filter((c) => Number(c.id) !== Number(nuevo?.id)), nuevo]);
       setFormVenta((prev) => ({ ...prev, clienteId: String(nuevo?.id ?? '') }));
-      setClienteNuevo({ nombre: '', rif: '' });
+      setClienteNuevo({ nombre: '', rif: '', tipoIdentificacion: 'RIF' });
       setModalClienteRapido(false);
       alert('✅ Cliente creado y asignado al formulario fiscal activo (empresa activa).');
     } catch (error) {
@@ -1215,16 +1229,33 @@ export default function RegistroVentasFiscal() {
             </p>
             <div style={{ display: 'grid', gap: '12px' }}>
               <div>
-                <label style={labelFiscal}>RIF / CI *</label>
-                <input type="text" value={clienteNuevo.rif} onChange={(e) => setClienteNuevo({ ...clienteNuevo, rif: e.target.value.toUpperCase() })} placeholder="J-00000000-0 ó V-00000000-0" style={controlFiscal} />
+                <InputIdentificacionFiscal
+                  label="RIF / Cédula (CI) *"
+                  value={clienteNuevo.rif}
+                  tipoIdentificacion={clienteNuevo.tipoIdentificacion}
+                  permitirSoloCedula={true}
+                  tema="dark"
+                  onChange={(res) => setClienteNuevo((prev) => ({
+                    ...prev,
+                    rif: res.valido ? res.canonico : res.rawCanonicoParcial,
+                    tipoIdentificacion: res.tipoIdentificacion
+                  }))}
+                />
               </div>
               <div>
                 <label style={labelFiscal}>Nombre / Razón Social *</label>
-                <input type="text" value={clienteNuevo.nombre} onChange={(e) => setClienteNuevo({ ...clienteNuevo, nombre: e.target.value })} placeholder="Razón social o nombre" style={controlFiscal} />
+                <input
+                  type="text"
+                  value={clienteNuevo.nombre}
+                  onChange={(e) => setClienteNuevo({ ...clienteNuevo, nombre: e.target.value.toUpperCase() })}
+                  onBlur={(e) => setClienteNuevo({ ...clienteNuevo, nombre: normalizarMayusculas(e.target.value) })}
+                  placeholder="RAZÓN SOCIAL O NOMBRE"
+                  style={controlFiscal}
+                />
               </div>
             </div>
             <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
-              <button type="button" onClick={() => { setModalClienteRapido(false); setClienteNuevo({ nombre: '', rif: '' }); }} style={{ flex: 1, background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
+              <button type="button" onClick={() => { setModalClienteRapido(false); setClienteNuevo({ nombre: '', rif: '', tipoIdentificacion: 'RIF' }); }} style={{ flex: 1, background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
               <button type="button" onClick={altaClienteRapido} disabled={guardandoClienteRapido} style={{ flex: 1, background: '#2563eb', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: guardandoClienteRapido ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoClienteRapido ? 0.6 : 1 }}>
                 {guardandoClienteRapido ? '⏳ Creando…' : '💾 Crear y asignar'}
               </button>

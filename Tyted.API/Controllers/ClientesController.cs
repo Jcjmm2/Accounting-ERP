@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Tyted.API.Services;
 
@@ -38,10 +39,12 @@ namespace Tyted.API.Controllers
             IQueryable<Cliente> query = _context.Clientes.Where(c => c.EmpresaId == empresaId);
 
             var term = termino.Trim();
+            var termUpper = IdentificacionFiscalHelper.NormalizarTextoMaestro(term);
+            var termDoc = IdentificacionFiscalHelper.LimpiarParaComparacion(term);
             var clientes = await query
-                .Where(c => (c.Rif != null && c.Rif.Contains(term))
-                    || c.Nombre.Contains(term)
-                    || (c.NumeroHistoriaClinica != null && c.NumeroHistoriaClinica.Contains(term)))
+                .Where(c => (c.Rif != null && (c.Rif.ToUpper().Contains(termUpper) || (termDoc.Length > 0 && c.Rif.Replace("-", "").Replace(".", "").ToUpper().Contains(termDoc))))
+                    || c.Nombre.ToUpper().Contains(termUpper)
+                    || (c.NumeroHistoriaClinica != null && c.NumeroHistoriaClinica.ToUpper().Contains(termUpper)))
                 .OrderBy(c => c.Nombre)
                 .Take(15)
                 .ToListAsync();
@@ -51,9 +54,11 @@ namespace Tyted.API.Controllers
         public async Task<IActionResult> Crear([FromBody] Cliente cliente)
         {
             if (cliente == null) return BadRequest("Datos inválidos.");
+            if (cliente.EmpresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
 
-            cliente.Rif = string.IsNullOrWhiteSpace(cliente.Rif) ? null : cliente.Rif.Trim().ToUpperInvariant();
-            cliente.Nombre = (cliente.Nombre ?? string.Empty).Trim();
+            cliente.Nombre = IdentificacionFiscalHelper.NormalizarTextoMaestro(cliente.Nombre);
+            cliente.Direccion = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(cliente.Direccion);
 
             if (string.IsNullOrWhiteSpace(cliente.Nombre))
                 return BadRequest(new { message = "El nombre o razón social es obligatorio." });
@@ -61,16 +66,42 @@ namespace Tyted.API.Controllers
             // Unificación Cliente–Paciente: un paciente puede registrarse sin RIF
             // si aporta N° de Historia Clínica (Rif es nullable en BD; el índice
             // único compuesto (EmpresaId, Rif) permite múltiples NULL por empresa).
-            if (cliente.Rif == null && string.IsNullOrWhiteSpace(cliente.NumeroHistoriaClinica))
-                return BadRequest(new { message = "Indique el RIF o el N° de Historia Clínica." });
+            if (string.IsNullOrWhiteSpace(cliente.Rif) && string.IsNullOrWhiteSpace(cliente.NumeroHistoriaClinica))
+                return BadRequest(new { message = "Indique el RIF / Cédula o el N° de Historia Clínica." });
 
             await _access.ValidarAccesoYRolAsync(User, cliente.EmpresaId,
                 "AdminEmpresa", "Contador", "FacturacionCaja");
 
-            // Duplicado de RIF validado POR EMPRESA (solo cuando hay RIF: NULL no colisiona).
-            if (cliente.Rif != null &&
-                await _context.Clientes.AnyAsync(c => c.Rif == cliente.Rif && c.EmpresaId == cliente.EmpresaId))
-                return BadRequest("El RIF ya está registrado para esta empresa.");
+            if (!string.IsNullOrWhiteSpace(cliente.Rif))
+            {
+                var docLimpio = IdentificacionFiscalHelper.LimpiarParaComparacion(cliente.Rif);
+                var exigirRif = docLimpio.Length > 0 && docLimpio[0] is 'J' or 'G' or 'C';
+                var resDoc = IdentificacionFiscalHelper.ValidarYNormalizarDocumento(
+                    cliente.Rif,
+                    cliente.TipoIdentificacion,
+                    exigirRif: exigirRif,
+                    permitirClienteEventual: true);
+                if (!resDoc.EsValido)
+                    return BadRequest(new { message = resDoc.Error, dvSugerido = resDoc.DvSugerido });
+
+                cliente.Rif = resDoc.Canonico;
+                cliente.TipoIdentificacion = resDoc.TipoIdentificacion;
+
+                var rifsExistentes = await _context.Clientes
+                    .AsNoTracking()
+                    .Where(c => c.EmpresaId == cliente.EmpresaId && c.Rif != null)
+                    .Select(c => new { c.Id, c.Rif, c.Nombre })
+                    .ToListAsync();
+                var duplicado = rifsExistentes.FirstOrDefault(c =>
+                    IdentificacionFiscalHelper.LimpiarParaComparacion(c.Rif) == cliente.Rif);
+                if (duplicado != null)
+                    return Conflict(new { message = $"Ya existe un cliente registrado con el documento {resDoc.Formateado} ({duplicado.Nombre})." });
+            }
+            else
+            {
+                cliente.Rif = null;
+                cliente.TipoIdentificacion = "CI";
+            }
 
             using var tx = await _context.Database.BeginTransactionAsync();
             try
@@ -102,15 +133,42 @@ namespace Tyted.API.Controllers
             await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId,
                 "AdminEmpresa", "Contador", "FacturacionCaja");
 
-            // Datos maestros. El RIF y la EmpresaId NO se modifican (integridad
-            // contable/fiscal y aislamiento multiempresa).
             if (!string.IsNullOrWhiteSpace(cliente.Nombre))
-                existente.Nombre = cliente.Nombre.Trim();
-            existente.Direccion = cliente.Direccion;
-            existente.Telefono = cliente.Telefono;
-            existente.Email = cliente.Email;
+                existente.Nombre = IdentificacionFiscalHelper.NormalizarTextoMaestro(cliente.Nombre);
+            existente.Direccion = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(cliente.Direccion);
+            existente.Telefono = cliente.Telefono?.Trim();
+            existente.Email = cliente.Email?.Trim();
             existente.PermitirCredito = cliente.PermitirCredito;
             existente.LimiteCreditoUSD = cliente.LimiteCreditoUSD;
+
+            if (!string.IsNullOrWhiteSpace(cliente.Rif))
+            {
+                var docLimpio = IdentificacionFiscalHelper.LimpiarParaComparacion(cliente.Rif);
+                var exigirRif = docLimpio.Length > 0 && docLimpio[0] is 'J' or 'G' or 'C';
+                var tipoDoc = string.IsNullOrWhiteSpace(cliente.TipoIdentificacion)
+                    ? existente.TipoIdentificacion
+                    : cliente.TipoIdentificacion;
+                var resDoc = IdentificacionFiscalHelper.ValidarYNormalizarDocumento(
+                    cliente.Rif,
+                    tipoDoc,
+                    exigirRif: exigirRif,
+                    permitirClienteEventual: true);
+                if (!resDoc.EsValido)
+                    return BadRequest(new { message = resDoc.Error, dvSugerido = resDoc.DvSugerido });
+
+                var rifsExistentes = await _context.Clientes
+                    .AsNoTracking()
+                    .Where(c => c.EmpresaId == existente.EmpresaId && c.Id != id && c.Rif != null)
+                    .Select(c => new { c.Id, c.Rif, c.Nombre })
+                    .ToListAsync();
+                var duplicado = rifsExistentes.FirstOrDefault(c =>
+                    IdentificacionFiscalHelper.LimpiarParaComparacion(c.Rif) == resDoc.Canonico);
+                if (duplicado != null)
+                    return Conflict(new { message = $"Ya existe otro cliente con el documento {resDoc.Formateado} ({duplicado.Nombre})." });
+
+                existente.Rif = resDoc.Canonico;
+                existente.TipoIdentificacion = resDoc.TipoIdentificacion;
+            }
 
             // --- SECTOR SALUD: campos clínicos de la unificación Cliente–Paciente ---
             existente.EsPaciente = cliente.EsPaciente;

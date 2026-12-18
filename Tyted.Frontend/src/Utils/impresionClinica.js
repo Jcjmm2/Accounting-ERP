@@ -1,5 +1,6 @@
 // Utilidades compartidas de impresión para Factura Fiscal Resumida (PA SNAT/2011/0071)
 // y Anexo No Fiscal Vinculado (Opción A — ERP Clínica).
+import { formatearDocumentoVisual } from './identificacionFiscal.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -43,7 +44,8 @@ const formatearSubtituloMedico = (descripcionConcepto, medicoNombre, medicoRif, 
   if (!medicoNombre) return '';
   const esp = String(medicoEspecialidad || '').trim();
   const mostrarEsp = Boolean(esp) && normalizarCmp(esp) !== normalizarCmp(descripcionConcepto);
-  return `${esc(medicoNombre)}${medicoRif ? ' · RIF: ' + esc(medicoRif) : ''}${mostrarEsp ? ' · ' + esc(esp) : ''}`;
+  const rifFmt = medicoRif ? formatearDocumentoVisual(medicoRif, 'RIF') : '';
+  return `${esc(medicoNombre)}${rifFmt ? ' · RIF: ' + esc(rifFmt) : ''}${mostrarEsp ? ' · ' + esc(esp) : ''}`;
 };
 
 const SECCIONES_ORDEN = [
@@ -611,6 +613,15 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
       ? `<div class="watermark-anulado">ANULADO${venta.observacionAnulacion ? `<div class="watermark-sub">${esc(venta.observacionAnulacion)}</div>` : ''}</div>`
       : '';
 
+    const tieneTercerosEnHoja = Boolean(
+      lote?.contieneTerceros
+      || venta.contieneTerceros
+      || lineasImprimir.some((x) => x.esCuentaDeTerceros || x.categoriaFiscalClinica === 'HONORARIOS_TERCEROS')
+    );
+    const rifClienteFmt = cab.cliente?.rif
+      ? formatearDocumentoVisual(cab.cliente.rif, cab.cliente.tipoIdentificacion)
+      : 'N/A';
+
     return `
       <div class="hoja-factura ${!esUltimaHoja ? 'salto-pagina' : ''}">
         ${marcaAnulado}
@@ -623,7 +634,7 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
             <span><b>Factura N°:</b> ${esc(venta.numeroFactura || '')}</span>
             <span><b>Fecha:</b> ${fechaEmision}</span>
           </div>
-          <div><b>Cliente:</b> ${esc(cab.cliente?.nombre || 'CLIENTE EVENTUAL')} &nbsp;|&nbsp; <b>RIF:</b> ${esc(cab.cliente?.rif || 'N/A')}</div>
+          <div><b>Cliente:</b> ${esc(cab.cliente?.nombre || 'CLIENTE EVENTUAL')} &nbsp;|&nbsp; <b>RIF:</b> ${esc(rifClienteFmt)}</div>
           <div><b>Dirección:</b> ${esc(cab.cliente?.direccion || 'Ciudad Bolívar')}${cab.cliente?.telefono ? ' &nbsp;|&nbsp; <b>Tel.:</b> ' + esc(cab.cliente.telefono) : ''}</div>
           <div class="datos-paciente">
             <span><b>Paciente:</b> ${esc(cab.paciente || '-')}</span> &nbsp;|&nbsp;
@@ -672,7 +683,7 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
 
           <div class="clausulas">
             <div>Total facturado en USD ${fmt2(totalUsd)} calculado a la tasa oficial BCV de ${fmtTasa4(tasaVal)} Bs./USD, conforme al Art. 25 de la LIVA, Art. 51 de su Reglamento General, Art. 13 numeral 14 de la Providencia Administrativa N° SNAT/2011/0071 y Convenio Cambiario N° 1.</div>
-            <div>De conformidad con el Art. 10 de la LIVA y Art. 4 de su Reglamento, los honorarios médicos son facturados por cuenta de terceros y no forman parte de los ingresos de la clínica.</div>
+            ${tieneTercerosEnHoja ? '<div>De conformidad con el Art. 10 de la LIVA y Art. 4 de su Reglamento, los honorarios médicos son facturados por cuenta de terceros y no forman parte de los ingresos de la clínica.</div>' : ''}
             ${leyendaPagosHtml}
           </div>
         </div>
@@ -901,7 +912,7 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
               <b>Médico Tratante:</b> ${esc(doc.medicoTratanteNombre || '-')}
             </div>
             <div>
-              <b>Cliente / Responsable:</b> ${esc(doc.cliente?.nombre || 'CLIENTE EVENTUAL')} (${esc(doc.cliente?.rif || 'N/A')}) &nbsp;|&nbsp;
+              <b>Cliente / Responsable:</b> ${esc(doc.cliente?.nombre || 'CLIENTE EVENTUAL')} (${esc(doc.cliente?.rif ? formatearDocumentoVisual(doc.cliente.rif, doc.cliente.tipoIdentificacion) : 'N/A')}) &nbsp;|&nbsp;
               <b>Tasa BCV:</b> ${fmtTasa4(tasaVal)} Bs./USD
             </div>
           </div>

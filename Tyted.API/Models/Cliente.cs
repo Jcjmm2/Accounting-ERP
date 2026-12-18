@@ -8,7 +8,10 @@ namespace Tyted.API.Models
         public int Id { get; set; }
         
         [StringLength(20)]
-        public string? Rif { get; set; } // Ejemplo: V123456789 (nullable: paciente puede registrarse con solo N° HC)
+        public string? Rif { get; set; } // Formato canónico: V057002669 (RIF) o V16222200 (CI)
+
+        [StringLength(10)]
+        public string TipoIdentificacion { get; set; } = "RIF"; // "RIF" | "CI"
         
         [Required, StringLength(200)]
         public string Nombre { get; set; } = string.Empty;

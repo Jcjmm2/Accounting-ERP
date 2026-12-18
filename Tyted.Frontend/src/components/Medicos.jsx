@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
+import {
+    formatearDocumentoVisual,
+    normalizarMayusculas,
+    descomponerDocumento,
+    validarDocumentoFiscal
+} from '../Utils/identificacionFiscal';
 
 // Maestro de Médicos por empresa (Facturación por Cuenta de Terceros).
 // LIVA Art. 10 + Decreto 1.808: cada honorario por cuenta de terceros debe
@@ -89,11 +96,11 @@ const abrirNuevo = () => {
         setFormData(FORM_VACIO);
     };
 
-    const armarPayload = () => ({
+    const armarPayload = (rifCanonico) => ({
         empresaId,
-        nombreCompleto: formData.nombreCompleto.trim(),
-        rif: formData.rif.trim().toUpperCase(),
-        especialidad: formData.especialidad.trim(),
+        nombreCompleto: normalizarMayusculas(formData.nombreCompleto),
+        rif: rifCanonico,
+        especialidad: normalizarMayusculas(formData.especialidad),
         registroMpps: formData.registroMpps.trim() || null,
         porcentajeComisionClinica: Number(formData.porcentajeComisionClinica) || 0,
         cuentaContablePasivo: formData.cuentaContablePasivo.trim() || null,
@@ -103,14 +110,19 @@ const abrirNuevo = () => {
     const handleGuardar = async (e) => {
         e.preventDefault();
 
-        const nombre = formData.nombreCompleto.trim();
-        const rif = formData.rif.trim();
-        if (!nombre || !rif) {
-            alert('El nombre completo y el RIF del médico son obligatorios.');
+        const nombre = normalizarMayusculas(formData.nombreCompleto);
+        if (!nombre) {
+            alert('El nombre completo del médico es obligatorio.');
+            return;
+        }
+        const partes = descomponerDocumento(formData.rif, 'RIF', false);
+        const validDoc = validarDocumentoFiscal({ ...partes, tipoIdentificacion: 'RIF', exigirRif: true });
+        if (!validDoc.valido) {
+            alert('❌ ' + validDoc.error);
             return;
         }
 
-        const payload = armarPayload();
+        const payload = armarPayload(validDoc.canonico);
         const url = editandoId ? `${API_URL}/Medicos/${editandoId}` : `${API_URL}/Medicos`;
         const metodo = editandoId ? 'PUT' : 'POST';
         // El PUT reemplaza el registro completo (Id/EmpresaId incluidos).
@@ -245,7 +257,7 @@ const abrirNuevo = () => {
                             ) : filtrados.map((m) => (
 <tr key={m.id}>
                                     <td><strong>{m.nombreCompleto}</strong></td>
-                                    <td style={{ fontFamily: 'monospace' }}>{m.rif}</td>
+                                    <td style={{ fontFamily: 'monospace' }}>{formatearDocumentoVisual(m.rif, 'RIF')}</td>
                                     <td>{m.especialidad || '—'}</td>
                                     <td>{m.registroMpps || '—'}</td>
                                     <td style={{ textAlign: 'right' }}>{Number(m.porcentajeComisionClinica || 0).toLocaleString('es-VE', { maximumFractionDigits: 2 })}%</td>
@@ -303,19 +315,22 @@ const abrirNuevo = () => {
                                         type="text"
                                         required
                                         value={formData.nombreCompleto}
-                                        onChange={(e) => setFormData({ ...formData, nombreCompleto: e.target.value })}
-                                        placeholder="Dra. / Dr. Apellido, Nombre"
+                                        onChange={(e) => setFormData({ ...formData, nombreCompleto: e.target.value.toUpperCase() })}
+                                        onBlur={(e) => setFormData({ ...formData, nombreCompleto: normalizarMayusculas(e.target.value) })}
+                                        placeholder="DRA. / DR. APELLIDO, NOMBRE"
                                     />
                                 </div>
-                                <div>
-                                    <label style={labelEstilo}>RIF *</label>
-                                    <input
-                                        type="text"
-                                        required
+                                <div style={{ gridColumn: '1 / -1' }}>
+                                    <InputIdentificacionFiscal
+                                        label="RIF (Módulo 11 obligatorio) *"
                                         value={formData.rif}
-                                        disabled={Boolean(editandoId)}
-                                        onChange={(e) => setFormData({ ...formData, rif: e.target.value.toUpperCase() })}
-                                        placeholder="V-12345678-9"
+                                        tipoIdentificacion="RIF"
+                                        permitirSoloCedula={false}
+                                        tema="light"
+                                        onChange={(res) => setFormData((prev) => ({
+                                            ...prev,
+                                            rif: res.valido ? res.canonico : res.rawCanonicoParcial
+                                        }))}
                                     />
                                 </div>
                                 <div>
@@ -323,8 +338,9 @@ const abrirNuevo = () => {
                                     <input
                                         type="text"
                                         value={formData.especialidad}
-                                        onChange={(e) => setFormData({ ...formData, especialidad: e.target.value })}
-                                        placeholder="Cardiología, Pediatría…"
+                                        onChange={(e) => setFormData({ ...formData, especialidad: e.target.value.toUpperCase() })}
+                                        onBlur={(e) => setFormData({ ...formData, especialidad: normalizarMayusculas(e.target.value) })}
+                                        placeholder="CARDIOLOGÍA, PEDIATRÍA…"
                                     />
                                 </div>
 <div>
