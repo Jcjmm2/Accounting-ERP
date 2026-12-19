@@ -55,7 +55,16 @@ public class PlanCuentasService
         if (string.IsNullOrWhiteSpace(cuenta.NombreCuenta))
             throw new InvalidOperationException("El nombre de la cuenta es obligatorio.");
 
+        cuenta.CodigoCuenta = cuenta.CodigoCuenta.Trim();
+        cuenta.NombreCuenta = cuenta.NombreCuenta.Trim().ToUpperInvariant();
         cuenta.Naturaleza = NormalizarNaturaleza(cuenta.Naturaleza);
+        if (cuenta.Nivel <= 0)
+            cuenta.Nivel = cuenta.CodigoCuenta.Split('.', StringSplitOptions.RemoveEmptyEntries).Length;
+
+        var codigoExiste = await _context.CuentasContables.AnyAsync(c =>
+            c.EmpresaId == cuenta.EmpresaId && c.CodigoCuenta == cuenta.CodigoCuenta);
+        if (codigoExiste)
+            throw new InvalidOperationException($"Ya existe una cuenta con el código {cuenta.CodigoCuenta} en esta empresa.");
 
         if (cuenta.PadreCuentaId.HasValue)
         {

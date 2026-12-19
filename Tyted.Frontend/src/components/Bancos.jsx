@@ -3,13 +3,19 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { ConfigContext } from '../Context/ConfigContext';
+import SelectorCuentaContable from './Common/SelectorCuentaContable';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const fmt2 = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+const FORM_BANCO_VACIO = {
+    banco: '', numeroCuenta: '', tipoCuenta: 'CORRIENTE', moneda: 'VES',
+    cuentaContableId: '', saldoInicial: 0, titular: '', activa: true
+};
+
 export default function Bancos() {
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
-    const empresaId = Number(empresaActiva?.id ?? 1);
+    const empresaId = Number(empresaActiva?.id ?? 0);
 
     const [tab, setTab] = useState('cuentas'); // 'cuentas' | 'movimientos' | 'conciliacion'
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
@@ -17,12 +23,10 @@ export default function Bancos() {
     const [movimientos, setMovimientos] = useState([]);
     const [loading, setLoading] = useState(true);
 
-    // Nueva cuenta bancaria
+    // Nueva / Editar cuenta bancaria
     const [showModalBanco, setShowModalBanco] = useState(false);
-    const [formBanco, setFormBanco] = useState({
-        banco: '', numeroCuenta: '', tipoCuenta: 'CORRIENTE', moneda: 'VES',
-        cuentaContableId: '', saldoInicial: 0, titular: ''
-    });
+    const [editandoBancoId, setEditandoBancoId] = useState(null);
+    const [formBanco, setFormBanco] = useState(FORM_BANCO_VACIO);
 
     // Movimientos & Transferencias
     const [filtroBancoId, setFiltroBancoId] = useState('');
@@ -321,34 +325,84 @@ export default function Bancos() {
     };
 
     useEffect(() => {
+        setCuentasBancarias([]);
+        setPlanCuentas([]);
+        setMovimientos([]);
+        setCajaPendientes([]);
+        setResumenConc(null);
+        setAjusteCuentaId('');
+        setFiltroBancoId('');
+        setConcBancoId('');
+        setReporteDiario(null);
+        if (empresaId <= 0) {
+            setLoading(false);
+            return;
+        }
         cargarBase();
         cargarMovimientos('', '');
         cargarCajaPendiente();
-        setResumenConc(null);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [empresaId]);
 
-    const cuentas111 = planCuentas.filter(c => c.esMovimiento && c.activa !== false && String(c.codigoCuenta || '').startsWith('1.1.1'));
-    const cuentasMovimiento = planCuentas.filter(c => c.esMovimiento && c.activa !== false);
+    const cuentasOcupadasBancoMap = cuentasBancarias.reduce((acc, b) => {
+        if (b.activa !== false && Number(b.id) !== Number(editandoBancoId) && b.cuentaContableId) {
+            acc[Number(b.cuentaContableId)] = b.banco;
+        }
+        return acc;
+    }, {});
+
+    const abrirNuevoBanco = () => {
+        setEditandoBancoId(null);
+        setFormBanco(FORM_BANCO_VACIO);
+        setShowModalBanco(true);
+    };
+
+    const abrirEditarBanco = (b) => {
+        setEditandoBancoId(b.id);
+        setFormBanco({
+            banco: b.banco || '',
+            numeroCuenta: b.numeroCuenta || '',
+            tipoCuenta: b.tipoCuenta || 'CORRIENTE',
+            moneda: b.moneda || 'VES',
+            cuentaContableId: b.cuentaContableId ? String(b.cuentaContableId) : '',
+            saldoInicial: b.saldoInicial ?? 0,
+            titular: b.titular || '',
+            activa: b.activa !== false
+        });
+        setShowModalBanco(true);
+    };
 
     const guardarBanco = async (e) => {
         e.preventDefault();
+        if (!formBanco.cuentaContableId) {
+            alert('❌ Debe seleccionar la cuenta contable vinculada del Plan de Cuentas.');
+            return;
+        }
         try {
-            const res = await fetch(`${API_URL}/Bancos/cuentas`, {
-                method: 'POST',
+            const esEdicion = Boolean(editandoBancoId);
+            const url = esEdicion
+                ? `${API_URL}/Bancos/cuentas/${editandoBancoId}`
+                : `${API_URL}/Bancos/cuentas`;
+            const res = await fetch(url, {
+                method: esEdicion ? 'PUT' : 'POST',
                 headers: getAuthHeaders(true),
                 body: JSON.stringify({
                     ...formBanco,
+                    id: editandoBancoId || 0,
                     empresaId,
+                    banco: String(formBanco.banco || '').trim().toUpperCase(),
+                    titular: String(formBanco.titular || '').trim().toUpperCase() || null,
                     cuentaContableId: Number(formBanco.cuentaContableId),
-                    saldoInicial: num(formBanco.saldoInicial)
+                    saldoInicial: num(formBanco.saldoInicial),
+                    activa: formBanco.activa !== false
                 })
             });
             const d = await res.json().catch(() => null);
             if (res.ok) {
-                alert('✅ Cuenta bancaria registrada.');
+                alert(esEdicion ? '✅ Cuenta bancaria actualizada.' : '✅ Cuenta bancaria registrada.');
                 setShowModalBanco(false);
-                setFormBanco({ banco: '', numeroCuenta: '', tipoCuenta: 'CORRIENTE', moneda: 'VES', cuentaContableId: '', saldoInicial: 0, titular: '' });
+                setEditandoBancoId(null);
+                setFormBanco(FORM_BANCO_VACIO);
                 cargarBase();
             } else {
                 alert('❌ ' + (d?.message || 'Error al guardar banco'));
@@ -574,7 +628,7 @@ export default function Bancos() {
                 <>
                     <div style={{ marginBottom: '14px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                         <button onClick={() => setShowModalTransf(true)} className="btn-secondary">🔁 Transferencia entre Cuentas</button>
-                        <button onClick={() => setShowModalBanco(true)} className="btn-primary">+ Nueva Cuenta Bancaria</button>
+                        <button onClick={abrirNuevoBanco} className="btn-primary">+ Nueva Cuenta Bancaria</button>
                     </div>
                     {loading ? <p>Cargando cuentas...</p> : (
                         <table>
@@ -587,11 +641,12 @@ export default function Bancos() {
                                     <th style={{ textAlign: 'right' }}>Saldo Inicial</th>
                                     <th style={{ textAlign: 'right' }}>Saldo Libros</th>
                                     <th style={{ textAlign: 'right' }}>En Tránsito (+/-)</th>
+                                    <th style={{ textAlign: 'center' }}>Acciones</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {cuentasBancarias.length === 0 ? (
-                                    <tr><td colSpan="7" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>No hay cuentas bancarias registradas para esta empresa.</td></tr>
+                                    <tr><td colSpan="8" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>No hay cuentas bancarias registradas para esta empresa.</td></tr>
                                 ) : cuentasBancarias.map(b => (
                                     <tr key={b.id}>
                                         <td><strong>{b.banco}</strong><br /><small style={{ color: '#64748b' }}>{b.titular || ''}</small></td>
@@ -602,6 +657,11 @@ export default function Bancos() {
                                         <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>{fmt2(b.saldoLibros)} {b.moneda}</td>
                                         <td style={{ textAlign: 'right', fontSize: '0.82rem' }}>
                                             <span style={{ color: '#16a34a' }}>+{fmt2(b.pendientesIngresos)}</span> / <span style={{ color: '#dc2626' }}>-{fmt2(b.pendientesEgresos)}</span>
+                                        </td>
+                                        <td style={{ textAlign: 'center' }}>
+                                            <button type="button" onClick={() => abrirEditarBanco(b)} className="btn-secondary" style={{ padding: '4px 8px', fontSize: '0.78rem' }}>
+                                                ✏️ Editar
+                                            </button>
                                         </td>
                                     </tr>
                                 ))}
@@ -1061,10 +1121,18 @@ export default function Bancos() {
                                 <div style={{ border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px' }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '6px', flexWrap: 'wrap' }}>
                                         <strong>📄 Pendientes en Extracto ({resumenConc.extractoPendientes.length})</strong>
-                                        <select value={ajusteCuentaId} onChange={(e) => setAjusteCuentaId(e.target.value)} style={{ padding: '4px', fontSize: '0.76rem', maxWidth: '210px' }}>
-                                            <option value="">Cuenta p/ ajuste (Comisión/IGTF)</option>
-                                            {cuentasMovimiento.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} {c.nombreCuenta}</option>)}
-                                        </select>
+                                        <SelectorCuentaContable
+                                            empresaId={empresaId}
+                                            API_URL={API_URL}
+                                            getAuthHeaders={getAuthHeaders}
+                                            value={ajusteCuentaId}
+                                            cuentasIniciales={planCuentas}
+                                            onPlanActualizado={setPlanCuentas}
+                                            modoFiltro="GASTOS"
+                                            compacto={true}
+                                            placeholder="Cuenta p/ ajuste (Comisión/IGTF)"
+                                            onChange={(cta) => setAjusteCuentaId(cta ? String(cta.id) : '')}
+                                        />
                                     </div>
                                     <table style={{ fontSize: '0.82rem' }}>
                                         <thead><tr><th></th><th>Fecha</th><th>Ref.</th><th>Descripción</th><th style={{ textAlign: 'right' }}>Monto</th><th></th></tr></thead>
@@ -1096,10 +1164,10 @@ export default function Bancos() {
 
             {showModalBanco && (
                 <div className="modal-overlay">
-                    <div className="modulo-container" style={{ width: '440px' }}>
-                        <h3>🏦 Nueva Cuenta Bancaria</h3>
+                    <div className="modulo-container" style={{ width: '480px', maxWidth: '95vw' }}>
+                        <h3>{editandoBancoId ? '✏️ Editar Cuenta Bancaria' : '🏦 Nueva Cuenta Bancaria'}</h3>
                         <form onSubmit={guardarBanco} style={{ display: 'grid', gap: '10px' }}>
-                            <div><label>Banco *</label><input required value={formBanco.banco} onChange={e => setFormBanco({ ...formBanco, banco: e.target.value })} placeholder="Ej: Banesco / BofA Zelle" style={{ width: '100%' }} /></div>
+                            <div><label>Banco *</label><input required value={formBanco.banco} onChange={e => setFormBanco({ ...formBanco, banco: e.target.value.toUpperCase() })} placeholder="Ej: BANESCO / BOFA ZELLE" style={{ width: '100%' }} /></div>
                             <div><label>N° Cuenta *</label><input required value={formBanco.numeroCuenta} onChange={e => setFormBanco({ ...formBanco, numeroCuenta: e.target.value })} placeholder="0134-..." style={{ width: '100%' }} /></div>
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                                 <div>
@@ -1121,17 +1189,32 @@ export default function Bancos() {
                                 </div>
                             </div>
                             <div>
-                                <label>Cuenta Contable Vinculada (1.1.1.*) *</label>
-                                <select required value={formBanco.cuentaContableId} onChange={e => setFormBanco({ ...formBanco, cuentaContableId: e.target.value })} style={{ width: '100%', padding: '8px' }}>
-                                    <option value="">— Seleccione cuenta 1.1.1.* —</option>
-                                    {cuentas111.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
-                                </select>
+                                <label>Cuenta Contable Vinculada (Plan de Cuentas) *</label>
+                                <SelectorCuentaContable
+                                    empresaId={empresaId}
+                                    API_URL={API_URL}
+                                    getAuthHeaders={getAuthHeaders}
+                                    value={formBanco.cuentaContableId}
+                                    cuentasIniciales={planCuentas}
+                                    onPlanActualizado={setPlanCuentas}
+                                    modoFiltro="BANCOS_DISPONIBLE"
+                                    cuentasOcupadasMap={cuentasOcupadasBancoMap}
+                                    bloquearOcupadas={true}
+                                    permitirCrearSubcuenta={true}
+                                    required={true}
+                                    placeholder="— Buscar o crear cuenta contable —"
+                                    onChange={(cta) => setFormBanco((prev) => ({
+                                        ...prev,
+                                        cuentaContableId: cta ? String(cta.id) : '',
+                                        banco: (!prev.banco?.trim() && cta?.nombreCuenta) ? cta.nombreCuenta.toUpperCase() : prev.banco
+                                    }))}
+                                />
                             </div>
                             <div><label>Saldo Inicial (Conciliado)</label><input type="number" step="0.01" value={formBanco.saldoInicial} onChange={e => setFormBanco({ ...formBanco, saldoInicial: e.target.value })} style={{ width: '100%' }} /></div>
-                            <div><label>Titular</label><input value={formBanco.titular} onChange={e => setFormBanco({ ...formBanco, titular: e.target.value })} style={{ width: '100%' }} /></div>
+                            <div><label>Titular</label><input value={formBanco.titular} onChange={e => setFormBanco({ ...formBanco, titular: e.target.value.toUpperCase() })} style={{ width: '100%' }} /></div>
                             <div style={{ display: 'flex', gap: '10px' }}>
-                                <button type="submit" className="btn-primary" style={{ flex: 1 }}>Guardar</button>
-                                <button type="button" onClick={() => setShowModalBanco(false)} className="btn-secondary" style={{ flex: 1 }}>Cancelar</button>
+                                <button type="submit" className="btn-primary" style={{ flex: 1 }}>{editandoBancoId ? 'Actualizar' : 'Guardar'}</button>
+                                <button type="button" onClick={() => { setShowModalBanco(false); setEditandoBancoId(null); }} className="btn-secondary" style={{ flex: 1 }}>Cancelar</button>
                             </div>
                         </form>
                     </div>
@@ -1176,10 +1259,20 @@ export default function Bancos() {
                             </div>
                             <div>
                                 <label>Contrapartida Contable (opcional para generar asiento)</label>
-                                <select value={formMov.cuentaContableContrapartidaId} onChange={e => setFormMov({ ...formMov, cuentaContableContrapartidaId: e.target.value })} style={{ width: '100%', padding: '8px' }}>
-                                    <option value="">— Solo auxiliar bancario (sin asiento) —</option>
-                                    {cuentasMovimiento.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
-                                </select>
+                                <SelectorCuentaContable
+                                    empresaId={empresaId}
+                                    API_URL={API_URL}
+                                    getAuthHeaders={getAuthHeaders}
+                                    value={formMov.cuentaContableContrapartidaId}
+                                    cuentasIniciales={planCuentas}
+                                    onPlanActualizado={setPlanCuentas}
+                                    modoFiltro={formMov.tipo === 'EGRESO' ? 'GASTOS' : 'TODAS'}
+                                    placeholder="— Solo auxiliar bancario (sin asiento) —"
+                                    onChange={(cta) => setFormMov((prev) => ({
+                                        ...prev,
+                                        cuentaContableContrapartidaId: cta ? String(cta.id) : ''
+                                    }))}
+                                />
                             </div>
                             <div><label>Concepto *</label><input required value={formMov.concepto} onChange={e => setFormMov({ ...formMov, concepto: e.target.value })} style={{ width: '100%' }} /></div>
                             <div style={{ display: 'flex', gap: '10px' }}>
