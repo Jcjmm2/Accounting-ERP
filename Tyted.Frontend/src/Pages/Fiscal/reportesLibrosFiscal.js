@@ -216,10 +216,14 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos, r
       ];
     }
 
-    // --- FACTURA FISCAL (VENTA) ---
+    // --- FACTURA FISCAL / NOTA DE CRÉDITO / NOTA DE DÉBITO ---
     // INMUTABILIDAD FISCAL: se leen los montos congelados en Bolívares
-    // (*MonedaExt) que envía el backend; el frontend NO convierte con tasa.
+    // (*MonedaExt) que envía el backend; NC multiplica por -1 sus montos.
     const cliente = doc.cliente || {};
+    const tipoComercial = String(doc.tipoDocumento || 'FAC').trim().toUpperCase();
+    const esNcDoc = tipoComercial === 'NC';
+    const esNdDoc = tipoComercial === 'ND';
+    const signoDoc = (!doc.isAnulada && esNcDoc) ? -1 : 1;
     const lineas = doc?.detalles?.$values || doc?.detalles || [];
     // Honorarios por cuenta de terceros (Esquema A, Art. 10 LIVA / Art. 4 del
     // Reglamento): se excluyen de los ingresos propios (exento/base/IVA) y se
@@ -228,17 +232,18 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos, r
     const lineasTerceros = lineas.filter((l) => l?.esCuentaDeTerceros);
     const baseTerceros = doc.isAnulada
       ? 0
-      : lineasTerceros.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
+      : signoDoc * lineasTerceros.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
     const hayTerceros = lineasPropias.length !== lineas.length;
-    const base = doc.isAnulada ? 0 : (hayTerceros
+    const baseAbs = doc.isAnulada ? 0 : (hayTerceros
       ? lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0)
       : (Number(doc?.subtotalMonedaExt ?? 0) || lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0)));
-    const iva = doc.isAnulada ? 0 : Number(doc?.ivaMonedaExt ?? 0);
-    const total = doc.isAnulada ? 0 : (Number(doc?.totalMonedaExt ?? 0) || base + iva);
-    const exento = doc.isAnulada ? 0 : lineasPropias
+    const iva = doc.isAnulada ? 0 : signoDoc * Number(doc?.ivaMonedaExt ?? 0);
+    const total = doc.isAnulada ? 0 : signoDoc * (Number(doc?.totalMonedaExt ?? 0) || baseAbs + Number(doc?.ivaMonedaExt ?? 0));
+    const exentoAbs = doc.isAnulada ? 0 : lineasPropias
       .filter((l) => Number(l.tasaIVA ?? 0) === 0)
       .reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
-    const baseGravada = Math.max(base - exento, 0);
+    const exento = signoDoc * exentoAbs;
+    const baseGravada = signoDoc * Math.max(baseAbs - exentoAbs, 0);
     sumTerceros += baseTerceros;
 
     // Alícuota(s) de la fila para la columna «%»: la tasa real de las líneas
@@ -246,15 +251,15 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos, r
     const tasasFila = [...new Set(lineasPropias.map((l) => Number(l.tasaIVA)).filter((t) => t > 0))]
       .sort((a, b) => a - b);
     const etiquetaTasaF = tasasFila.length === 0
-      ? (baseGravada > 0 ? '16%' : '')
+      ? (Math.abs(baseGravada) > 0 ? '16%' : '')
       : (tasasFila.length === 1 ? `${tasasFila[0]}%` : `${tasasFila.join('/')}%`);
 
     // Forma 30 por alícuota desde las líneas congeladas de la factura: 8% →
     // casilla 5 (reducida), 31% → casilla 4 (adicional) y el resto → 3 (16%).
     if (!doc.isAnulada && lineasPropias.length > 0) {
       lineasPropias.forEach((l) => {
-        const b = Number(l.subtotalLineaMonedaExt ?? 0);
-        const i = Number(l.ivaLineaMonedaExt ?? 0);
+        const b = signoDoc * Number(l.subtotalLineaMonedaExt ?? 0);
+        const i = signoDoc * Number(l.ivaLineaMonedaExt ?? 0);
         const t = Number(l.tasaIVA ?? 16);
         if (t === 8) { sumBaseGrav8 += b; sumIvaGrav8 += i; }
         else if (t === 31) { sumBaseGrav31 += b; sumIvaGrav31 += i; }
@@ -282,11 +287,20 @@ export const estructuraLibroVentas = ({ empresa, periodo, totales, documentos, r
     sumExento += exento;
 
     const rif = String(cliente.rif || '').toUpperCase();
+    const numDocMostrar = doc.numeroFactura || (doc.isAnulada ? 'S/N' : '—');
+    const tipoTransMostrar = doc.isAnulada ? '03' : ((esNcDoc || esNdDoc) ? '02' : (doc.tipoTransaccion || '01'));
+    const factAfectadaMostrar = (esNcDoc || esNdDoc) ? (doc.facturaOrigenNumero || doc.numeroFacturaAfectada || '—') : '';
     return [
       op++, formatearFechaLibro(doc.fechaVenta), rif || 'S/RIF',
       `${cliente.nombre || '—'}${doc.isAnulada ? ' (ANULADA)' : ''}`,
-      doc.numeroFactura || (doc.isAnulada ? 'S/N' : '—'), doc.numeroControl || '—', '', '', '',
-      '', '', doc.tipoTransaccion || '01', '', '', '',
+      (esNcDoc || esNdDoc) ? '' : numDocMostrar,
+      doc.numeroControl || '—',
+      '', '', '',
+      esNdDoc ? numDocMostrar : '',
+      esNcDoc ? numDocMostrar : '',
+      tipoTransMostrar,
+      factAfectadaMostrar,
+      '', '',
       fmtMoneda(total), fmtMoneda(exento),
       fmtMoneda(baseC), etiquetaTasaF, fmtMoneda(ivaC),
       fmtMoneda(baseNC), etiquetaTasaF, fmtMoneda(ivaNC),

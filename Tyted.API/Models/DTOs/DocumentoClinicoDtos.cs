@@ -96,6 +96,7 @@ namespace Tyted.API.Models.DTOs
         public string? MedicoNombre { get; set; }
         public string? MedicoRif { get; set; }
         public string? MedicoEspecialidad { get; set; }
+        public int? DetalleOrigenId { get; set; }
     }
 
     public class DocumentoClinicoClienteDto
@@ -107,10 +108,30 @@ namespace Tyted.API.Models.DTOs
         public string? Telefono { get; set; }
     }
 
+    public class FacturaAfectadaResumenDto
+    {
+        public int VentaId { get; set; }
+        public string NumeroFactura { get; set; } = string.Empty;
+        public string? NumeroControl { get; set; }
+        public DateTime FechaVenta { get; set; }
+        public decimal TotalMonedaBase { get; set; }
+        public decimal TotalMonedaExt { get; set; }
+        public decimal TasaDeCambio { get; set; }
+    }
+
     public class DocumentoClinicoDto
     {
         public int VentaId { get; set; }
         public int EmpresaId { get; set; }
+        public string TipoDocumento { get; set; } = "FAC";
+        public string EstadoFiscal { get; set; } = "EMITIDA";
+        public int? FacturaOrigenId { get; set; }
+        public int? NotaRevertidaId { get; set; }
+        public string? NotaRevertidaNumero { get; set; }
+        public string? TipoAjuste { get; set; }
+        public string? MotivoAjuste { get; set; }
+        public bool EsDiferencialCambiario { get; set; }
+        public FacturaAfectadaResumenDto? FacturaAfectada { get; set; }
         public string NumeroFactura { get; set; } = string.Empty;
         public string? NumeroControl { get; set; }
         public DateTime FechaVenta { get; set; }

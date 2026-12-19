@@ -546,6 +546,15 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
       });
     }
 
+    const esNotaCredito = String(venta.tipoDocumento || '').toUpperCase() === 'NC';
+    const esNotaDebito = String(venta.tipoDocumento || '').toUpperCase() === 'ND';
+    const esNota = esNotaCredito || esNotaDebito;
+    const tituloDocFiscal = esNotaCredito ? 'NOTA DE CRÉDITO' : (esNotaDebito ? 'NOTA DE DÉBITO' : 'FACTURA FISCAL');
+    const etiquetaNumeroDoc = esNotaCredito ? 'Nota de Crédito N°:' : (esNotaDebito ? 'Nota de Débito N°:' : 'Factura N°:');
+    const tituloHonorariosSec = esNota
+      ? 'HONORARIOS PROFESIONALES (Ajuste por Cuenta de Terceros Art. 10 L.I.V.A.)'
+      : 'HONORARIOS PROFESIONALES (Factura por Cuenta de Terceros Art. 10 L.I.V.A.)';
+
     const cuerpoSecciones = SECCIONES_ORDEN.map((sec) => {
       const itemsSec = lineasImprimir.filter((l) => l.seccion === sec.key);
       if (!itemsSec.length) return '';
@@ -569,8 +578,10 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
           </tr>`;
       }).join('');
 
+      const tituloSecMostrar = sec.key === 'HONORARIOS PROFESIONALES' ? tituloHonorariosSec : sec.titulo;
+
       return `
-        <tr class="sec-titulo"><td colspan="5">${sec.titulo}</td></tr>
+        <tr class="sec-titulo"><td colspan="5">${tituloSecMostrar}</td></tr>
         ${filas}
         <tr class="sec-total">
           <td colspan="4" class="num">TOTAL ${sec.key}:</td>
@@ -597,18 +608,36 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
       ? num(snapshot.TotalBs ?? snapshot.totalBs ?? round2(subTotalBs + ivaBs))
       : num(venta.totalMonedaExt ?? round2(subTotalBs + ivaBs));
 
-    const leyendaPagosHtml = construirLeyendaPagos(
-      formaPagoTxt,
-      pagosLote,
-      aplicacionesLote,
-      financiadoLoteUSD,
-      numeroOrdenCasheaLote,
-      cab,
-      tasaVal,
-      cuentasBancarias,
-      totalBs,
-      totalUsd
-    );
+    const leyendaPagosHtml = esNota
+      ? ''
+      : construirLeyendaPagos(
+        formaPagoTxt,
+        pagosLote,
+        aplicacionesLote,
+        financiadoLoteUSD,
+        numeroOrdenCasheaLote,
+        cab,
+        tasaVal,
+        cuentasBancarias,
+        totalBs,
+        totalUsd
+      );
+    const facAfectada = venta.facturaAfectada || cab.facturaAfectada || null;
+    const bloqueTrazabilidadHtml = esNota && facAfectada
+      ? `<div class="bloque-nota-afectada">
+          <div>
+            <b>DOCUMENTO AFECTADO (Art. 23 SNAT/2011/0071):</b>
+            Factura N° <b>${esc(facAfectada.numeroFactura || '')}</b> &nbsp;|&nbsp;
+            N° Control: <b>${esc(facAfectada.numeroControl || 'DIGITAL')}</b> &nbsp;|&nbsp;
+            Fecha Emisión: <b>${new Date(facAfectada.fechaVenta).toLocaleDateString('es-VE')}</b> &nbsp;|&nbsp;
+            Monto Original: <b>$ ${fmt2(facAfectada.totalMonedaBase)} (${fmtBs(facAfectada.totalMonedaExt)} Bs.)</b>
+          </div>
+          <div>
+            <b>Tipo Ajuste:</b> ${esc(venta.tipoAjuste || '')}${venta.notaRevertidaNumero ? ` (Revierte NC N° ${esc(venta.notaRevertidaNumero)})` : ''}
+            &nbsp;|&nbsp; <b>Motivo:</b> ${esc(venta.motivoAjuste || 'Ajuste fiscal')}
+          </div>
+        </div>`
+      : '';
     const marcaAnulado = venta.isAnulada
       ? `<div class="watermark-anulado">ANULADO${venta.observacionAnulacion ? `<div class="watermark-sub">${esc(venta.observacionAnulacion)}</div>` : ''}</div>`
       : '';
@@ -631,9 +660,10 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
 
         <div class="cabecera-fiscal">
           <div class="fila-superior">
-            <span><b>Factura N°:</b> ${esc(venta.numeroFactura || '')}</span>
+            <span>${esNota ? `<b style="font-size:12px;letter-spacing:.4px">${tituloDocFiscal}</b> &nbsp;|&nbsp; ` : ''}<b>${etiquetaNumeroDoc}</b> ${esc(venta.numeroFactura || '')}</span>
             <span><b>Fecha:</b> ${fechaEmision}</span>
           </div>
+          ${bloqueTrazabilidadHtml}
           <div><b>Cliente:</b> ${esc(cab.cliente?.nombre || 'CLIENTE EVENTUAL')} &nbsp;|&nbsp; <b>RIF:</b> ${esc(rifClienteFmt)}</div>
           <div><b>Dirección:</b> ${esc(cab.cliente?.direccion || 'Ciudad Bolívar')}${cab.cliente?.telefono ? ' &nbsp;|&nbsp; <b>Tel.:</b> ' + esc(cab.cliente.telefono) : ''}</div>
           <div class="datos-paciente">
@@ -707,6 +737,7 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
           .ref-control { position: absolute; right: 0; bottom: 2mm; font-size: 9.5px; color: #444; }
           .cabecera-fiscal { border: 1px solid #000; padding: 6px 9px; font-size: 10.5px; line-height: 1.45; }
           .fila-superior { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid #999; padding-bottom: 5px; margin-bottom: 4px; font-size: 11px; }
+          .bloque-nota-afectada { border: 1px solid #333; background: #f8fafc; padding: 4px 6px; margin-bottom: 4px; font-size: 9px; line-height: 1.35; }
           .datos-paciente { border-top: 1px dashed #888; margin-top: 4px; padding-top: 4px; }
           .cuerpo-items { margin-top: 7px; overflow: hidden; }
           table { width: 100%; border-collapse: collapse; }
@@ -858,12 +889,16 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
     ? `<div class="watermark-anulado">ANULADO${doc.observacionAnulacion ? `<div class="watermark-sub">${esc(doc.observacionAnulacion)}</div>` : ''}</div>`
     : '';
 
+  const esDocNc = String(doc.tipoDocumento || '').toUpperCase() === 'NC';
+  const esDocNd = String(doc.tipoDocumento || '').toUpperCase() === 'ND';
+  const etiquetaAnexoDoc = esDocNc ? 'Nota de Crédito N°' : (esDocNd ? 'Nota de Débito N°' : 'Factura Fiscal N°');
+
   return `
     <!doctype html>
     <html>
       <head>
         <meta charset="utf-8" />
-        <title>Anexo No Fiscal — Factura N° ${esc(doc.numeroFactura || '')}</title>
+        <title>Anexo No Fiscal — ${esc(etiquetaAnexoDoc)} ${esc(doc.numeroFactura || '')}</title>
         <style>
           @page { size: letter; margin: 0; }
           body { font-family: Arial, "Helvetica Neue", Helvetica, sans-serif; font-size: 9.5px; line-height: 1.35; color: #111; margin: 0; }
@@ -902,10 +937,11 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
 
           <div class="bloque-vinculo">
             <div class="fila-vinculo">
-              <span><b>Anexo a Factura Fiscal N°:</b> ${esc(doc.numeroFactura || '')}</span>
+              <span><b>Anexo a ${esc(etiquetaAnexoDoc)}:</b> ${esc(doc.numeroFactura || '')}</span>
               <span><b>N° Control Preimpreso:</b> ${esc(doc.numeroControl || 'DIGITAL')}</span>
               <span><b>Fecha:</b> ${fechaEmision}</span>
             </div>
+            ${doc.facturaAfectada ? `<div><b>Factura Afectada N°:</b> ${esc(doc.facturaAfectada.numeroFactura)} &nbsp;|&nbsp; <b>Control Origen:</b> ${esc(doc.facturaAfectada.numeroControl || 'DIGITAL')} &nbsp;|&nbsp; <b>Motivo:</b> ${esc(doc.motivoAjuste || '')}</div>` : ''}
             <div>
               <b>Paciente:</b> ${esc(doc.paciente || '-')} &nbsp;|&nbsp;
               <b>Cédula / HC:</b> ${esc(doc.cedulaHistoria || '-')} &nbsp;|&nbsp;
@@ -1015,7 +1051,8 @@ export const obtenerYImprimirDocumentoClinico = async ({ API_URL, headers, empre
     esCashea: doc.esVentaCashea,
     financiadorTipo: doc.financiadorTipo,
     numeroOrdenCashea: doc.numeroOrdenCashea,
-    emisionResumida: Boolean(doc.emisionResumidaClinica)
+    emisionResumida: Boolean(doc.emisionResumidaClinica),
+    facturaAfectada: doc.facturaAfectada || null
   };
   const lote = {
     items: doc.detalles || [],

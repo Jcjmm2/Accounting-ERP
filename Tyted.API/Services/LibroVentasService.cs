@@ -41,6 +41,7 @@ namespace Tyted.API.Services
                 .AsNoTracking()
                 .Include(v => v.Cliente)
                 .Include(v => v.Detalles)
+                .Include(v => v.FacturaOrigen)
                 .Where(v => v.EmpresaId == empresaId
                     && v.FechaVenta >= inicio
                     && v.FechaVenta < finExclusivo)
@@ -76,30 +77,39 @@ namespace Tyted.API.Services
             {
                 if (v.IsAnulada) resumen.CantidadAnuladas++;
 
+                var tipoComercial = string.IsNullOrWhiteSpace(v.TipoDocumento)
+                    ? "FAC"
+                    : v.TipoDocumento.Trim().ToUpperInvariant();
+                var esNc = tipoComercial == "NC";
+                var esNd = tipoComercial == "ND";
+                var signo = (!v.IsAnulada && esNc) ? -1m : 1m;
+
                 var lineas = v.Detalles ?? new List<VentaDetalle>();
                 var lineasPropias = lineas.Where(l => !l.EsCuentaDeTerceros).ToList();
                 var lineasTerceros = lineas.Where(l => l.EsCuentaDeTerceros).ToList();
-                var baseTerceros = v.IsAnulada ? 0m : Math.Round(lineasTerceros.Sum(l => l.SubtotalLineaMonedaExt), 2);
+                var baseTerceros = v.IsAnulada ? 0m : Math.Round(signo * lineasTerceros.Sum(l => l.SubtotalLineaMonedaExt), 2);
                 var hayTerceros = lineasPropias.Count != lineas.Count;
 
                 var basePropia = v.IsAnulada ? 0m : (hayTerceros
                     ? lineasPropias.Sum(l => l.SubtotalLineaMonedaExt)
                     : (v.SubtotalMonedaExt != 0m ? v.SubtotalMonedaExt : lineasPropias.Sum(l => l.SubtotalLineaMonedaExt)));
-                var iva = v.IsAnulada ? 0m : v.IvaMonedaExt;
-                var total = v.IsAnulada ? 0m : (v.TotalMonedaExt != 0m ? v.TotalMonedaExt : basePropia + iva);
-                var exento = v.IsAnulada ? 0m : lineasPropias
+                var iva = v.IsAnulada ? 0m : Math.Round(signo * v.IvaMonedaExt, 2);
+                var total = v.IsAnulada ? 0m : Math.Round(signo * (v.TotalMonedaExt != 0m ? v.TotalMonedaExt : basePropia + Math.Abs(v.IvaMonedaExt)), 2);
+                var exento = v.IsAnulada ? 0m : Math.Round(signo * lineasPropias
                     .Where(l => l.TasaIVA == 0m)
-                    .Sum(l => l.SubtotalLineaMonedaExt);
-                var baseGravada = Math.Max(basePropia - exento, 0m);
+                    .Sum(l => l.SubtotalLineaMonedaExt), 2);
+                var baseGravada = v.IsAnulada
+                    ? 0m
+                    : (esNc ? -Math.Max(basePropia - Math.Abs(exento), 0m) : Math.Max(basePropia - exento, 0m));
 
                 decimal b16 = 0m, i16 = 0m, b8 = 0m, i8 = 0m, b31 = 0m, i31 = 0m;
                 if (!v.IsAnulada && lineasPropias.Count > 0)
                 {
                     foreach (var l in lineasPropias)
                     {
-                        if (l.TasaIVA == 8m) { b8 += l.SubtotalLineaMonedaExt; i8 += l.IvaLineaMonedaExt; }
-                        else if (l.TasaIVA == 31m) { b31 += l.SubtotalLineaMonedaExt; i31 += l.IvaLineaMonedaExt; }
-                        else if (l.TasaIVA > 0m) { b16 += l.SubtotalLineaMonedaExt; i16 += l.IvaLineaMonedaExt; }
+                        if (l.TasaIVA == 8m) { b8 += signo * l.SubtotalLineaMonedaExt; i8 += signo * l.IvaLineaMonedaExt; }
+                        else if (l.TasaIVA == 31m) { b31 += signo * l.SubtotalLineaMonedaExt; i31 += signo * l.IvaLineaMonedaExt; }
+                        else if (l.TasaIVA > 0m) { b16 += signo * l.SubtotalLineaMonedaExt; i16 += signo * l.IvaLineaMonedaExt; }
                     }
                 }
                 else if (!v.IsAnulada)
@@ -110,11 +120,16 @@ namespace Tyted.API.Services
 
                 var tasas = lineasPropias.Where(l => l.TasaIVA > 0m).Select(l => l.TasaIVA).Distinct().OrderBy(t => t).ToList();
                 var etiquetaTasa = tasas.Count == 0
-                    ? (baseGravada > 0m ? "16%" : string.Empty)
+                    ? (Math.Abs(baseGravada) > 0m ? "16%" : string.Empty)
                     : (tasas.Count == 1 ? $"{tasas[0]:0.##}%" : string.Join("/", tasas.Select(t => $"{t:0.##}")) + "%");
 
                 var rif = (v.Cliente?.Rif ?? string.Empty).Trim().ToUpperInvariant();
                 var esContrib = EsContribuyente(rif);
+                var tipoTransSeniat = v.IsAnulada
+                    ? "03"
+                    : ((esNc || esNd) ? "02" : (string.IsNullOrWhiteSpace(v.TipoTransaccion) ? "01" : v.TipoTransaccion));
+                var numDocNormal = !string.IsNullOrWhiteSpace(v.NumeroFactura) ? v.NumeroFactura : (v.IsAnulada ? "S/N" : "—");
+                var numFacturaAfectada = (esNc || esNd) ? (v.FacturaOrigen?.NumeroFactura ?? string.Empty) : string.Empty;
 
                 filas.Add(new LibroVentasRowDto
                 {
@@ -125,11 +140,13 @@ namespace Tyted.API.Services
                     RazonSocial = $"{v.Cliente?.Nombre ?? "—"}{(v.IsAnulada ? " (ANULADA)" : string.Empty)}",
                     EsContribuyente = esContrib,
                     IsAnulada = v.IsAnulada,
-                    NumeroFactura = !string.IsNullOrWhiteSpace(v.NumeroFactura) ? v.NumeroFactura : (v.IsAnulada ? "S/N" : "—"),
+                    NumeroFactura = (esNc || esNd) ? string.Empty : numDocNormal,
+                    NumeroNotaCredito = esNc ? numDocNormal : string.Empty,
+                    NumeroNotaDebito = esNd ? numDocNormal : string.Empty,
                     NumeroControl = v.NumeroControl ?? string.Empty,
-                    TipoDocumento = string.IsNullOrWhiteSpace(v.TipoTransaccion) ? "01" : v.TipoTransaccion,
-                    // Regla estricta: en las filas de facturas las columnas de retención siempre van vacías/0.00
-                    NumeroFacturaAfectada = string.Empty,
+                    TipoDocumento = tipoTransSeniat,
+                    // Regla estricta: en filas de documentos las columnas de retención siempre van vacías/0.00
+                    NumeroFacturaAfectada = numFacturaAfectada,
                     NumeroComprobanteRetencion = string.Empty,
                     FechaComprobanteRetencion = null,
                     TotalVentasConIva = Math.Round(total, 2),

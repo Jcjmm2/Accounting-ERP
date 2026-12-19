@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json.Serialization;
 using Tyted.API.Helpers;
 
 namespace Tyted.API.Models
@@ -157,6 +158,65 @@ namespace Tyted.API.Models
         /// </summary>
         [StringLength(20)]
         public string Origen { get; set; } = "POS";
+
+        // --- NOTAS DE CRÉDITO / DÉBITO Y CONTROL FISCAL (SNAT/2011/0071) ---
+        /// <summary>Tipo comercial del documento: FAC | NC | ND.</summary>
+        [Required, StringLength(3)]
+        public string TipoDocumento { get; set; } = "FAC";
+
+        /// <summary>FK a la factura origen afectada cuando TipoDocumento es NC o ND.</summary>
+        public int? FacturaOrigenId { get; set; }
+
+        [JsonIgnore]
+        [ForeignKey(nameof(FacturaOrigenId))]
+        public Venta? FacturaOrigen { get; set; }
+
+        /// <summary>FK opcional a la NC errónea revertida cuando TipoDocumento=ND y TipoAjuste=REVERSO_NC.</summary>
+        public int? NotaRevertidaId { get; set; }
+
+        [JsonIgnore]
+        [ForeignKey(nameof(NotaRevertidaId))]
+        public Venta? NotaRevertida { get; set; }
+
+        /// <summary>ANULACION_TOTAL | ANULACION_PARCIAL | DESCUENTO | CARGO_ADICIONAL | DIFERENCIAL_CAMBIARIO | REVERSO_NC</summary>
+        [StringLength(40)]
+        public string? TipoAjuste { get; set; }
+
+        [StringLength(500)]
+        public string? MotivoAjuste { get; set; }
+
+        public bool EsDiferencialCambiario { get; set; } = false;
+
+        /// <summary>EMITIDA | ANULADA_FISICA | ANULADA_NC</summary>
+        [Required, StringLength(20)]
+        public string EstadoFiscal { get; set; } = "EMITIDA";
+
+        public bool ConfirmacionRetencionFisica { get; set; } = false;
+
+        [StringLength(100)]
+        public string? UsuarioAnulacionFisica { get; set; }
+
+        [NotMapped]
+        public string? FacturaOrigenNumero { get; set; }
+
+        [NotMapped]
+        public string? NotaRevertidaNumero { get; set; }
+
+        // --- FASE 2 NC/ND: TRAZABILIDAD FINANCIERA (CxC / ANTICIPO / REEMBOLSO) ---
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal RebajaCxcUSD { get; set; } = 0m;
+
+        public int? AnticipoGeneradoId { get; set; }
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoAnticipoGeneradoUSD { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoReembolsoUSD { get; set; } = 0m;
+
+        /// <summary>ANTICIPO | REEMBOLSO (cuando una NC excede la CxC pendiente / factura de contado).</summary>
+        [StringLength(20)]
+        public string? DestinoExcedenteNC { get; set; }
     }
 
 }

@@ -59,6 +59,10 @@ namespace Tyted.API.Controllers
                     && d.Venta != null
                     && d.Venta.EmpresaId == empresaId
                     && !d.Venta.IsAnulada
+                    && (d.Venta.TipoDocumento == "FAC"
+                        || (d.Venta.TipoDocumento == "ND" && d.Venta.TipoAjuste != "REVERSO_NC")
+                        || string.IsNullOrEmpty(d.Venta.TipoDocumento))
+                    && d.Venta.EstadoFiscal != "ANULADA_NC"
                     && !liquidadosIds.Contains(d.IdDetalle));
 
             if (medicoId.HasValue && medicoId.Value > 0)
@@ -155,24 +159,68 @@ namespace Tyted.API.Controllers
                 };
             }).ToList();
 
+            var ajustesPendientesDb = await _context.AjustesHonorariosMedicos
+                .AsNoTracking()
+                .Include(a => a.Medico)
+                .Where(a => a.EmpresaId == empresaId
+                    && a.Estado == "PENDIENTE"
+                    && (!medicoId.HasValue || medicoId.Value <= 0 || a.MedicoId == medicoId.Value))
+                .OrderBy(a => a.FechaRegistro)
+                .ThenBy(a => a.Id)
+                .ToListAsync();
+
+            var ajustesPendientes = ajustesPendientesDb.Select(a =>
+            {
+                var signo = string.Equals(a.TipoAjuste, "DEBITO_NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m;
+                return new
+                {
+                    ajusteId = a.Id,
+                    medicoId = a.MedicoId,
+                    medicoNombre = a.Medico?.NombreCompleto ?? "Médico",
+                    medicoRif = a.Medico?.Rif ?? string.Empty,
+                    tipoAjuste = a.TipoAjuste,
+                    yaEstabaLiquidado = a.YaEstabaLiquidado,
+                    liquidacionOrigenId = a.LiquidacionOrigenId,
+                    numeroNota = a.NumeroNota,
+                    numeroFacturaOrigen = a.NumeroFacturaOrigen,
+                    detalleFacturaOrigenId = a.DetalleFacturaOrigenId,
+                    descripcionServicio = a.DescripcionServicio,
+                    fechaRegistro = a.FechaRegistro,
+                    montoBrutoUSD = Math.Round(signo * a.MontoBrutoUSD, 2),
+                    montoBrutoBs = Math.Round(signo * a.MontoBrutoBs, 2),
+                    porcentajeComisionClinica = a.PorcentajeComisionClinica,
+                    netoMedicoUSD = Math.Round(signo * a.NetoMedicoUSD, 2),
+                    netoMedicoBs = Math.Round(signo * a.NetoMedicoBs, 2),
+                    observacion = a.Observacion
+                };
+            }).ToList();
+
             var resumenPorMedico = items
                 .GroupBy(i => new { i.medicoId, i.medicoNombre, i.medicoRif, i.cuentaContablePasivo })
-                .Select(g => new
+                .Select(g =>
                 {
-                    g.Key.medicoId,
-                    g.Key.medicoNombre,
-                    g.Key.medicoRif,
-                    g.Key.cuentaContablePasivo,
-                    cantidadItems = g.Count(),
-                    totalBrutoUSD = Math.Round(g.Sum(x => x.montoBrutoUSD), 2),
-                    totalBrutoBs = Math.Round(g.Sum(x => x.montoBrutoBs), 2),
-                    disponibleCobradoUSD = Math.Round(g.Where(x => x.estatusCobro != "CxC Pendiente").Sum(x => x.netoMedicoUSD), 2),
-                    pendienteCxcUSD = Math.Round(g.Where(x => x.estatusCobro == "CxC Pendiente").Sum(x => x.netoMedicoUSD), 2)
+                    var ajMed = ajustesPendientes.Where(a => a.medicoId == g.Key.medicoId).ToList();
+                    var ajBrutoUsd = ajMed.Sum(a => a.montoBrutoUSD);
+                    var ajBrutoBs = ajMed.Sum(a => a.montoBrutoBs);
+                    var ajNetoUsd = ajMed.Sum(a => a.netoMedicoUSD);
+                    return new
+                    {
+                        g.Key.medicoId,
+                        g.Key.medicoNombre,
+                        g.Key.medicoRif,
+                        g.Key.cuentaContablePasivo,
+                        cantidadItems = g.Count(),
+                        cantidadAjustes = ajMed.Count,
+                        totalBrutoUSD = Math.Round(g.Sum(x => x.montoBrutoUSD) + ajBrutoUsd, 2),
+                        totalBrutoBs = Math.Round(g.Sum(x => x.montoBrutoBs) + ajBrutoBs, 2),
+                        disponibleCobradoUSD = Math.Round(g.Where(x => x.estatusCobro != "CxC Pendiente").Sum(x => x.netoMedicoUSD) + ajNetoUsd, 2),
+                        pendienteCxcUSD = Math.Round(g.Where(x => x.estatusCobro == "CxC Pendiente").Sum(x => x.netoMedicoUSD), 2)
+                    };
                 })
                 .OrderByDescending(x => x.totalBrutoUSD)
                 .ToList();
 
-            return Ok(new { items, resumenPorMedico });
+            return Ok(new { items, ajustesPendientes, resumenPorMedico });
         }
 
         [HttpGet]
@@ -238,7 +286,11 @@ namespace Tyted.API.Controllers
                         && d.MedicoId == dto.MedicoId
                         && d.Venta != null
                         && d.Venta.EmpresaId == dto.EmpresaId
-                        && !d.Venta.IsAnulada)
+                        && !d.Venta.IsAnulada
+                        && (d.Venta.TipoDocumento == "FAC"
+                            || (d.Venta.TipoDocumento == "ND" && d.Venta.TipoAjuste != "REVERSO_NC")
+                            || string.IsNullOrEmpty(d.Venta.TipoDocumento))
+                        && d.Venta.EstadoFiscal != "ANULADA_NC")
                     .ToListAsync();
 
                 if (detallesVenta.Count != ids.Count)
@@ -310,14 +362,46 @@ namespace Tyted.API.Controllers
                     });
                 }
 
-                var netoMedicoUsd = Math.Round(totBrutoUsd - totComUsd, 2);
-                var netoMedicoAntesIslrBs = Math.Round(totBrutoBs - totComBs, 2);
+                // Incluir ajustes NC/ND pendientes vinculados a los detalles seleccionados o seleccionados explícitamente
+                var ajusteIdsExplicitos = dto.AjusteHonorarioIds?.Distinct().ToList() ?? new List<int>();
+                var ajustesAAplicar = await _context.AjustesHonorariosMedicos
+                    .Where(a => a.EmpresaId == dto.EmpresaId
+                        && a.MedicoId == dto.MedicoId
+                        && a.Estado == "PENDIENTE"
+                        && (ajusteIdsExplicitos.Contains(a.Id)
+                            || (!a.YaEstabaLiquidado && a.DetalleFacturaOrigenId.HasValue && ids.Contains(a.DetalleFacturaOrigenId.Value))))
+                    .ToListAsync();
+
+                foreach (var aj in ajustesAAplicar)
+                {
+                    var signoAj = string.Equals(aj.TipoAjuste, "DEBITO_NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m;
+                    var ajBrutoUsd = Math.Round(signoAj * aj.MontoBrutoUSD, 2);
+                    var ajBrutoBs = Math.Round(signoAj * aj.MontoBrutoBs, 2);
+                    var ajComUsd = Math.Round(ajBrutoUsd * (pctComision / 100m), 2);
+                    var ajComBs = Math.Round(ajBrutoBs * (pctComision / 100m), 2);
+
+                    totBrutoUsd += ajBrutoUsd;
+                    totBrutoBs += ajBrutoBs;
+                    totComUsd += ajComUsd;
+                    totComBs += ajComBs;
+                }
+
+                if (totBrutoBs < -0.005m)
+                    throw new InvalidOperationException("El saldo neto a liquidar no puede ser negativo después de descontar las Notas de Crédito. Seleccione más honorarios pendientes para compensar el débito.");
+
+                totBrutoUsd = Math.Max(0m, Math.Round(totBrutoUsd, 2));
+                totBrutoBs = Math.Max(0m, Math.Round(totBrutoBs, 2));
+                totComUsd = Math.Max(0m, Math.Round(totComUsd, 2));
+                totComBs = Math.Max(0m, Math.Round(totComBs, 2));
+
+                var netoMedicoUsd = Math.Max(0m, Math.Round(totBrutoUsd - totComUsd, 2));
+                var netoMedicoAntesIslrBs = Math.Max(0m, Math.Round(totBrutoBs - totComBs, 2));
 
                 var pctIslr = Math.Max(0m, dto.PorcentajeIslr);
-                var sustraendoBs = dto.AplicaSustraendo && pctIslr > 0m
+                var sustraendoBs = dto.AplicaSustraendo && pctIslr > 0m && netoMedicoAntesIslrBs > 0m
                     ? CatalogoIslr.CalcularSustraendo(pctIslr, utVigente)
                     : 0m;
-                var islrRetenidoBs = pctIslr > 0m
+                var islrRetenidoBs = pctIslr > 0m && netoMedicoAntesIslrBs > 0m
                     ? Math.Max(0m, Math.Round((netoMedicoAntesIslrBs * (pctIslr / 100m)) - sustraendoBs, 2))
                     : 0m;
                 var netoAPagarBs = Math.Max(0m, Math.Round(netoMedicoAntesIslrBs - islrRetenidoBs, 2));
@@ -352,13 +436,24 @@ namespace Tyted.API.Controllers
                 _context.LiquidacionesMedicos.Add(liq);
                 await _context.SaveChangesAsync();
 
+                foreach (var aj in ajustesAAplicar)
+                {
+                    aj.Estado = "APLICADO";
+                    aj.LiquidacionAplicadaId = liq.Id;
+                }
+
                 var resAsientoLiq = await _motor.GenerarAsientoLiquidacionMedicoAsync(liq, medico, usuarioId);
                 if (!resAsientoLiq.Generada)
                     throw new InvalidOperationException(resAsientoLiq.Advertencia ?? resAsientoLiq.Mensaje);
 
-                if (dto.PagarInmediatamente)
+                if (dto.PagarInmediatamente && netoAPagarBs > 0.005m)
                 {
                     await ProcesarPagoInternoAsync(liq, medico, dto.CuentaBancariaId, dto.CuentaContableBancoId, dto.ReferenciaPago, fechaLiq, tasaActual, usuarioId);
+                }
+                else if (netoAPagarBs <= 0.005m)
+                {
+                    liq.Estado = "Pagada";
+                    liq.FechaPago = fechaLiq;
                 }
 
                 await _context.SaveChangesAsync();
@@ -434,6 +529,14 @@ namespace Tyted.API.Controllers
             if (liq.Estado == "Pagada") return BadRequest(new { message = "No se puede anular una liquidación ya pagada." });
 
             liq.Estado = "Anulada";
+            var ajustesAplicados = await _context.AjustesHonorariosMedicos
+                .Where(a => a.EmpresaId == liq.EmpresaId && a.LiquidacionAplicadaId == liq.Id && a.Estado == "APLICADO")
+                .ToListAsync();
+            foreach (var aj in ajustesAplicados)
+            {
+                aj.Estado = "PENDIENTE";
+                aj.LiquidacionAplicadaId = null;
+            }
             await _context.SaveChangesAsync();
             return Ok(new { message = "Liquidación anulada; los honorarios quedaron nuevamente disponibles." });
         }
@@ -491,6 +594,7 @@ namespace Tyted.API.Controllers
         public int EmpresaId { get; set; }
         public int MedicoId { get; set; }
         public List<int> VentaDetalleIds { get; set; } = new();
+        public List<int>? AjusteHonorarioIds { get; set; }
         public decimal? PorcentajeComisionClinica { get; set; }
         public decimal PorcentajeIslr { get; set; }
         public bool AplicaSustraendo { get; set; } = true;

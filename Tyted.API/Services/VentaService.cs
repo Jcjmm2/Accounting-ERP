@@ -1022,11 +1022,28 @@ namespace Tyted.API.Services
 
         public async Task<IEnumerable<Venta>> ObtenerTodasAsync()
         {
-            return await _context.Ventas
+            var lista = await _context.Ventas
                 .Include(v => v.Cliente)
                 .Include(v => v.Detalles)
+                .Include(v => v.FacturaOrigen)
+                .Include(v => v.NotaRevertida)
                 .OrderByDescending(v => v.FechaVenta)
                 .ToListAsync();
+            PoblarReferenciasNotas(lista);
+            return lista;
+        }
+
+        private static void PoblarReferenciasNotas(IEnumerable<Venta> lista)
+        {
+            foreach (var v in lista)
+            {
+                v.FacturaOrigenNumero = v.FacturaOrigen?.NumeroFactura;
+                v.NotaRevertidaNumero = v.NotaRevertida?.NumeroFactura;
+                if (string.IsNullOrWhiteSpace(v.TipoDocumento))
+                    v.TipoDocumento = "FAC";
+                if (string.IsNullOrWhiteSpace(v.EstadoFiscal))
+                    v.EstadoFiscal = v.IsAnulada ? "ANULADA_FISICA" : "EMITIDA";
+            }
         }
 
         /// <summary>
@@ -1039,6 +1056,8 @@ namespace Tyted.API.Services
             var query = _context.Ventas
                 .Include(v => v.Cliente)
                 .Include(v => v.Detalles)
+                .Include(v => v.FacturaOrigen)
+                .Include(v => v.NotaRevertida)
                 .AsQueryable();
 
             if (empresaId.HasValue)
@@ -1055,6 +1074,7 @@ namespace Tyted.API.Services
                 query = query.Where(v => v.FechaVenta < fechaFin.Value.Date.AddDays(1));
 
             var lista = await query.OrderByDescending(v => v.FechaVenta).ToListAsync();
+            PoblarReferenciasNotas(lista);
             var ventaIds = lista.Select(v => v.VentaId).ToList();
             if (ventaIds.Count > 0)
             {
@@ -1559,7 +1579,1111 @@ namespace Tyted.API.Services
             }
         }
 
-        public async Task<bool> AnularVentaAsync(int IdVenta, int usuarioId = 1)
+        public async Task<SaldoAjusteFacturaDto> ObtenerSaldosAjusteFacturaAsync(int facturaId, int empresaId)
+        {
+            var factura = await _context.Ventas
+                .AsNoTracking()
+                .Include(v => v.Cliente)
+                .Include(v => v.Detalles)
+                    .ThenInclude(d => d.Producto)
+                .FirstOrDefaultAsync(v => v.VentaId == facturaId && v.EmpresaId == empresaId);
+
+            if (factura == null)
+                throw new InvalidOperationException("La factura origen no existe en esta empresa.");
+
+            var tipoDoc = (factura.TipoDocumento ?? "FAC").Trim().ToUpperInvariant();
+            if (tipoDoc != "FAC")
+                throw new InvalidOperationException("Solo se pueden consultar saldos de ajuste sobre una Factura (FAC).");
+
+            var estadoFiscal = string.IsNullOrWhiteSpace(factura.EstadoFiscal)
+                ? (factura.IsAnulada ? "ANULADA_FISICA" : "EMITIDA")
+                : factura.EstadoFiscal.Trim().ToUpperInvariant();
+
+            var notasPrevias = await _context.Ventas
+                .AsNoTracking()
+                .Include(n => n.Detalles)
+                .Where(n => n.EmpresaId == empresaId
+                    && n.FacturaOrigenId == facturaId
+                    && !n.IsAnulada
+                    && (n.TipoDocumento == "NC" || n.TipoDocumento == "ND"))
+                .OrderBy(n => n.FechaVenta)
+                .ThenBy(n => n.VentaId)
+                .ToListAsync();
+
+            var idsNcRevertidas = notasPrevias
+                .Where(n => n.TipoDocumento == "ND" && n.NotaRevertidaId.HasValue)
+                .Select(n => n.NotaRevertidaId!.Value)
+                .ToHashSet();
+
+            var notasNcActivas = notasPrevias.Where(n => n.TipoDocumento == "NC").ToList();
+            var notasNdReverso = notasPrevias.Where(n => n.TipoDocumento == "ND" && n.TipoAjuste == "REVERSO_NC").ToList();
+
+            var detalleIds = factura.Detalles.Select(d => d.IdDetalle).ToList();
+            var liquidadosSet = (detalleIds.Count > 0
+                ? await _context.LiquidacionesMedicosDetalles
+                    .AsNoTracking()
+                    .Include(ld => ld.LiquidacionMedico)
+                    .Where(ld => detalleIds.Contains(ld.VentaDetalleId)
+                        && ld.LiquidacionMedico != null
+                        && ld.LiquidacionMedico.Estado != "Anulada")
+                    .Select(ld => ld.VentaDetalleId)
+                    .ToListAsync()
+                : new List<int>()).ToHashSet();
+            var tieneHonLiq = liquidadosSet.Count > 0;
+
+            var detallesDto = new List<SaldoAjusteDetalleDto>();
+            decimal totalAcreditadoNetoUsd = 0m;
+            decimal totalAcreditadoNetoBs = 0m;
+
+            foreach (var d in factura.Detalles.OrderBy(x => x.IdDetalle))
+            {
+                // Las NC de tipo DESCUENTO reducen monto sin consumir unidades físicas facturadas.
+                var linNc = notasNcActivas
+                    .SelectMany(n => n.Detalles.Select(nd => new { Nota = n, Det = nd }))
+                    .Where(x => x.Det.DetalleOrigenId == d.IdDetalle)
+                    .ToList();
+
+                var linNdRev = notasNdReverso
+                    .SelectMany(n => n.Detalles.Select(nd => new { Nota = n, Det = nd }))
+                    .Where(x => x.Det.DetalleOrigenId == d.IdDetalle)
+                    .ToList();
+
+                var cantAcred = Math.Round(linNc
+                    .Where(x => !string.Equals(x.Nota.TipoAjuste, "DESCUENTO", StringComparison.OrdinalIgnoreCase))
+                    .Sum(x => x.Det.Cantidad), 4);
+                var cantRev = Math.Round(linNdRev
+                    .Where(x => !string.Equals(x.Nota.TipoAjuste, "DESCUENTO", StringComparison.OrdinalIgnoreCase))
+                    .Sum(x => x.Det.Cantidad), 4);
+                var cantDisp = Math.Max(0m, Math.Round(d.Cantidad - cantAcred + cantRev, 4));
+
+                var subAcredUsd = Math.Round(linNc.Sum(x => x.Det.SubtotalLineaMonedaBase), 4);
+                var subRevUsd = Math.Round(linNdRev.Sum(x => x.Det.SubtotalLineaMonedaBase), 4);
+                var subDispUsd = Math.Max(0m, Math.Round(d.SubtotalLineaMonedaBase - subAcredUsd + subRevUsd, 2));
+
+                var totAcredUsd = Math.Round(linNc.Sum(x => x.Det.TotalLineaMonedaBase), 4);
+                var totRevUsd = Math.Round(linNdRev.Sum(x => x.Det.TotalLineaMonedaBase), 4);
+                var totDispUsd = Math.Max(0m, Math.Round(d.TotalLineaMonedaBase - totAcredUsd + totRevUsd, 2));
+
+                var subAcredBs = Math.Round(linNc.Sum(x => x.Det.SubtotalLineaMonedaExt), 4);
+                var subRevBs = Math.Round(linNdRev.Sum(x => x.Det.SubtotalLineaMonedaExt), 4);
+                var subDispBs = Math.Max(0m, Math.Round(d.SubtotalLineaMonedaExt - subAcredBs + subRevBs, 2));
+
+                var totAcredBs = Math.Round(linNc.Sum(x => x.Det.TotalLineaMonedaExt), 4);
+                var totRevBs = Math.Round(linNdRev.Sum(x => x.Det.TotalLineaMonedaExt), 4);
+                var totDispBs = Math.Max(0m, Math.Round(d.TotalLineaMonedaExt - totAcredBs + totRevBs, 2));
+
+                totalAcreditadoNetoUsd += Math.Max(0m, totAcredUsd - totRevUsd);
+                totalAcreditadoNetoBs += Math.Max(0m, totAcredBs - totRevBs);
+
+                var descReal = !string.IsNullOrWhiteSpace(d.DescripcionSnapshot)
+                    && !string.Equals(d.DescripcionSnapshot.Trim(), (d.CodigoProd ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
+                    ? d.DescripcionSnapshot.Trim()
+                    : (!string.IsNullOrWhiteSpace(d.Producto?.Descripcion)
+                        ? d.Producto.Descripcion
+                        : (!string.IsNullOrWhiteSpace(d.DescripcionFiscal) ? d.DescripcionFiscal : (d.CodigoProd ?? "Ítem")));
+
+                detallesDto.Add(new SaldoAjusteDetalleDto
+                {
+                    IdDetalle = d.IdDetalle,
+                    CodigoProd = d.CodigoProd,
+                    IdProductoUnidad = d.IdProductoUnidad,
+                    Descripcion = descReal,
+                    NombreUnidad = d.NombreUnidad,
+                    CantidadFacturada = d.Cantidad,
+                    CantidadAcreditadaNC = cantAcred,
+                    CantidadRevertidaND = cantRev,
+                    CantidadDisponible = cantDisp,
+                    PrecioUnitarioUSD = d.PrecioUnitarioMonedaBase,
+                    PrecioUnitarioBs = d.PrecioUnitarioMonedaExt,
+                    TasaIVA = d.TasaIVA,
+                    SubtotalFacturadoUSD = d.SubtotalLineaMonedaBase,
+                    SubtotalAcreditadoNCUSD = subAcredUsd,
+                    SubtotalRevertidoNDUSD = subRevUsd,
+                    SubtotalDisponibleUSD = subDispUsd,
+                    TotalFacturadoUSD = d.TotalLineaMonedaBase,
+                    TotalDisponibleUSD = totDispUsd,
+                    SubtotalFacturadoBs = d.SubtotalLineaMonedaExt,
+                    SubtotalDisponibleBs = subDispBs,
+                    TotalDisponibleBs = totDispBs,
+                    EsCuentaDeTerceros = d.EsCuentaDeTerceros,
+                    MedicoId = d.MedicoId,
+                    MedicoNombre = d.MedicoNombre,
+                    MedicoRif = d.MedicoRif,
+                    NaturalezaItem = d.NaturalezaItem,
+                    CategoriaFiscalClinica = d.CategoriaFiscalClinica,
+                    EsInsumoDescartable = d.EsInsumoDescartable,
+                    ControlaInventario = d.Producto?.ControlaInventario ?? false,
+                    EstaLiquidadoMedico = liquidadosSet.Contains(d.IdDetalle)
+                });
+            }
+
+            var lotesCerradosIds = await _context.LotesLiquidacionCashea
+                .AsNoTracking()
+                .Where(l => l.EmpresaId == empresaId && l.Estado != "BORRADOR")
+                .Select(l => l.Id)
+                .ToListAsync();
+
+            var tieneLoteCasheaCerrado = await _context.OrdenesCashea
+                .AsNoTracking()
+                .AnyAsync(o => o.EmpresaId == empresaId
+                    && o.VentaId == facturaId
+                    && (o.Estado == "LIQUIDADA"
+                        || (o.LoteLiquidacionCasheaId.HasValue && lotesCerradosIds.Contains(o.LoteLiquidacionCasheaId.Value))));
+
+            var saldoCxcUsd = await _context.CuentasPorCobrar
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId && c.VentaId == facturaId && c.Estado != "Anulada")
+                .SumAsync(c => (decimal?)c.SaldoPendienteUSD) ?? 0m;
+
+            return new SaldoAjusteFacturaDto
+            {
+                VentaId = factura.VentaId,
+                EmpresaId = factura.EmpresaId,
+                TipoDocumento = tipoDoc,
+                EstadoFiscal = estadoFiscal,
+                NumeroFactura = factura.NumeroFactura,
+                NumeroControl = factura.NumeroControl,
+                FechaVenta = factura.FechaVenta,
+                TasaDeCambio = factura.TasaDeCambio,
+                EmisionResumidaClinica = factura.EmisionResumidaClinica,
+                ContieneTerceros = factura.ContieneTerceros,
+                FormatoEmision = factura.FormatoEmision,
+                SubtotalMonedaBase = factura.SubtotalMonedaBase,
+                IvaMonedaBase = factura.IvaMonedaBase,
+                TotalMonedaBase = factura.TotalMonedaBase,
+                SubtotalMonedaExt = factura.SubtotalMonedaExt,
+                IvaMonedaExt = factura.IvaMonedaExt,
+                TotalMonedaExt = factura.TotalMonedaExt,
+                SaldoDisponibleUSD = Math.Max(0m, Math.Round(factura.TotalMonedaBase - totalAcreditadoNetoUsd, 2)),
+                SaldoDisponibleBs = Math.Max(0m, Math.Round(factura.TotalMonedaExt - totalAcreditadoNetoBs, 2)),
+                ClienteId = factura.ClienteId,
+                ClienteNombre = factura.Cliente?.Nombre ?? string.Empty,
+                ClienteRif = factura.Cliente?.Rif,
+                ClienteDireccion = factura.Cliente?.Direccion,
+                Paciente = factura.Paciente,
+                CedulaHistoria = factura.CedulaHistoria,
+                EsCredito = factura.EsCredito,
+                EsVentaMixta = factura.EsVentaMixta,
+                EsVentaCashea = factura.EsVentaCashea,
+                SaldoPendienteCxCUSD = Math.Round(saldoCxcUsd, 2),
+                TieneHonorariosLiquidados = tieneHonLiq,
+                TieneLoteCasheaCerrado = tieneLoteCasheaCerrado,
+                Detalles = detallesDto,
+                NotasPrevias = notasPrevias.Select(n => new NotaAjusteResumenDto
+                {
+                    VentaId = n.VentaId,
+                    TipoDocumento = n.TipoDocumento,
+                    TipoAjuste = n.TipoAjuste,
+                    NumeroFactura = n.NumeroFactura,
+                    NumeroControl = n.NumeroControl,
+                    FechaVenta = n.FechaVenta,
+                    TotalMonedaBase = n.TotalMonedaBase,
+                    TotalMonedaExt = n.TotalMonedaExt,
+                    MotivoAjuste = n.MotivoAjuste,
+                    FueRevertida = n.TipoDocumento == "NC" && idsNcRevertidas.Contains(n.VentaId)
+                }).ToList()
+            };
+        }
+
+        public async Task<Venta> EmitirNotaAjusteAsync(
+            CrearNotaAjusteVentaDto dto,
+            int usuarioId,
+            string usuarioNombre,
+            string? usuarioSupervisor = null)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.FacturaOrigenId <= 0)
+                throw new InvalidOperationException("EmpresaId y FacturaOrigenId son obligatorios.");
+
+            var tipoDoc = (dto.TipoDocumento ?? string.Empty).Trim().ToUpperInvariant();
+            if (tipoDoc != "NC" && tipoDoc != "ND")
+                throw new InvalidOperationException("TipoDocumento debe ser 'NC' o 'ND'.");
+
+            var tipoAjuste = (dto.TipoAjuste ?? string.Empty).Trim().ToUpperInvariant();
+            var ajustesNc = new[] { "ANULACION_TOTAL", "ANULACION_PARCIAL", "DESCUENTO" };
+            var ajustesNd = new[] { "CARGO_ADICIONAL", "REVERSO_NC" };
+
+            if (tipoDoc == "NC" && !ajustesNc.Contains(tipoAjuste))
+                throw new InvalidOperationException("Una Nota de Crédito solo admite TipoAjuste ANULACION_TOTAL, ANULACION_PARCIAL o DESCUENTO.");
+            if (tipoDoc == "ND" && !ajustesNd.Contains(tipoAjuste))
+                throw new InvalidOperationException("Una Nota de Débito nunca anula facturas; solo admite CARGO_ADICIONAL o REVERSO_NC en Fase 1.");
+
+            if (string.IsNullOrWhiteSpace(dto.MotivoAjuste))
+                throw new InvalidOperationException("El motivo fiscal de la Nota de Crédito/Débito es obligatorio.");
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var facturaOrigen = await _context.Ventas
+                    .Include(v => v.Cliente)
+                    .Include(v => v.Detalles)
+                    .FirstOrDefaultAsync(v => v.VentaId == dto.FacturaOrigenId && v.EmpresaId == dto.EmpresaId);
+
+                if (facturaOrigen == null)
+                    throw new InvalidOperationException("La factura origen no existe en esta empresa.");
+
+                if (!string.Equals(facturaOrigen.TipoDocumento ?? "FAC", "FAC", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("No se puede emitir una NC/ND sobre otra Nota; seleccione la factura original.");
+
+                var estadoOrigen = string.IsNullOrWhiteSpace(facturaOrigen.EstadoFiscal)
+                    ? (facturaOrigen.IsAnulada ? "ANULADA_FISICA" : "EMITIDA")
+                    : facturaOrigen.EstadoFiscal.Trim().ToUpperInvariant();
+
+                if (facturaOrigen.IsAnulada || estadoOrigen == "ANULADA_FISICA")
+                    throw new InvalidOperationException("La factura origen fue anulada físicamente y no admite Notas de Crédito ni de Débito.");
+
+                if (estadoOrigen == "ANULADA_NC")
+                {
+                    if (tipoDoc == "NC")
+                        throw new InvalidOperationException("La factura ya fue anulada al 100% por una Nota de Crédito previa. Solo se permite una Nota de Débito de reverso si la NC fue emitida por error.");
+                    if (tipoAjuste != "REVERSO_NC")
+                        throw new InvalidOperationException("Sobre una factura en estado ANULADA_NC únicamente se permite emitir una ND con TipoAjuste = REVERSO_NC.");
+                }
+                else if (estadoOrigen != "EMITIDA")
+                {
+                    throw new InvalidOperationException($"Estado fiscal inválido en factura origen ({estadoOrigen}).");
+                }
+
+                // Validar unicidad de NumeroControl dentro de la empresa (comparte talonario Forma Libre)
+                string? numeroControlNorm = null;
+                if (!string.IsNullOrWhiteSpace(dto.NumeroControl))
+                {
+                    numeroControlNorm = dto.NumeroControl.Trim();
+                    var controlDuplicado = await _context.Ventas
+                        .AsNoTracking()
+                        .AnyAsync(v => v.EmpresaId == dto.EmpresaId
+                            && v.NumeroControl != null
+                            && v.NumeroControl.Trim() == numeroControlNorm);
+                    if (controlDuplicado)
+                        throw new InvalidOperationException($"El N° de Control '{numeroControlNorm}' ya fue utilizado en otro documento fiscal de esta empresa.");
+                }
+
+                var saldos = await ObtenerSaldosAjusteFacturaAsync(facturaOrigen.VentaId, dto.EmpresaId);
+                var saldosPorDetalle = saldos.Detalles.ToDictionary(d => d.IdDetalle);
+                var detallesOrigenMap = facturaOrigen.Detalles.ToDictionary(d => d.IdDetalle);
+
+                // Tasa BCV: NC y ND Reverso bloquean obligatoriamente la tasa de la factura origen.
+                var tasaAplicada = (tipoDoc == "NC" || tipoAjuste == "REVERSO_NC")
+                    ? (facturaOrigen.TasaDeCambio > 0m ? facturaOrigen.TasaDeCambio : 1m)
+                    : (dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m ? dto.TasaDeCambio.Value : facturaOrigen.TasaDeCambio);
+                if (tasaAplicada <= 0m) tasaAplicada = 1m;
+
+                Venta? notaRevertida = null;
+                if (tipoDoc == "ND" && tipoAjuste == "REVERSO_NC")
+                {
+                    if (!dto.NotaRevertidaId.HasValue || dto.NotaRevertidaId.Value <= 0)
+                        throw new InvalidOperationException("Para emitir una ND por reverso de NC debe indicar NotaRevertidaId.");
+
+                    notaRevertida = await _context.Ventas
+                        .Include(n => n.Detalles)
+                        .FirstOrDefaultAsync(n => n.VentaId == dto.NotaRevertidaId.Value
+                            && n.EmpresaId == dto.EmpresaId
+                            && n.FacturaOrigenId == facturaOrigen.VentaId
+                            && n.TipoDocumento == "NC"
+                            && !n.IsAnulada);
+
+                    if (notaRevertida == null)
+                        throw new InvalidOperationException("La Nota de Crédito indicada para revertir no existe o no corresponde a esta factura.");
+
+                    var yaRevertida = await _context.Ventas
+                        .AsNoTracking()
+                        .AnyAsync(n => n.EmpresaId == dto.EmpresaId
+                            && n.NotaRevertidaId == notaRevertida.VentaId
+                            && n.TipoDocumento == "ND"
+                            && !n.IsAnulada);
+                    if (yaRevertida)
+                        throw new InvalidOperationException($"La Nota de Crédito #{notaRevertida.NumeroFactura} ya fue revertida previamente.");
+
+                    tasaAplicada = notaRevertida.TasaDeCambio > 0m ? notaRevertida.TasaDeCambio : tasaAplicada;
+                }
+
+                var nuevasLineas = new List<VentaDetalle>();
+
+                if (tipoDoc == "NC" && tipoAjuste == "ANULACION_TOTAL")
+                {
+                    if (saldos.SaldoDisponibleUSD <= 0.005m)
+                        throw new InvalidOperationException("La factura no tiene saldo disponible para acreditar.");
+
+                    foreach (var sDet in saldos.Detalles)
+                    {
+                        var orig = detallesOrigenMap[sDet.IdDetalle];
+                        var sinNcPrevias = sDet.CantidadAcreditadaNC == 0m && sDet.SubtotalAcreditadoNCUSD == 0m;
+                        if (!sinNcPrevias && sDet.SubtotalDisponibleUSD <= 0.005m && sDet.CantidadDisponible <= 0.0001m)
+                            continue;
+
+                        var cant = sinNcPrevias
+                            ? orig.Cantidad
+                            : (sDet.CantidadDisponible > 0m ? sDet.CantidadDisponible : 1m);
+                        var subUsd = sinNcPrevias ? orig.SubtotalLineaMonedaBase : sDet.SubtotalDisponibleUSD;
+                        var totUsd = sinNcPrevias ? orig.TotalLineaMonedaBase : sDet.TotalDisponibleUSD;
+                        var subBs = sinNcPrevias ? orig.SubtotalLineaMonedaExt : sDet.SubtotalDisponibleBs;
+                        var totBs = sinNcPrevias ? orig.TotalLineaMonedaExt : sDet.TotalDisponibleBs;
+                        var ivaBs = Math.Max(0m, Math.Round(totBs - subBs, 2));
+                        var pUnitUsd = cant > 0m ? Math.Round(subUsd / cant, 4) : subUsd;
+                        var pUnitBs = cant > 0m ? Math.Round(subBs / cant, 4) : subBs;
+
+                        nuevasLineas.Add(CrearDetalleHeredado(orig, cant, pUnitUsd, subUsd, totUsd, pUnitBs, subBs, ivaBs, totBs));
+                    }
+                }
+                else if (tipoDoc == "NC" && (tipoAjuste == "ANULACION_PARCIAL" || tipoAjuste == "DESCUENTO"))
+                {
+                    if (dto.Lineas == null || dto.Lineas.Count == 0)
+                        throw new InvalidOperationException("Debe especificar al menos un renglón de la factura para acreditar.");
+
+                    foreach (var lin in dto.Lineas)
+                    {
+                        if (!lin.DetalleOrigenId.HasValue || !saldosPorDetalle.TryGetValue(lin.DetalleOrigenId.Value, out var sDet))
+                            throw new InvalidOperationException("Cada renglón de NC debe referenciar una línea válida de la factura origen.");
+
+                        var orig = detallesOrigenMap[sDet.IdDetalle];
+                        decimal cant, pUnitUsd, subUsd, ivaUsd, totUsd, pUnitBs, subBs, ivaBs, totBs;
+
+                        if (tipoAjuste == "ANULACION_PARCIAL")
+                        {
+                            cant = Math.Round(lin.Cantidad, 4);
+                            if (cant <= 0m)
+                                throw new InvalidOperationException($"La cantidad a acreditar para '{sDet.Descripcion}' debe ser mayor que cero.");
+                            if (cant > sDet.CantidadDisponible + 0.0001m)
+                                throw new InvalidOperationException($"Control anti-sobregiro: intenta acreditar {cant:N2} unidades de '{sDet.Descripcion}', pero solo quedan {sDet.CantidadDisponible:N2} disponibles.");
+
+                            var pOrig = orig.Cantidad > 0m
+                                ? Math.Round(orig.SubtotalLineaMonedaBase / orig.Cantidad, 4)
+                                : orig.PrecioUnitarioMonedaBase;
+                            pUnitUsd = pOrig;
+                            subUsd = Math.Round(cant * pUnitUsd, 2);
+                            if (subUsd > sDet.SubtotalDisponibleUSD + 0.01m)
+                                throw new InvalidOperationException($"Control anti-sobregiro: el subtotal a acreditar (${subUsd:N2}) en '{sDet.Descripcion}' supera el saldo disponible (${sDet.SubtotalDisponibleUSD:N2}).");
+                            subUsd = Math.Min(subUsd, sDet.SubtotalDisponibleUSD);
+                            ivaUsd = orig.TasaIVA > 0m ? Math.Round(subUsd * (orig.TasaIVA / 100m), 2) : 0m;
+                            totUsd = Math.Round(subUsd + ivaUsd, 2);
+
+                            subBs = Math.Min(sDet.SubtotalDisponibleBs, Math.Round(subUsd * tasaAplicada, 2));
+                            ivaBs = orig.TasaIVA > 0m ? Math.Round(subBs * (orig.TasaIVA / 100m), 2) : 0m;
+                            totBs = Math.Round(subBs + ivaBs, 2);
+                            pUnitBs = cant > 0m ? Math.Round(subBs / cant, 4) : subBs;
+                        }
+                        else // DESCUENTO
+                        {
+                            decimal montoDescUsd = 0m;
+                            if (lin.PorcentajeDescuento.HasValue && lin.PorcentajeDescuento.Value > 0m)
+                            {
+                                if (lin.PorcentajeDescuento.Value > 100m)
+                                    throw new InvalidOperationException("El porcentaje de descuento no puede superar 100%.");
+                                montoDescUsd = Math.Round(sDet.SubtotalDisponibleUSD * (lin.PorcentajeDescuento.Value / 100m), 2);
+                            }
+                            else if (lin.MontoAjusteUSD.HasValue)
+                            {
+                                montoDescUsd = Math.Round(lin.MontoAjusteUSD.Value, 2);
+                            }
+
+                            if (montoDescUsd <= 0m)
+                                throw new InvalidOperationException($"Indique un monto o % de descuento válido para '{sDet.Descripcion}'.");
+                            if (montoDescUsd > sDet.SubtotalDisponibleUSD + 0.01m)
+                                throw new InvalidOperationException($"Control anti-sobregiro: el descuento (${montoDescUsd:N2}) en '{sDet.Descripcion}' supera el saldo disponible (${sDet.SubtotalDisponibleUSD:N2}).");
+
+                            cant = 1m;
+                            subUsd = Math.Min(montoDescUsd, sDet.SubtotalDisponibleUSD);
+                            pUnitUsd = subUsd;
+                            ivaUsd = orig.TasaIVA > 0m ? Math.Round(subUsd * (orig.TasaIVA / 100m), 2) : 0m;
+                            totUsd = Math.Round(subUsd + ivaUsd, 2);
+
+                            subBs = Math.Min(sDet.SubtotalDisponibleBs, Math.Round(subUsd * tasaAplicada, 2));
+                            ivaBs = orig.TasaIVA > 0m ? Math.Round(subBs * (orig.TasaIVA / 100m), 2) : 0m;
+                            totBs = Math.Round(subBs + ivaBs, 2);
+                            pUnitBs = subBs;
+                        }
+
+                        var detHeredado = CrearDetalleHeredado(orig, cant, pUnitUsd, subUsd, totUsd, pUnitBs, subBs, ivaBs, totBs);
+                        if (tipoAjuste == "DESCUENTO")
+                        {
+                            detHeredado.DescripcionSnapshot = $"Descuento sobre: {sDet.Descripcion}";
+                            detHeredado.ReingresaInventario = false;
+                        }
+                        else
+                        {
+                            detHeredado.ReingresaInventario = lin.ReingresaInventario ?? true;
+                        }
+                        nuevasLineas.Add(detHeredado);
+                    }
+                }
+                else if (tipoDoc == "ND" && tipoAjuste == "REVERSO_NC" && notaRevertida != null)
+                {
+                    foreach (var dNc in notaRevertida.Detalles.OrderBy(x => x.IdDetalle))
+                    {
+                        var orig = dNc.DetalleOrigenId.HasValue && detallesOrigenMap.TryGetValue(dNc.DetalleOrigenId.Value, out var o)
+                            ? o
+                            : dNc;
+                        var ivaBs = Math.Round(dNc.IvaLineaMonedaExt, 2);
+                        var detRev = CrearDetalleHeredado(
+                            orig,
+                            dNc.Cantidad,
+                            dNc.PrecioUnitarioMonedaBase,
+                            dNc.SubtotalLineaMonedaBase,
+                            dNc.TotalLineaMonedaBase,
+                            dNc.PrecioUnitarioMonedaExt,
+                            dNc.SubtotalLineaMonedaExt,
+                            ivaBs,
+                            dNc.TotalLineaMonedaExt);
+                        detRev.DetalleOrigenId = dNc.DetalleOrigenId ?? orig.IdDetalle;
+                        detRev.ReingresaInventario = dNc.ReingresaInventario;
+                        detRev.DescripcionSnapshot = $"Reverso NC #{notaRevertida.NumeroFactura}: {dNc.DescripcionSnapshot ?? orig.DescripcionSnapshot}";
+                        nuevasLineas.Add(detRev);
+                    }
+                }
+                else if (tipoDoc == "ND" && tipoAjuste == "CARGO_ADICIONAL")
+                {
+                    if (dto.Lineas == null || dto.Lineas.Count == 0)
+                        throw new InvalidOperationException("Debe agregar al menos un renglón para la Nota de Débito.");
+
+                    foreach (var lin in dto.Lineas)
+                    {
+                        var cant = Math.Round(lin.Cantidad, 4);
+                        if (cant <= 0m)
+                            throw new InvalidOperationException("La cantidad del cargo en ND debe ser mayor que cero.");
+
+                        if (lin.DetalleOrigenId.HasValue && detallesOrigenMap.TryGetValue(lin.DetalleOrigenId.Value, out var orig))
+                        {
+                            var pUnitUsd = Math.Round(lin.PrecioUnitarioUSD ?? orig.PrecioUnitarioMonedaBase, 4);
+                            if (pUnitUsd <= 0m)
+                                throw new InvalidOperationException("El precio o diferencia del renglón en ND debe ser mayor que cero.");
+                            var subUsd = Math.Round(cant * pUnitUsd, 2);
+                            var ivaUsd = orig.TasaIVA > 0m ? Math.Round(subUsd * (orig.TasaIVA / 100m), 2) : 0m;
+                            var totUsd = Math.Round(subUsd + ivaUsd, 2);
+                            var subBs = Math.Round(subUsd * tasaAplicada, 2);
+                            var ivaBs = orig.TasaIVA > 0m ? Math.Round(subBs * (orig.TasaIVA / 100m), 2) : 0m;
+                            var totBs = Math.Round(subBs + ivaBs, 2);
+                            var pUnitBs = Math.Round(pUnitUsd * tasaAplicada, 4);
+
+                            var detCargo = CrearDetalleHeredado(orig, cant, pUnitUsd, subUsd, totUsd, pUnitBs, subBs, ivaBs, totBs);
+                            if (!string.IsNullOrWhiteSpace(lin.Descripcion))
+                                detCargo.DescripcionSnapshot = lin.Descripcion.Trim();
+                            nuevasLineas.Add(detCargo);
+                        }
+                        else
+                        {
+                            if (string.IsNullOrWhiteSpace(lin.CodigoProd) || !lin.IdProductoUnidad.HasValue)
+                                throw new InvalidOperationException("Los ítems nuevos en ND requieren CodigoProd e IdProductoUnidad válidos.");
+
+                            var prod = await _context.Productos
+                                .FirstOrDefaultAsync(p => p.CodigoProd == lin.CodigoProd.Trim() && p.EmpresaId == dto.EmpresaId);
+                            if (prod == null)
+                                throw new InvalidOperationException($"Producto {lin.CodigoProd} no existe.");
+
+                            var uni = await _context.ProductosUnidad
+                                .FirstOrDefaultAsync(u => u.IdProductoUnidad == lin.IdProductoUnidad.Value && u.CodigoProd == prod.CodigoProd);
+                            if (uni == null)
+                                throw new InvalidOperationException($"Unidad de medida inválida para {prod.CodigoProd}.");
+
+                            var tasaIva = await _context.TasasIVA
+                                .AsNoTracking()
+                                .Where(t => t.IdTasaIVA == prod.IdTasaIVA)
+                                .Select(t => t.Porcentaje)
+                                .FirstOrDefaultAsync();
+
+                            var pUnitUsd = Math.Round(lin.PrecioUnitarioUSD ?? uni.PrecioMonedaBase ?? 0m, 4);
+                            if (pUnitUsd <= 0m)
+                                throw new InvalidOperationException($"El precio para '{prod.Descripcion}' debe ser mayor que cero.");
+
+                            var subUsd = Math.Round(cant * pUnitUsd, 2);
+                            var ivaUsd = tasaIva > 0m ? Math.Round(subUsd * (tasaIva / 100m), 2) : 0m;
+                            var totUsd = Math.Round(subUsd + ivaUsd, 2);
+                            var subBs = Math.Round(subUsd * tasaAplicada, 2);
+                            var ivaBs = tasaIva > 0m ? Math.Round(subBs * (tasaIva / 100m), 2) : 0m;
+                            var totBs = Math.Round(subBs + ivaBs, 2);
+                            var pUnitBs = Math.Round(pUnitUsd * tasaAplicada, 4);
+
+                            var esTerceros = string.Equals(prod.NaturalezaItem, "HONORARIO", StringComparison.OrdinalIgnoreCase);
+                            Medico? med = null;
+                            if (esTerceros)
+                            {
+                                if (!lin.MedicoId.HasValue || lin.MedicoId.Value <= 0)
+                                    throw new InvalidOperationException($"El renglón de honorario '{prod.Descripcion}' requiere seleccionar Médico.");
+                                med = await _context.Medicos.AsNoTracking()
+                                    .FirstOrDefaultAsync(m => m.Id == lin.MedicoId.Value && m.EmpresaId == dto.EmpresaId);
+                                if (med == null)
+                                    throw new InvalidOperationException("Médico no encontrado en esta empresa.");
+                            }
+
+                            var (catDef, descDef) = esTerceros
+                                ? ("HONORARIOS_TERCEROS", false)
+                                : ClasificacionFiscalClinicaHelper.Resolver(
+                                    prod.CategoriaFiscalClinica,
+                                    prod.EsInsumoDescartable,
+                                    prod.NaturalezaItem,
+                                    tasaIva,
+                                    prod.EsServicio);
+
+                            nuevasLineas.Add(new VentaDetalle
+                            {
+                                CodigoProd = prod.CodigoProd,
+                                IdProductoUnidad = uni.IdProductoUnidad,
+                                NombreUnidad = uni.NombreUnidad,
+                                ConceptoOperacionalId = lin.ConceptoOperacionalId ?? prod.ConceptoOperacionalId,
+                                DescripcionSnapshot = !string.IsNullOrWhiteSpace(lin.Descripcion) ? lin.Descripcion.Trim() : prod.Descripcion,
+                                Cantidad = cant,
+                                TasaIVA = tasaIva,
+                                PrecioUnitarioMonedaBase = pUnitUsd,
+                                SubtotalLineaMonedaBase = subUsd,
+                                TotalLineaMonedaBase = totUsd,
+                                PrecioUnitarioMonedaExt = pUnitBs,
+                                SubtotalLineaMonedaExt = subBs,
+                                IvaLineaMonedaExt = ivaBs,
+                                TotalLineaMonedaExt = totBs,
+                                EsCuentaDeTerceros = esTerceros,
+                                MedicoId = med?.Id,
+                                MedicoNombre = med?.NombreCompleto,
+                                MedicoRif = med?.Rif,
+                                PorcentajeComisionClinica = med?.PorcentajeComisionClinica ?? 0m,
+                                NaturalezaItem = prod.NaturalezaItem,
+                                CostoUnitarioMonedaBase = (uni.CostoUnitarioMonedaBase ?? 0m) > 0m ? uni.CostoUnitarioMonedaBase!.Value : prod.CostoUnitarioBase,
+                                CategoriaFiscalClinica = catDef,
+                                EsInsumoDescartable = descDef
+                            });
+                        }
+                    }
+                }
+
+                if (nuevasLineas.Count == 0)
+                    throw new InvalidOperationException("No se generaron renglones válidos para el documento de ajuste.");
+
+                var subtotalUsd = Math.Round(nuevasLineas.Sum(l => l.SubtotalLineaMonedaBase), 2);
+                var totalUsd = Math.Round(nuevasLineas.Sum(l => l.TotalLineaMonedaBase), 2);
+                var ivaUsdTotal = Math.Round(totalUsd - subtotalUsd, 2);
+
+                var subtotalBs = Math.Round(nuevasLineas.Sum(l => l.SubtotalLineaMonedaExt), 2);
+                var ivaBsTotal = Math.Round(nuevasLineas.Sum(l => l.IvaLineaMonedaExt), 2);
+                var totalBs = Math.Round(nuevasLineas.Sum(l => l.TotalLineaMonedaExt), 2);
+
+                // Validar que la NC total no exceda el total disponible de la factura
+                if (tipoDoc == "NC" && totalUsd > saldos.SaldoDisponibleUSD + 0.02m)
+                    throw new InvalidOperationException($"Control anti-sobregiro: el monto de la Nota de Crédito (${totalUsd:N2}) supera el saldo disponible de la factura (${saldos.SaldoDisponibleUSD:N2}).");
+
+                var correlativo = await _correlativoService.GenerarSiguienteNumeroDocumento(
+                    dto.EmpresaId,
+                    tipoDoc,
+                    facturaOrigen.Origen);
+
+                var fechaEmision = DateHelper.GetVenezuelaTime();
+                var emisionResumidaMirror = tipoDoc == "NC"
+                    && tipoAjuste == "ANULACION_TOTAL"
+                    && facturaOrigen.EmisionResumidaClinica;
+
+                var nota = new Venta
+                {
+                    EmpresaId = dto.EmpresaId,
+                    FechaVenta = fechaEmision,
+                    TipoMoneda = "USD",
+                    TasaDeCambio = tasaAplicada,
+                    TasaDia = tasaAplicada,
+                    SubtotalMonedaBase = subtotalUsd,
+                    IvaMonedaBase = ivaUsdTotal,
+                    TotalMonedaBase = totalUsd,
+                    SubtotalMonedaExt = subtotalBs,
+                    IvaMonedaExt = ivaBsTotal,
+                    TotalMonedaExt = totalBs,
+                    TotalUSD = totalUsd,
+                    TotalVES = totalBs,
+                    IsAnulada = false,
+                    TipoDocumento = tipoDoc,
+                    FacturaOrigenId = facturaOrigen.VentaId,
+                    NotaRevertidaId = notaRevertida?.VentaId,
+                    TipoAjuste = tipoAjuste,
+                    MotivoAjuste = dto.MotivoAjuste.Trim(),
+                    EsDiferencialCambiario = false,
+                    EstadoFiscal = "EMITIDA",
+                    TipoTransaccion = "02", // Complemento / Ajuste SENIAT (nunca 03)
+                    NumeroFactura = correlativo,
+                    NumeroControl = numeroControlNorm,
+                    Origen = facturaOrigen.Origen,
+                    FormatoEmision = string.IsNullOrWhiteSpace(dto.FormatoEmision) ? facturaOrigen.FormatoEmision : dto.FormatoEmision.Trim().ToUpperInvariant(),
+                    EmisionResumidaClinica = emisionResumidaMirror,
+                    ClienteId = facturaOrigen.ClienteId,
+                    PacienteId = facturaOrigen.PacienteId,
+                    Paciente = facturaOrigen.Paciente,
+                    CedulaHistoria = facturaOrigen.CedulaHistoria,
+                    MedicoTratanteId = facturaOrigen.MedicoTratanteId,
+                    NumeroCartaAval = facturaOrigen.NumeroCartaAval,
+                    ContieneTerceros = nuevasLineas.Any(l => l.EsCuentaDeTerceros),
+                    CajaSesionId = dto.CajaSesionId,
+                    Usuario = string.IsNullOrWhiteSpace(usuarioNombre) ? dto.Usuario : usuarioNombre,
+                    Detalles = nuevasLineas
+                };
+
+                if (emisionResumidaMirror)
+                {
+                    var cods = nuevasLineas.Where(l => !string.IsNullOrWhiteSpace(l.CodigoProd)).Select(l => l.CodigoProd!.Trim()).Distinct().ToList();
+                    var prodsMap = cods.Count > 0
+                        ? (await _context.Productos.AsNoTracking().Include(p => p.Categoria)
+                            .Where(p => p.EmpresaId == dto.EmpresaId && cods.Contains(p.CodigoProd)).ToListAsync())
+                            .GroupBy(p => p.CodigoProd.Trim(), StringComparer.OrdinalIgnoreCase)
+                            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, Producto>(StringComparer.OrdinalIgnoreCase);
+                    var catsMap = await _context.Categorias.AsNoTracking()
+                        .Where(c => c.EmpresaId == dto.EmpresaId).ToDictionaryAsync(c => c.IdCategoria);
+                    var medIds = nuevasLineas.Where(l => l.MedicoId.HasValue).Select(l => l.MedicoId!.Value).Distinct().ToList();
+                    var medsMap = medIds.Count > 0
+                        ? await _context.Medicos.AsNoTracking().Where(m => m.EmpresaId == dto.EmpresaId && medIds.Contains(m.Id)).ToDictionaryAsync(m => m.Id)
+                        : new Dictionary<int, Medico>();
+
+                    var snap = await ConstruirSnapshotFiscalClinicoAsync(nota, prodsMap, catsMap, medsMap);
+                    nota.SnapshotFiscalJson = System.Text.Json.JsonSerializer.Serialize(snap);
+                }
+
+                _context.Ventas.Add(nota);
+
+                // Actualizar estado fiscal de la factura origen
+                if (tipoDoc == "NC" && (tipoAjuste == "ANULACION_TOTAL" || Math.Abs(saldos.SaldoDisponibleUSD - totalUsd) <= 0.02m))
+                {
+                    facturaOrigen.EstadoFiscal = "ANULADA_NC";
+                }
+                else if (tipoDoc == "ND" && tipoAjuste == "REVERSO_NC" && estadoOrigen == "ANULADA_NC")
+                {
+                    facturaOrigen.EstadoFiscal = "EMITIDA";
+                }
+
+                await _context.SaveChangesAsync();
+
+                // --- FASE 2A: INVENTARIO Y LOTES FEFO (excluye Origen == "Fiscal" y DESCUENTO) ---
+                if (!string.Equals(nota.Origen, "Fiscal", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (tipoDoc == "NC" && tipoAjuste != "DESCUENTO")
+                    {
+                        foreach (var det in nota.Detalles.Where(d => d.ReingresaInventario && !string.IsNullOrWhiteSpace(d.CodigoProd)))
+                        {
+                            var prod = await _context.Productos
+                                .FirstOrDefaultAsync(p => p.CodigoProd == det.CodigoProd && p.EmpresaId == dto.EmpresaId);
+                            if (prod == null || !prod.ControlaInventario) continue;
+
+                            var uni = det.IdProductoUnidad.HasValue
+                                ? await _context.ProductosUnidad.AsNoTracking()
+                                    .FirstOrDefaultAsync(u => u.IdProductoUnidad == det.IdProductoUnidad.Value && u.CodigoProd == prod.CodigoProd)
+                                : null;
+                            var cantDevolver = Math.Round(det.Cantidad * (uni?.CantidadEquivalente ?? 1m), 4);
+                            if (cantDevolver <= 0m) continue;
+
+                            prod.StockActual += cantDevolver;
+                            if (det.ProductoLoteId.HasValue)
+                            {
+                                var lote = await _context.ProductoLotes
+                                    .FirstOrDefaultAsync(l => l.Id == det.ProductoLoteId.Value && l.EmpresaId == dto.EmpresaId);
+                                if (lote != null)
+                                {
+                                    lote.StockDisponible += cantDevolver;
+                                    lote.Activo = true;
+                                }
+                            }
+
+                            _context.InventarioMovimientos.Add(new InventarioMovimiento
+                            {
+                                EmpresaId = dto.EmpresaId,
+                                CodigoProd = prod.CodigoProd,
+                                Tipo = "ENTRADA",
+                                Concepto = $"NC #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura}",
+                                Cantidad = cantDevolver,
+                                CostoUnitarioUSD = det.CostoUnitarioMonedaBase > 0m ? det.CostoUnitarioMonedaBase : prod.CostoUnitarioBase,
+                                Fecha = nota.FechaVenta,
+                                ProductoLoteId = det.ProductoLoteId,
+                                NumeroLote = det.NumeroLote
+                            });
+                        }
+                    }
+                    else if (tipoDoc == "ND")
+                    {
+                        foreach (var det in nota.Detalles.Where(d => !string.IsNullOrWhiteSpace(d.CodigoProd)))
+                        {
+                            if (tipoAjuste == "REVERSO_NC" && !det.ReingresaInventario) continue;
+
+                            var prod = await _context.Productos
+                                .FirstOrDefaultAsync(p => p.CodigoProd == det.CodigoProd && p.EmpresaId == dto.EmpresaId);
+                            if (prod == null || !prod.ControlaInventario) continue;
+
+                            var uni = det.IdProductoUnidad.HasValue
+                                ? await _context.ProductosUnidad.AsNoTracking()
+                                    .FirstOrDefaultAsync(u => u.IdProductoUnidad == det.IdProductoUnidad.Value && u.CodigoProd == prod.CodigoProd)
+                                : null;
+                            var cantDescontar = Math.Round(det.Cantidad * (uni?.CantidadEquivalente ?? 1m), 4);
+                            if (cantDescontar <= 0m) continue;
+
+                            if (prod.StockActual < cantDescontar)
+                                throw new InvalidOperationException($"Stock insuficiente para {prod.Descripcion} al emitir ND (Disponible: {prod.StockActual:N2}, Requerido: {cantDescontar:N2}).");
+
+                            prod.StockActual -= cantDescontar;
+                            int? loteUsadoId = det.ProductoLoteId;
+                            string? loteUsadoNum = det.NumeroLote;
+
+                            if (det.ProductoLoteId.HasValue)
+                            {
+                                var lote = await _context.ProductoLotes
+                                    .FirstOrDefaultAsync(l => l.Id == det.ProductoLoteId.Value && l.EmpresaId == dto.EmpresaId);
+                                if (lote != null && lote.StockDisponible >= cantDescontar)
+                                {
+                                    lote.StockDisponible -= cantDescontar;
+                                    loteUsadoNum = lote.NumeroLote;
+                                }
+                            }
+                            else
+                            {
+                                var lotes = await _context.ProductoLotes
+                                    .Where(l => l.EmpresaId == dto.EmpresaId && l.CodigoProd == prod.CodigoProd && l.Activo && l.StockDisponible > 0m)
+                                    .OrderBy(l => l.FechaVencimiento ?? DateTime.MaxValue)
+                                    .ThenBy(l => l.FechaIngreso)
+                                    .ToListAsync();
+                                if (lotes.Count > 0)
+                                {
+                                    var porDesc = cantDescontar;
+                                    foreach (var l in lotes)
+                                    {
+                                        if (porDesc <= 0m) break;
+                                        var tomar = Math.Min(l.StockDisponible, porDesc);
+                                        l.StockDisponible -= tomar;
+                                        porDesc -= tomar;
+                                        if (!loteUsadoId.HasValue)
+                                        {
+                                            loteUsadoId = l.Id;
+                                            loteUsadoNum = l.NumeroLote;
+                                        }
+                                    }
+                                    det.ProductoLoteId = loteUsadoId;
+                                    det.NumeroLote = loteUsadoNum;
+                                }
+                            }
+
+                            _context.InventarioMovimientos.Add(new InventarioMovimiento
+                            {
+                                EmpresaId = dto.EmpresaId,
+                                CodigoProd = prod.CodigoProd,
+                                Tipo = "SALIDA",
+                                Concepto = $"ND #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura}",
+                                Cantidad = cantDescontar,
+                                CostoUnitarioUSD = det.CostoUnitarioMonedaBase > 0m ? det.CostoUnitarioMonedaBase : prod.CostoUnitarioBase,
+                                Fecha = nota.FechaVenta,
+                                ProductoLoteId = loteUsadoId,
+                                NumeroLote = loteUsadoNum
+                            });
+                        }
+                    }
+                }
+
+                // --- FASE 2B: CXC, ANTICIPOS (CONTADO), REEMBOLSOS Y BLINDAJE CASHEA ---
+                decimal rebajaCxcPacUsd = 0m, rebajaCxcCasheaUsd = 0m, anticipoUsd = 0m, reembolsoUsd = 0m;
+
+                if (tipoDoc == "NC")
+                {
+                    var cxcsAbiertas = await _context.CuentasPorCobrar
+                        .Where(c => c.EmpresaId == dto.EmpresaId
+                            && c.VentaId == facturaOrigen.VentaId
+                            && c.Estado != "Anulada"
+                            && c.SaldoPendienteUSD > 0.005m)
+                        .OrderBy(c => c.TipoCartera == "CASHEA" ? 1 : 0)
+                        .ThenBy(c => c.Id)
+                        .ToListAsync();
+
+                    var ordenCashea = await _context.OrdenesCashea
+                        .FirstOrDefaultAsync(o => o.EmpresaId == dto.EmpresaId
+                            && o.VentaId == facturaOrigen.VentaId
+                            && o.Estado != "CANCELADA");
+
+                    if (saldos.TieneLoteCasheaCerrado && string.IsNullOrWhiteSpace(usuarioSupervisor))
+                        throw new InvalidOperationException("Esta factura pertenece a un Lote Cashea cerrado/liquidado. Se requiere autorización de supervisor para canalizar el ajuste como saldo a favor/reembolso al paciente.");
+
+                    var porAplicarUsd = totalUsd;
+                    foreach (var cxc in cxcsAbiertas)
+                    {
+                        if (porAplicarUsd <= 0.005m) break;
+                        var esCashea = string.Equals(cxc.TipoCartera, "CASHEA", StringComparison.OrdinalIgnoreCase);
+                        if (esCashea && saldos.TieneLoteCasheaCerrado)
+                            continue; // Blindaje: nunca rebajar CxC Cashea de lote cerrado
+
+                        var rebaja = Math.Min(porAplicarUsd, cxc.SaldoPendienteUSD);
+                        cxc.SaldoPendienteUSD = Math.Max(0m, Math.Round(cxc.SaldoPendienteUSD - rebaja, 2));
+                        var tasaRefCxc = (cxc.TasaUltimaRevaluacionBCV ?? 0m) > 0m
+                            ? cxc.TasaUltimaRevaluacionBCV!.Value
+                            : (cxc.TasaOrigenBCV > 0m ? cxc.TasaOrigenBCV : tasaAplicada);
+                        cxc.SaldoRevaluadoBs = Math.Round(cxc.SaldoPendienteUSD * tasaRefCxc, 2);
+                        if (cxc.SaldoPendienteUSD <= 0.005m)
+                            cxc.Estado = tipoAjuste == "ANULACION_TOTAL" ? "Anulada" : "Pagada";
+
+                        if (esCashea)
+                        {
+                            rebajaCxcCasheaUsd = Math.Round(rebajaCxcCasheaUsd + rebaja, 2);
+                            if (ordenCashea != null && !saldos.TieneLoteCasheaCerrado)
+                            {
+                                ordenCashea.MontoPendienteUSD = Math.Max(0m, Math.Round(ordenCashea.MontoPendienteUSD - rebaja, 2));
+                                if (ordenCashea.MontoPendienteUSD <= 0.005m)
+                                    ordenCashea.Estado = tipoAjuste == "ANULACION_TOTAL" ? "CANCELADA" : "AJUSTADA";
+                            }
+                        }
+                        else
+                        {
+                            rebajaCxcPacUsd = Math.Round(rebajaCxcPacUsd + rebaja, 2);
+                        }
+                        porAplicarUsd = Math.Round(porAplicarUsd - rebaja, 2);
+                    }
+
+                    nota.RebajaCxcUSD = Math.Round(rebajaCxcPacUsd + rebajaCxcCasheaUsd, 2);
+
+                    if (porAplicarUsd > 0.005m)
+                    {
+                        var destino = string.IsNullOrWhiteSpace(dto.DestinoExcedenteNC)
+                            ? "ANTICIPO"
+                            : dto.DestinoExcedenteNC.Trim().ToUpperInvariant();
+                        if (destino == "REEMBOLSO")
+                        {
+                            reembolsoUsd = porAplicarUsd;
+                            nota.DestinoExcedenteNC = "REEMBOLSO";
+                            nota.MontoReembolsoUSD = reembolsoUsd;
+                        }
+                        else
+                        {
+                            anticipoUsd = porAplicarUsd;
+                            var anticipoBs = Math.Round(anticipoUsd * tasaAplicada, 2);
+                            var anticipo = new AnticipoPaciente
+                            {
+                                EmpresaId = dto.EmpresaId,
+                                Fecha = nota.FechaVenta,
+                                PacienteId = facturaOrigen.PacienteId ?? facturaOrigen.ClienteId,
+                                Usuario = nota.Usuario,
+                                Departamento = "FACTURACION_NC",
+                                MetodoPago = "NOTA_CREDITO",
+                                Referencia = $"NC-{nota.NumeroFactura}",
+                                MontoUSD = anticipoUsd,
+                                MontoVES = anticipoBs,
+                                TasaDeCambio = tasaAplicada,
+                                SaldoDisponibleUSD = anticipoUsd,
+                                SaldoDisponibleVES = anticipoBs,
+                                Estado = "DISPONIBLE",
+                                Observacion = $"Saldo a favor por NC #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura}"
+                            };
+                            _context.AnticiposPacientes.Add(anticipo);
+                            await _context.SaveChangesAsync();
+
+                            nota.DestinoExcedenteNC = "ANTICIPO";
+                            nota.AnticipoGeneradoId = anticipo.Id;
+                            nota.MontoAnticipoGeneradoUSD = anticipoUsd;
+                        }
+                    }
+                }
+                else // ND
+                {
+                    if (tipoAjuste == "REVERSO_NC" && notaRevertida != null && notaRevertida.AnticipoGeneradoId.HasValue)
+                    {
+                        var antPrev = await _context.AnticiposPacientes
+                            .FirstOrDefaultAsync(a => a.Id == notaRevertida.AnticipoGeneradoId.Value && a.EmpresaId == dto.EmpresaId);
+                        if (antPrev != null && antPrev.Estado != "ANULADO" && antPrev.SaldoDisponibleUSD > 0.005m)
+                        {
+                            var descontarAnt = Math.Min(antPrev.SaldoDisponibleUSD, notaRevertida.MontoAnticipoGeneradoUSD);
+                            antPrev.SaldoDisponibleUSD = Math.Max(0m, Math.Round(antPrev.SaldoDisponibleUSD - descontarAnt, 2));
+                            antPrev.SaldoDisponibleVES = Math.Max(0m, Math.Round(antPrev.SaldoDisponibleUSD * antPrev.TasaDeCambio, 2));
+                            if (antPrev.SaldoDisponibleUSD <= 0.005m) antPrev.Estado = "ANULADO";
+                        }
+                    }
+
+                    var cxcPac = await _context.CuentasPorCobrar
+                        .Where(c => c.EmpresaId == dto.EmpresaId
+                            && c.VentaId == facturaOrigen.VentaId
+                            && c.TipoCartera != "CASHEA"
+                            && c.Estado != "Anulada")
+                        .OrderBy(c => c.Id)
+                        .FirstOrDefaultAsync();
+
+                    if (cxcPac != null)
+                    {
+                        cxcPac.MontoTotalUSD = Math.Round(cxcPac.MontoTotalUSD + totalUsd, 2);
+                        cxcPac.SaldoPendienteUSD = Math.Round(cxcPac.SaldoPendienteUSD + totalUsd, 2);
+                        cxcPac.SaldoRevaluadoBs = Math.Round(cxcPac.SaldoPendienteUSD * tasaAplicada, 2);
+                        cxcPac.Estado = "Pendiente";
+                    }
+                    else
+                    {
+                        _context.CuentasPorCobrar.Add(new CuentaPorCobrar
+                        {
+                            EmpresaId = dto.EmpresaId,
+                            VentaId = facturaOrigen.VentaId,
+                            TipoCartera = "PACIENTE",
+                            ClienteDeudorId = facturaOrigen.ClienteId,
+                            MontoTotalUSD = totalUsd,
+                            SaldoPendienteUSD = totalUsd,
+                            TasaOrigenBCV = tasaAplicada,
+                            TasaUltimaRevaluacionBCV = tasaAplicada,
+                            SaldoRevaluadoBs = totalBs,
+                            FechaEmision = nota.FechaVenta,
+                            FechaVencimiento = nota.FechaVenta.AddDays(15),
+                            Estado = "Pendiente"
+                        });
+                    }
+                }
+
+                // --- FASE 2C: HONORARIOS MÉDICOS (AJUSTES PENDIENTES / LIQUIDADOS) ---
+                var idsDetOrigen = nota.Detalles.Where(d => d.EsCuentaDeTerceros && d.DetalleOrigenId.HasValue)
+                    .Select(d => d.DetalleOrigenId!.Value).Distinct().ToList();
+                var liqPreviasMap = idsDetOrigen.Count > 0
+                    ? (await _context.LiquidacionesMedicosDetalles.AsNoTracking()
+                        .Include(ld => ld.LiquidacionMedico)
+                        .Where(ld => idsDetOrigen.Contains(ld.VentaDetalleId)
+                            && ld.LiquidacionMedico != null
+                            && ld.LiquidacionMedico.Estado != "Anulada")
+                        .ToListAsync())
+                        .GroupBy(ld => ld.VentaDetalleId)
+                        .ToDictionary(g => g.Key, g => g.First().LiquidacionMedicoId)
+                    : new Dictionary<int, int>();
+
+                if (tipoDoc == "NC")
+                {
+                    foreach (var det in nota.Detalles.Where(d => d.EsCuentaDeTerceros && d.MedicoId.HasValue))
+                    {
+                        int liqIdPrev = 0;
+                        var yaLiquidado = det.DetalleOrigenId.HasValue && liqPreviasMap.TryGetValue(det.DetalleOrigenId.Value, out liqIdPrev);
+                        if (yaLiquidado && string.IsNullOrWhiteSpace(usuarioSupervisor))
+                            throw new InvalidOperationException($"El honorario '{det.DescripcionSnapshot}' ya fue incluido en una liquidación cerrada. Se requiere autorización de supervisor para generar el débito al médico.");
+
+                        var pctCom = det.PorcentajeComisionClinica;
+                        var brutoUsd = Math.Round(det.SubtotalLineaMonedaBase, 2);
+                        var brutoBs = Math.Round(det.SubtotalLineaMonedaExt, 2);
+                        var netoUsd = Math.Round(brutoUsd * (1m - (pctCom / 100m)), 2);
+                        var netoBs = Math.Round(brutoBs * (1m - (pctCom / 100m)), 2);
+
+                        _context.AjustesHonorariosMedicos.Add(new AjusteHonorarioMedico
+                        {
+                            EmpresaId = dto.EmpresaId,
+                            MedicoId = det.MedicoId!.Value,
+                            FacturaOrigenId = facturaOrigen.VentaId,
+                            NotaAjusteId = nota.VentaId,
+                            DetalleNotaId = det.IdDetalle,
+                            DetalleFacturaOrigenId = det.DetalleOrigenId,
+                            TipoAjuste = "DEBITO_NC",
+                            NumeroNota = nota.NumeroFactura,
+                            NumeroFacturaOrigen = facturaOrigen.NumeroFactura,
+                            DescripcionServicio = det.DescripcionSnapshot ?? det.CodigoProd ?? "Honorario",
+                            YaEstabaLiquidado = yaLiquidado,
+                            LiquidacionOrigenId = yaLiquidado ? liqIdPrev : null,
+                            MontoBrutoUSD = brutoUsd,
+                            MontoBrutoBs = brutoBs,
+                            PorcentajeComisionClinica = pctCom,
+                            NetoMedicoUSD = netoUsd,
+                            NetoMedicoBs = netoBs,
+                            Estado = "PENDIENTE",
+                            UsuarioAutorizador = usuarioSupervisor,
+                            FechaRegistro = nota.FechaVenta,
+                            Observacion = yaLiquidado
+                                ? $"Débito por NC #{nota.NumeroFactura} (liquidación previa #{liqIdPrev} intacta)"
+                                : $"Rebaja por NC #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura}"
+                        });
+                    }
+                }
+                else if (tipoDoc == "ND" && tipoAjuste == "REVERSO_NC" && notaRevertida != null)
+                {
+                    var ajustesPreviosNc = await _context.AjustesHonorariosMedicos
+                        .Where(a => a.EmpresaId == dto.EmpresaId && a.NotaAjusteId == notaRevertida.VentaId && a.TipoAjuste == "DEBITO_NC")
+                        .ToListAsync();
+                    foreach (var aj in ajustesPreviosNc)
+                    {
+                        if (aj.Estado == "PENDIENTE")
+                        {
+                            aj.Estado = "ANULADO";
+                        }
+                        else if (aj.Estado == "APLICADO")
+                        {
+                            _context.AjustesHonorariosMedicos.Add(new AjusteHonorarioMedico
+                            {
+                                EmpresaId = dto.EmpresaId,
+                                MedicoId = aj.MedicoId,
+                                FacturaOrigenId = facturaOrigen.VentaId,
+                                NotaAjusteId = nota.VentaId,
+                                DetalleFacturaOrigenId = aj.DetalleFacturaOrigenId,
+                                TipoAjuste = "CREDITO_ND",
+                                NumeroNota = nota.NumeroFactura,
+                                NumeroFacturaOrigen = facturaOrigen.NumeroFactura,
+                                DescripcionServicio = $"Reverso NC #{notaRevertida.NumeroFactura}: {aj.DescripcionServicio}",
+                                YaEstabaLiquidado = false,
+                                MontoBrutoUSD = aj.MontoBrutoUSD,
+                                MontoBrutoBs = aj.MontoBrutoBs,
+                                PorcentajeComisionClinica = aj.PorcentajeComisionClinica,
+                                NetoMedicoUSD = aj.NetoMedicoUSD,
+                                NetoMedicoBs = aj.NetoMedicoBs,
+                                Estado = "PENDIENTE",
+                                FechaRegistro = nota.FechaVenta,
+                                Observacion = $"Restitución por ND #{nota.NumeroFactura}"
+                            });
+                        }
+                    }
+                }
+
+                await _context.SaveChangesAsync();
+
+                // --- FASE 2D: CONTABILIZACIÓN AUTOMÁTICA SEPARANDO PROPIOS VS. TERCEROS ---
+                var resAsiento = await _motor.GenerarAsientoNotaAjusteAsync(
+                    nota,
+                    facturaOrigen,
+                    Math.Round(rebajaCxcPacUsd * tasaAplicada, 2),
+                    Math.Round(rebajaCxcCasheaUsd * tasaAplicada, 2),
+                    Math.Round(anticipoUsd * tasaAplicada, 2),
+                    Math.Round(reembolsoUsd * tasaAplicada, 2),
+                    usuarioId);
+                if (!resAsiento.Generada)
+                {
+                    var detErr = resAsiento.Advertencia ?? resAsiento.Mensaje;
+                    throw new InvalidOperationException($"No se pudo generar el asiento contable de la nota de ajuste: {detErr}");
+                }
+
+                await transaction.CommitAsync();
+
+                nota.FacturaOrigenNumero = facturaOrigen.NumeroFactura;
+                nota.NotaRevertidaNumero = notaRevertida?.NumeroFactura;
+                return nota;
+            }
+            catch
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
+        }
+
+        private static VentaDetalle CrearDetalleHeredado(
+            VentaDetalle orig,
+            decimal cantidad,
+            decimal pUnitUsd,
+            decimal subUsd,
+            decimal totUsd,
+            decimal pUnitBs,
+            decimal subBs,
+            decimal ivaBs,
+            decimal totBs) => new()
+        {
+            DetalleOrigenId = orig.IdDetalle,
+            CodigoProd = orig.CodigoProd,
+            IdProductoUnidad = orig.IdProductoUnidad,
+            NombreUnidad = orig.NombreUnidad,
+            ConceptoOperacionalId = orig.ConceptoOperacionalId,
+            DescripcionFiscal = orig.DescripcionFiscal,
+            DescripcionSnapshot = orig.DescripcionSnapshot,
+            Cantidad = cantidad,
+            TasaIVA = orig.TasaIVA,
+            PrecioUnitarioMonedaBase = pUnitUsd,
+            SubtotalLineaMonedaBase = subUsd,
+            TotalLineaMonedaBase = totUsd,
+            PrecioUnitarioMonedaExt = pUnitBs,
+            SubtotalLineaMonedaExt = subBs,
+            IvaLineaMonedaExt = ivaBs,
+            TotalLineaMonedaExt = totBs,
+            EsCuentaDeTerceros = orig.EsCuentaDeTerceros,
+            MedicoId = orig.MedicoId,
+            MedicoNombre = orig.MedicoNombre,
+            MedicoRif = orig.MedicoRif,
+            PorcentajeComisionClinica = orig.PorcentajeComisionClinica,
+            NaturalezaItem = orig.NaturalezaItem,
+            CostoUnitarioMonedaBase = orig.CostoUnitarioMonedaBase,
+            PorcentajeMargenAplicado = orig.PorcentajeMargenAplicado,
+            ProductoLoteId = orig.ProductoLoteId,
+            NumeroLote = orig.NumeroLote,
+            CategoriaFiscalClinica = orig.CategoriaFiscalClinica,
+            EsInsumoDescartable = orig.EsInsumoDescartable
+        };
+
+        public async Task<bool> AnularVentaAsync(
+            int IdVenta,
+            int usuarioId = 1,
+            bool confirmacionRetencionFisica = false,
+            string? usuarioSupervisor = null,
+            string? motivoAnulacion = null)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -1571,6 +2695,14 @@ namespace Tyted.API.Services
 
                 if (venta == null) throw new Exception("La venta no existe.");
                 if (venta.IsAnulada) throw new Exception("Esta venta ya fue anulada previamente.");
+                if (!string.Equals(venta.TipoDocumento ?? "FAC", "FAC", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("No se puede anular físicamente una Nota de Crédito o Débito; emita un documento de ajuste contrario si corresponde.");
+                if (string.Equals(venta.EstadoFiscal, "ANULADA_NC", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Esta factura ya fue anulada mediante Nota de Crédito y no puede anularse físicamente.");
+                var tieneNotas = await _context.Ventas.AsNoTracking()
+                    .AnyAsync(n => n.FacturaOrigenId == IdVenta && !n.IsAnulada);
+                if (tieneNotas)
+                    throw new InvalidOperationException("La factura posee Notas de Crédito/Débito emitidas y no puede anularse físicamente.");
 
                 // Impedir anulación si algún honorario médico ya fue liquidado activamente
                 var detalleIds = venta.Detalles.Select(d => d.IdDetalle).ToList();
@@ -1705,6 +2837,14 @@ namespace Tyted.API.Services
 
                 // 8. CAMBIO DE ESTADO Y PERSISTENCIA
                 venta.IsAnulada = true;
+                venta.EstadoFiscal = "ANULADA_FISICA";
+                venta.TipoTransaccion = "03";
+                if (confirmacionRetencionFisica)
+                    venta.ConfirmacionRetencionFisica = true;
+                if (!string.IsNullOrWhiteSpace(usuarioSupervisor))
+                    venta.UsuarioAnulacionFisica = usuarioSupervisor.Trim();
+                if (!string.IsNullOrWhiteSpace(motivoAnulacion))
+                    venta.ObservacionAnulacion = motivoAnulacion.Trim();
         
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
@@ -1778,6 +2918,9 @@ namespace Tyted.API.Services
             return CalcularReporteCaja(ventas, dia);
         }
 
+        private static decimal SignoDoc(Venta v)
+            => string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m;
+
         private ReporteCajaDTO CalcularReporteCaja(List<Venta> ventas, DateTime fecha)
         {
             var ventasContado = ventas.Where(v => !v.EsCredito).ToList();
@@ -1786,20 +2929,20 @@ namespace Tyted.API.Services
             return new ReporteCajaDTO
             {
                 Fecha = fecha,
-                CantidadVentas = ventas.Count,
-                TotalVendidoUSD = ventas.Sum(v => v.TotalMonedaBase),
-                TotalVendidoVES = ventas.Sum(v => v.TotalMonedaExt),
+                CantidadVentas = ventas.Count(v => !string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase)),
+                TotalVendidoUSD = Math.Round(ventas.Sum(v => SignoDoc(v) * v.TotalMonedaBase), 2),
+                TotalVendidoVES = Math.Round(ventas.Sum(v => SignoDoc(v) * v.TotalMonedaExt), 2),
 
                 TotalCreditoUSD = Math.Round(
-                    ventas.Where(v => v.EsCredito).Sum(v => v.TotalMonedaBase)
-                    + ventas.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD)
+                    ventas.Where(v => v.EsCredito).Sum(v => SignoDoc(v) * v.TotalMonedaBase)
+                    + ventas.Where(v => v.EsVentaCashea).Sum(v => SignoDoc(v) * v.MontoFinanciadoCasheaUSD)
                     + ventas.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
-                        .Sum(v => Math.Max(0m, v.TotalMonedaBase - v.MontoInicialPagadoUSD - v.TotalAplicadoAnticiposUSD)), 2),
+                        .Sum(v => SignoDoc(v) * Math.Max(0m, v.TotalMonedaBase - v.MontoInicialPagadoUSD - v.TotalAplicadoAnticiposUSD)), 2),
                 TotalCreditoVES = Math.Round(
-                    ventas.Where(v => v.EsCredito).Sum(v => v.TotalMonedaExt)
-                    + ventas.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD * v.TasaDeCambio)
+                    ventas.Where(v => v.EsCredito).Sum(v => SignoDoc(v) * v.TotalMonedaExt)
+                    + ventas.Where(v => v.EsVentaCashea).Sum(v => SignoDoc(v) * v.MontoFinanciadoCasheaUSD * v.TasaDeCambio)
                     + ventas.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
-                        .Sum(v => Math.Max(0m, v.TotalMonedaExt - Math.Round(v.MontoInicialPagadoUSD * v.TasaDeCambio, 2) - v.TotalAplicadoAnticiposVES)), 2),
+                        .Sum(v => SignoDoc(v) * Math.Max(0m, v.TotalMonedaExt - Math.Round(v.MontoInicialPagadoUSD * v.TasaDeCambio, 2) - v.TotalAplicadoAnticiposVES)), 2),
                 CantidadCredito = ventasCredito.Count,
 
                 MontoEfectivoUSD = ventasContado.SelectMany(v => v.Pagos)
@@ -1841,18 +2984,18 @@ namespace Tyted.API.Services
                     .Sum(p => p.MontoMonedaExt),
 
                 // Separación Art. 10 LIVA (propios vs. honorarios de terceros).
-                IngresosPropiosUSD = ventas.SelectMany(v => v.Detalles)
-                    .Where(d => !d.EsCuentaDeTerceros)
-                    .Sum(d => d.TotalLineaMonedaBase),
-                HonorariosTercerosUSD = ventas.SelectMany(v => v.Detalles)
-                    .Where(d => d.EsCuentaDeTerceros)
-                    .Sum(d => d.TotalLineaMonedaBase),
-                IngresosPropiosVES = ventas.SelectMany(v => v.Detalles)
-                    .Where(d => !d.EsCuentaDeTerceros)
-                    .Sum(d => d.TotalLineaMonedaExt),
-                HonorariosTercerosVES = ventas.SelectMany(v => v.Detalles)
-                    .Where(d => d.EsCuentaDeTerceros)
-                    .Sum(d => d.TotalLineaMonedaExt)
+                IngresosPropiosUSD = Math.Round(ventas.SelectMany(v => v.Detalles.Select(d => new { v, d }))
+                    .Where(x => !x.d.EsCuentaDeTerceros)
+                    .Sum(x => SignoDoc(x.v) * x.d.TotalLineaMonedaBase), 2),
+                HonorariosTercerosUSD = Math.Round(ventas.SelectMany(v => v.Detalles.Select(d => new { v, d }))
+                    .Where(x => x.d.EsCuentaDeTerceros)
+                    .Sum(x => SignoDoc(x.v) * x.d.TotalLineaMonedaBase), 2),
+                IngresosPropiosVES = Math.Round(ventas.SelectMany(v => v.Detalles.Select(d => new { v, d }))
+                    .Where(x => !x.d.EsCuentaDeTerceros)
+                    .Sum(x => SignoDoc(x.v) * x.d.TotalLineaMonedaExt), 2),
+                HonorariosTercerosVES = Math.Round(ventas.SelectMany(v => v.Detalles.Select(d => new { v, d }))
+                    .Where(x => x.d.EsCuentaDeTerceros)
+                    .Sum(x => SignoDoc(x.v) * x.d.TotalLineaMonedaExt), 2)
             };
         }
         

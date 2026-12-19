@@ -101,6 +101,12 @@ namespace Tyted.API.Models
         [StringLength(510)]
         public string? DescripcionSnapshot { get; set; }
 
+        /// <summary>Referencia al IdDetalle original de la factura (o NC) afectado por esta NC/ND.</summary>
+        public int? DetalleOrigenId { get; set; }
+
+        /// <summary>Indica si el renglón de NC devolvió físicamente existencias al inventario.</summary>
+        public bool ReingresaInventario { get; set; } = true;
+
         // RELACIONES
         [ForeignKey("VentaId")]
         public virtual Venta? Venta { get; set; }

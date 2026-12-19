@@ -315,6 +315,8 @@ namespace Tyted.API.Controllers
                 .Include(v => v.Cliente)
                 .Include(v => v.Detalles)
                 .Include(v => v.Pagos)
+                .Include(v => v.FacturaOrigen)
+                .Include(v => v.NotaRevertida)
                 .FirstOrDefaultAsync(v => v.VentaId == id && v.EmpresaId == empresaId);
 
             if (venta == null)
@@ -399,6 +401,26 @@ namespace Tyted.API.Controllers
             {
                 VentaId = venta.VentaId,
                 EmpresaId = venta.EmpresaId,
+                TipoDocumento = string.IsNullOrWhiteSpace(venta.TipoDocumento) ? "FAC" : venta.TipoDocumento,
+                EstadoFiscal = string.IsNullOrWhiteSpace(venta.EstadoFiscal)
+                    ? (venta.IsAnulada ? "ANULADA_FISICA" : "EMITIDA")
+                    : venta.EstadoFiscal,
+                FacturaOrigenId = venta.FacturaOrigenId,
+                NotaRevertidaId = venta.NotaRevertidaId,
+                NotaRevertidaNumero = venta.NotaRevertida?.NumeroFactura,
+                TipoAjuste = venta.TipoAjuste,
+                MotivoAjuste = venta.MotivoAjuste,
+                EsDiferencialCambiario = venta.EsDiferencialCambiario,
+                FacturaAfectada = venta.FacturaOrigen != null ? new FacturaAfectadaResumenDto
+                {
+                    VentaId = venta.FacturaOrigen.VentaId,
+                    NumeroFactura = venta.FacturaOrigen.NumeroFactura,
+                    NumeroControl = venta.FacturaOrigen.NumeroControl,
+                    FechaVenta = venta.FacturaOrigen.FechaVenta,
+                    TotalMonedaBase = venta.FacturaOrigen.TotalMonedaBase,
+                    TotalMonedaExt = venta.FacturaOrigen.TotalMonedaExt,
+                    TasaDeCambio = venta.FacturaOrigen.TasaDeCambio
+                } : null,
                 NumeroFactura = venta.NumeroFactura,
                 NumeroControl = venta.NumeroControl,
                 FechaVenta = venta.FechaVenta,
@@ -525,7 +547,8 @@ namespace Tyted.API.Controllers
                             MedicoId = d.MedicoId,
                             MedicoNombre = d.MedicoNombre ?? med?.NombreCompleto,
                             MedicoRif = d.MedicoRif ?? med?.Rif,
-                            MedicoEspecialidad = med?.Especialidad
+                            MedicoEspecialidad = med?.Especialidad,
+                            DetalleOrigenId = d.DetalleOrigenId
                         };
                     })
                     .ToList()
@@ -534,19 +557,121 @@ namespace Tyted.API.Controllers
             return Ok(dto);
         }
 
+        [HttpGet("{id}/saldos-ajuste")]
+        public async Task<ActionResult<SaldoAjusteFacturaDto>> GetSaldosAjusteFactura(
+            int id,
+            [FromQuery] int empresaId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            try
+            {
+                var saldos = await _ventaService.ObtenerSaldosAjusteFacturaAsync(id, empresaId);
+                return Ok(saldos);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        [HttpPost("notas-ajuste")]
+        public async Task<IActionResult> EmitirNotaAjuste([FromBody] CrearNotaAjusteVentaDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0 || dto.FacturaOrigenId <= 0)
+                return BadRequest(new { message = "EmpresaId y FacturaOrigenId son obligatorios." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId,
+                "AdminEmpresa", "Contador", "FacturacionCaja");
+            await _access.ValidarPeriodoAbiertoAsync(dto.EmpresaId, DateHelper.GetVenezuelaTime());
+
+            try
+            {
+                string? supervisor = null;
+                var esNc = string.Equals(dto.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase);
+                if (esNc)
+                {
+                    var saldos = await _ventaService.ObtenerSaldosAjusteFacturaAsync(dto.FacturaOrigenId, dto.EmpresaId);
+                    var requiereSupervisor = saldos.TieneLoteCasheaCerrado;
+                    if (!requiereSupervisor && saldos.TieneHonorariosLiquidados)
+                    {
+                        var esTotal = string.Equals(dto.TipoAjuste, "ANULACION_TOTAL", StringComparison.OrdinalIgnoreCase);
+                        var idsTocados = dto.Lineas?.Where(l => l.DetalleOrigenId.HasValue).Select(l => l.DetalleOrigenId!.Value).ToHashSet()
+                            ?? new HashSet<int>();
+                        requiereSupervisor = saldos.Detalles.Any(d =>
+                            d.EsCuentaDeTerceros
+                            && d.EstaLiquidadoMedico
+                            && (esTotal || idsTocados.Contains(d.IdDetalle)));
+                    }
+
+                    if (requiereSupervisor || !string.IsNullOrWhiteSpace(dto.ClaveSupervisor))
+                    {
+                        supervisor = await SupervisorAuthHelper.ValidarAutorizacionSupervisorAsync(
+                            _context,
+                            _access,
+                            dto.EmpresaId,
+                            User,
+                            dto.ClaveSupervisor,
+                            dto.UsernameSupervisor,
+                            "Se requiere autorización de supervisor (AdminEmpresa o AdministradorSistema) para emitir una NC sobre honorarios ya liquidados o un Lote Cashea cerrado.");
+                    }
+                }
+
+                var creada = await _ventaService.EmitirNotaAjusteAsync(
+                    dto,
+                    await ObtenerUsuarioIdAsync(),
+                    ObtenerUsuarioAutenticado(),
+                    supervisor);
+                return Ok(creada);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = ex.InnerException?.Message ?? ex.Message });
+            }
+        }
+
         [HttpPost("anular/{id}")]
-        public async Task<IActionResult> AnularVenta(int id)
+        public async Task<IActionResult> AnularVenta(int id, [FromBody] AnularVentaFisicaDto? dto = null)
         {
             var venta = await _context.Ventas.FindAsync(id);
             if (venta == null) return NotFound(new { message = "La venta no existe." });
 
-            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador");
+            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador", "FacturacionCaja");
             await _access.ValidarPeriodoAbiertoAsync(venta.EmpresaId, venta.FechaVenta);
+
+            if (dto == null || !dto.ConfirmacionDocumentoNoEntregado)
+            {
+                return BadRequest(new
+                {
+                    message = "La anulación física sin Nota de Crédito solo procede si confirma que la factura no salió de la clínica y conserva el original y todas sus copias físicas."
+                });
+            }
 
             try
             {
-                await _ventaService.AnularVentaAsync(id, await ObtenerUsuarioIdAsync());
-                return Ok(new { message = "Venta anulada, stock devuelto y comprobante revertido con éxito." });
+                var supervisor = await SupervisorAuthHelper.ValidarAutorizacionSupervisorAsync(
+                    _context,
+                    _access,
+                    venta.EmpresaId,
+                    User,
+                    dto.ClaveSupervisor,
+                    dto.UsernameSupervisor,
+                    "Se requiere autorización de supervisor (AdminEmpresa o AdministradorSistema) para anular físicamente una factura sin Nota de Crédito.");
+
+                await _ventaService.AnularVentaAsync(
+                    id,
+                    await ObtenerUsuarioIdAsync(),
+                    dto.ConfirmacionDocumentoNoEntregado,
+                    supervisor,
+                    dto.Motivo);
+                return Ok(new { message = $"Factura anulada físicamente (autorizado por {supervisor}), stock devuelto y comprobante revertido con éxito." });
             }
             catch (Exception ex)
             {
@@ -767,9 +892,15 @@ namespace Tyted.API.Controllers
                 ventasTurno = await queryVentas.OrderBy(v => v.VentaId).ToListAsync();
             }
 
+            var ventasFacturasTurno = ventasTurno
+                .Where(v => string.IsNullOrWhiteSpace(v.TipoDocumento) || v.TipoDocumento == "FAC")
+                .ToList();
             var ventasVigentes = ventasTurno.Where(v => !v.IsAnulada).ToList();
-            var ventasContado = ventasVigentes.Where(v => !v.EsCredito).ToList();
-            var ventasCredito = ventasVigentes.Where(v => v.EsCredito || v.EsVentaMixta || v.EsVentaCashea).ToList();
+            var ventasContado = ventasVigentes
+                .Where(v => !v.EsCredito && (string.IsNullOrWhiteSpace(v.TipoDocumento) || v.TipoDocumento == "FAC"))
+                .ToList();
+            var ventasCredito = ventasVigentes.Where(v => (v.EsCredito || v.EsVentaMixta || v.EsVentaCashea)
+                && (string.IsNullOrWhiteSpace(v.TipoDocumento) || v.TipoDocumento == "FAC")).ToList();
 
             var anticiposTurno = sesionActiva == null
                 ? new List<AnticipoPaciente>()
@@ -822,18 +953,18 @@ namespace Tyted.API.Controllers
                                 Math.Abs(difZelle) < 0.01m;
 
             var totalCreditoUSD = Math.Round(
-                ventasVigentes.Where(v => v.EsCredito).Sum(v => v.TotalMonedaBase)
-                + ventasVigentes.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD)
-                + ventasVigentes.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
+                ventasCredito.Where(v => v.EsCredito).Sum(v => v.TotalMonedaBase)
+                + ventasCredito.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD)
+                + ventasCredito.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
                     .Sum(v => Math.Max(0m, v.TotalMonedaBase - v.MontoInicialPagadoUSD - v.TotalAplicadoAnticiposUSD)), 2);
             var totalCreditoVES = Math.Round(
-                ventasVigentes.Where(v => v.EsCredito).Sum(v => v.TotalMonedaExt)
-                + ventasVigentes.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD * v.TasaDeCambio)
-                + ventasVigentes.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
+                ventasCredito.Where(v => v.EsCredito).Sum(v => v.TotalMonedaExt)
+                + ventasCredito.Where(v => v.EsVentaCashea).Sum(v => v.MontoFinanciadoCasheaUSD * v.TasaDeCambio)
+                + ventasCredito.Where(v => v.EsVentaMixta && !v.EsVentaCashea && !v.EsCredito)
                     .Sum(v => Math.Max(0m, v.TotalMonedaExt - Math.Round(v.MontoInicialPagadoUSD * v.TasaDeCambio, 2) - v.TotalAplicadoAnticiposVES)), 2);
 
-            var anticiposAplicadosUSD = Math.Round(ventasVigentes.Sum(v => v.TotalAplicadoAnticiposUSD), 2);
-            var anticiposAplicadosVES = Math.Round(ventasVigentes.Sum(v => v.TotalAplicadoAnticiposVES), 2);
+            var anticiposAplicadosUSD = Math.Round(ventasVigentes.Where(v => v.TipoDocumento == "FAC" || string.IsNullOrWhiteSpace(v.TipoDocumento)).Sum(v => v.TotalAplicadoAnticiposUSD), 2);
+            var anticiposAplicadosVES = Math.Round(ventasVigentes.Where(v => v.TipoDocumento == "FAC" || string.IsNullOrWhiteSpace(v.TipoDocumento)).Sum(v => v.TotalAplicadoAnticiposVES), 2);
 
             var controlesUsados = ventasTurno
                 .Where(v => !string.IsNullOrWhiteSpace(v.NumeroControl))
@@ -950,8 +1081,8 @@ namespace Tyted.API.Controllers
                 },
                 Correlativos = new
                 {
-                    PrimeraFactura = ventasTurno.FirstOrDefault()?.NumeroFactura,
-                    UltimaFactura = ventasTurno.LastOrDefault()?.NumeroFactura,
+                    PrimeraFactura = ventasFacturasTurno.FirstOrDefault()?.NumeroFactura,
+                    UltimaFactura = ventasFacturasTurno.LastOrDefault()?.NumeroFactura,
                     ControlInicial = controlesUsados.FirstOrDefault(),
                     ControlFinal = controlesUsados.LastOrDefault(),
                     CantidadAnuladas = ventasTurno.Count(v => v.IsAnulada),
@@ -1132,14 +1263,20 @@ namespace Tyted.API.Controllers
             if (cajaActiva == null) return Ok(new List<object>());
 
             var reporte = await _context.VentasDetalle
-                .Where(d => d.Venta.CajaSesionId == cajaActiva.Id && !d.Venta.IsAnulada)
+                .Where(d => d.Venta != null
+                    && d.Venta.CajaSesionId == cajaActiva.Id
+                    && !d.Venta.IsAnulada)
                 .GroupBy(d => new { d.CodigoProd, d.NombreUnidad })
                 .Select(g => new
                 {
                     Codigo = g.Key.CodigoProd,
                     Unidad = g.Key.NombreUnidad,
-                    CantidadTotal = g.Sum(d => d.Cantidad),
-                    TotalUSD = g.Sum(d => d.TotalLineaMonedaBase)
+                    CantidadTotal = g.Sum(d => d.Venta!.TipoDocumento == "NC"
+                        ? (d.Venta.TipoAjuste == "DESCUENTO" ? 0m : -d.Cantidad)
+                        : d.Cantidad),
+                    TotalUSD = g.Sum(d => d.Venta!.TipoDocumento == "NC"
+                        ? -d.TotalLineaMonedaBase
+                        : d.TotalLineaMonedaBase)
                 })
                 .OrderByDescending(x => x.TotalUSD)
                 .ToListAsync();

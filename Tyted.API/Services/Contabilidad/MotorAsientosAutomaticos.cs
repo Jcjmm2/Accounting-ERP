@@ -46,6 +46,10 @@ public class MappingContable
     public string RetencionIslrPos { get; set; } = "1.1.4.02";
     /// <summary>Gasto "Comisiones Bancarias" (5.x): comisiones cobradas al liquidar lotes POS o transferencias.</summary>
     public string ComisionesBancarias { get; set; } = "5.1.2";
+    public string DevolucionesDescuentosVentas { get; set; } = "4.1.9.01";
+    public string ReembolsosPorPagar { get; set; } = "2.1.4.02";
+    public string DiferencialCambiarioGanancia { get; set; } = "4.2.1.01";
+    public string DiferencialCambiarioPerdida { get; set; } = "5.2.1.01";
 }
 
 /// <summary>Respuesta del motor de asientos automáticos.</summary>
@@ -431,6 +435,212 @@ public class MotorAsientosAutomaticos
             Mensaje = esNotaCredito
                 ? "Comprobante contable de la nota de crédito/anulación generado."
                 : "Comprobante contable de la venta generado."
+        };
+    }
+
+    /// <summary>
+    /// Asiento contable automático para Notas de Crédito (NC) y Notas de Débito (ND)
+    /// emitidas conforme a SNAT/2011/0071: separa estrictamente los ingresos/devoluciones
+    /// propios de la clínica de los honorarios médicos por cuenta de terceros (2.1.1.1.08),
+    /// y distribuye la contrapartida entre rebaja de CxC, Cashea, Anticipo o Reembolso.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoNotaAjusteAsync(
+        Venta nota,
+        Venta facturaOrigen,
+        decimal rebajaCxcPacienteBs,
+        decimal rebajaCxcCasheaBs,
+        decimal anticipoGeneradoBs,
+        decimal reembolsoBs,
+        int usuarioId = 1)
+    {
+        if (nota.AsientoContableId.HasValue)
+            return new MotorAsientosResponse
+            {
+                Generada = true,
+                AsientoId = nota.AsientoContableId.Value,
+                Mensaje = "La nota ya tiene comprobante contable."
+            };
+
+        var detalles = nota.Detalles != null && nota.Detalles.Any()
+            ? nota.Detalles.ToList()
+            : await _context.VentasDetalle.Where(d => d.VentaId == nota.VentaId).ToListAsync();
+
+        var totalBs = Math.Round(nota.TotalMonedaExt, 2, MidpointRounding.AwayFromZero);
+        if (totalBs <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "La nota no tiene monto en Bolívares para contabilizar." };
+
+        var esNc = string.Equals(nota.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase);
+        var esReversoNc = string.Equals(nota.TipoAjuste, "REVERSO_NC", StringComparison.OrdinalIgnoreCase);
+        var ivaBs = Math.Round(nota.IvaMonedaExt, 2, MidpointRounding.AwayFromZero);
+        var faltantes = new List<string>();
+
+        var codigoDev = await ResolverCodigoCuentaAsync(nota.EmpresaId, "DEVOLUCIONES_DESCUENTOS_VENTAS", _mapping.DevolucionesDescuentosVentas);
+        var codigoIng = await ResolverCodigoCuentaAsync(nota.EmpresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas);
+        var codigoHon = await ResolverCodigoCuentaAsync(nota.EmpresaId, "HONORARIOS_MEDICOS_POR_PAGAR", _mapping.HonorariosMedicosPorPagar);
+
+        // Agrupar líneas de resultado/pasivo (separación propios vs. terceros)
+        var idsConceptos = detalles.Where(d => d.ConceptoOperacionalId.HasValue).Select(d => d.ConceptoOperacionalId!.Value).Distinct().ToList();
+        var conceptosMap = idsConceptos.Count > 0
+            ? await _context.ConceptosOperacionales.AsNoTracking()
+                .Where(c => c.EmpresaId == nota.EmpresaId && idsConceptos.Contains(c.Id))
+                .ToDictionaryAsync(c => c.Id, c => c.CuentaContable)
+            : new Dictionary<int, string>();
+
+        var medIds = detalles.Where(d => d.EsCuentaDeTerceros && d.MedicoId.HasValue).Select(d => d.MedicoId!.Value).Distinct().ToList();
+        var medsMap = medIds.Count > 0
+            ? await _context.Medicos.AsNoTracking()
+                .Where(m => m.EmpresaId == nota.EmpresaId && medIds.Contains(m.Id))
+                .ToDictionaryAsync(m => m.Id, m => m.CuentaContablePasivo)
+            : new Dictionary<int, string?>();
+
+        var gruposBase = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        foreach (var det in detalles)
+        {
+            string codigoCta;
+            if (det.EsCuentaDeTerceros)
+            {
+                codigoCta = codigoHon;
+                if (det.MedicoId.HasValue && medsMap.TryGetValue(det.MedicoId.Value, out var ctaMed) && !string.IsNullOrWhiteSpace(ctaMed))
+                    codigoCta = ctaMed!.Trim();
+            }
+            else if (esNc || esReversoNc)
+            {
+                codigoCta = codigoDev;
+            }
+            else
+            {
+                codigoCta = codigoIng;
+                if (det.ConceptoOperacionalId.HasValue && conceptosMap.TryGetValue(det.ConceptoOperacionalId.Value, out var ctaCon) && !string.IsNullOrWhiteSpace(ctaCon))
+                    codigoCta = ctaCon.Trim();
+            }
+
+            var sub = Math.Round(det.SubtotalLineaMonedaExt, 2, MidpointRounding.AwayFromZero);
+            if (sub <= 0m) continue;
+            gruposBase[codigoCta] = gruposBase.TryGetValue(codigoCta, out var ac) ? Math.Round(ac + sub, 2) : sub;
+        }
+
+        // Cuadre exacto entre base+IVA y totalBs
+        var baseEsperada = Math.Round(totalBs - ivaBs, 2, MidpointRounding.AwayFromZero);
+        if (gruposBase.Count > 0)
+        {
+            var difBase = Math.Round(baseEsperada - gruposBase.Values.Sum(), 2);
+            if (Math.Abs(difBase) >= 0.01m)
+                gruposBase[gruposBase.Keys.First()] = Math.Max(0.01m, Math.Round(gruposBase[gruposBase.Keys.First()] + difBase, 2));
+        }
+
+        var cuentasBase = new List<(CuentaContable Cuenta, decimal Monto)>();
+        foreach (var kvp in gruposBase.Where(k => k.Value > 0m))
+        {
+            var cta = await BuscarCuentaActivaAsync(nota.EmpresaId, kvp.Key, faltantes);
+            if (cta != null) cuentasBase.Add((cta, kvp.Value));
+        }
+
+        CuentaContable? cuentaIva = ivaBs > 0m
+            ? await BuscarCuentaActivaAsync(nota.EmpresaId, await ResolverCodigoCuentaAsync(nota.EmpresaId, "IVA_DEBITO", _mapping.IvaDebitoFiscal), faltantes)
+            : null;
+
+        var lineas = new List<AsientoDetalle>();
+
+        if (esNc)
+        {
+            // DEBE: Devoluciones/Descuentos propios + Pasivo Médicos (2.1.1.1.08) + IVA Débito
+            foreach (var (cta, m) in cuentasBase)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cta.Id, Debe = m, Haber = 0m, Referencia = nota.NumeroFactura });
+            if (cuentaIva != null && ivaBs > 0m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva.Id, Debe = ivaBs, Haber = 0m, Referencia = nota.NumeroFactura });
+
+            // HABER: Rebaja CxC Paciente + Rebaja CxC Cashea + Anticipo Generado + Reembolso por Pagar
+            var cxcPacBs = Math.Round(Math.Max(0m, rebajaCxcPacienteBs), 2);
+            var cxcCasBs = Math.Round(Math.Max(0m, rebajaCxcCasheaBs), 2);
+            var antBs = Math.Round(Math.Max(0m, anticipoGeneradoBs), 2);
+            var reemBs = Math.Round(Math.Max(0m, reembolsoBs), 2);
+
+            var sumaHaber = Math.Round(cxcPacBs + cxcCasBs + antBs + reemBs, 2);
+            if (Math.Abs(sumaHaber - totalBs) >= 0.01m)
+            {
+                var dif = Math.Round(totalBs - sumaHaber, 2);
+                if (cxcPacBs > 0m) cxcPacBs = Math.Max(0m, cxcPacBs + dif);
+                else if (antBs > 0m) antBs = Math.Max(0m, antBs + dif);
+                else if (reemBs > 0m) reemBs = Math.Max(0m, reemBs + dif);
+                else if (cxcCasBs > 0m) cxcCasBs = Math.Max(0m, cxcCasBs + dif);
+                else antBs = totalBs;
+            }
+
+            if (cxcPacBs > 0m)
+            {
+                var ctaCxc = await BuscarCuentaActivaAsync(nota.EmpresaId, await ResolverCodigoCuentaAsync(nota.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
+                if (ctaCxc != null) lineas.Add(new AsientoDetalle { CuentaContableId = ctaCxc.Id, Debe = 0m, Haber = cxcPacBs, Referencia = nota.NumeroFactura });
+            }
+            if (cxcCasBs > 0m)
+            {
+                var cfgCashea = await _context.CasheaConfigsEmpresa.AsNoTracking().FirstOrDefaultAsync(c => c.EmpresaId == nota.EmpresaId && c.Activa);
+                var codCas = cfgCashea?.CuentaCxcCasheaCodigo ?? "1.1.3.02";
+                var ctaCas = await _context.CuentasContables.AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.EmpresaId == nota.EmpresaId && c.CodigoCuenta == codCas && c.Activa && c.EsMovimiento)
+                    ?? await BuscarCuentaActivaAsync(nota.EmpresaId, await ResolverCodigoCuentaAsync(nota.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
+                if (ctaCas != null) lineas.Add(new AsientoDetalle { CuentaContableId = ctaCas.Id, Debe = 0m, Haber = cxcCasBs, Referencia = nota.NumeroFactura });
+            }
+            if (antBs > 0m)
+            {
+                var ctaAnt = await BuscarCuentaActivaAsync(nota.EmpresaId, await ResolverCodigoCuentaAsync(nota.EmpresaId, "ANTICIPOS_PACIENTES", _mapping.AnticiposPacientes), faltantes);
+                if (ctaAnt != null) lineas.Add(new AsientoDetalle { CuentaContableId = ctaAnt.Id, Debe = 0m, Haber = antBs, Referencia = nota.NumeroFactura });
+            }
+            if (reemBs > 0m)
+            {
+                var ctaReem = await BuscarCuentaActivaAsync(nota.EmpresaId, await ResolverCodigoCuentaAsync(nota.EmpresaId, "REEMBOLSOS_POR_PAGAR", _mapping.ReembolsosPorPagar), faltantes);
+                if (ctaReem != null) lineas.Add(new AsientoDetalle { CuentaContableId = ctaReem.Id, Debe = 0m, Haber = reemBs, Referencia = nota.NumeroFactura });
+            }
+        }
+        else
+        {
+            // ND: DEBE CxC Clientes | HABER Ingresos/Devoluciones + Pasivo Médicos + IVA Débito
+            var ctaCxc = await BuscarCuentaActivaAsync(nota.EmpresaId, await ResolverCodigoCuentaAsync(nota.EmpresaId, "CXC_CLIENTES", _mapping.CuentasPorCobrar), faltantes);
+            if (ctaCxc != null)
+                lineas.Add(new AsientoDetalle { CuentaContableId = ctaCxc.Id, Debe = totalBs, Haber = 0m, Referencia = nota.NumeroFactura });
+
+            foreach (var (cta, m) in cuentasBase)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cta.Id, Debe = 0m, Haber = m, Referencia = nota.NumeroFactura });
+            if (cuentaIva != null && ivaBs > 0m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva.Id, Debe = 0m, Haber = ivaBs, Referencia = nota.NumeroFactura });
+        }
+
+        if (faltantes.Count > 0)
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto para contabilizar la Nota de Ajuste.",
+                Advertencia = "Faltan cuentas activas de movimiento: " + string.Join(", ", faltantes.Distinct())
+            };
+
+        var periodo = await BuscarPeriodoAbiertoAsync(nota.EmpresaId, nota.FechaVenta);
+        var prefijo = esNc ? "NOTA DE CRÉDITO" : "NOTA DE DÉBITO";
+        var concepto = $"{prefijo} #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura} [{nota.TipoAjuste}] — {nota.MotivoAjuste}";
+
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = nota.EmpresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = nota.FechaVenta,
+            Concepto = concepto.Length > 500 ? concepto[..500] : concepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = lineas
+        });
+
+        nota.AsientoContableId = asiento.Id;
+        await _context.SaveChangesAsync();
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = asiento.TotalDebe,
+            TotalHaber = asiento.TotalHaber,
+            Mensaje = $"Comprobante contable de {prefijo} generado."
         };
     }
 

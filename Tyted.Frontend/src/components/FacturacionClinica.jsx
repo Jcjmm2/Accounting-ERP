@@ -1,6 +1,7 @@
 import { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import ArqueoCaja from './ArqueoCaja';
+import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
 import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
 import {
   formatearDocumentoVisual,
@@ -262,6 +263,7 @@ export default function FacturacionClinica() {
   const [ventasHistorial, setVentasHistorial] = useState([]);
   const [cargandoHistorial, setCargandoHistorial] = useState(false);
   const [busqHistorial, setBusqHistorial] = useState('');
+  const [modalNotaAjuste, setModalNotaAjuste] = useState(null);
 
   // --- Control de Caja (apertura/cierre y reportes en archivo separado ControlCaja.jsx) ---
   const [cajaAbierta, setCajaAbierta] = useState(false);
@@ -1499,7 +1501,7 @@ export default function FacturacionClinica() {
       }
       const data = await r.json();
       const lista = Array.isArray(data) ? data : (data?.$values || []);
-      lista.sort((a, b) => Number(b.id ?? 0) - Number(a.id ?? 0));
+      lista.sort((a, b) => Number(b.ventaId ?? b.id ?? 0) - Number(a.ventaId ?? a.id ?? 0));
       setVentasHistorial(lista);
     } catch {
       alert('Error de conexión al cargar el historial de facturación.');
@@ -2683,12 +2685,13 @@ export default function FacturacionClinica() {
                   <thead>
                     <tr style={{ color: C.mute, textAlign: 'left', borderBottom: '1px solid ' + C.border }}>
                       <th style={{ padding: '7px' }}>Fecha</th>
-                      <th style={{ padding: '7px' }}>Factura</th>
+                      <th style={{ padding: '7px' }}>Tipo / Estado</th>
+                      <th style={{ padding: '7px' }}>N° Documento</th>
                       <th style={{ padding: '7px' }}>Control</th>
                       <th style={{ padding: '7px' }}>Cliente / Paciente</th>
                       <th style={{ padding: '7px', textAlign: 'right' }}>Total USD</th>
                       <th style={{ padding: '7px', textAlign: 'right' }}>Total Bs.</th>
-                      <th style={{ padding: '7px', textAlign: 'center' }}>Reimprimir</th>
+                      <th style={{ padding: '7px', textAlign: 'center' }}>Acciones</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2696,51 +2699,113 @@ export default function FacturacionClinica() {
                       .filter((v) => {
                         const q = busqHistorial.trim().toLowerCase();
                         if (!q) return true;
-                        const txt = `${v.numeroFactura || ''} ${v.numeroControl || ''} ${v.cliente?.nombre || ''} ${v.cliente?.rif || ''} ${v.paciente || ''} ${v.cedulaHistoria || ''}`.toLowerCase();
+                        const txt = `${v.tipoDocumento || ''} ${v.estadoFiscal || ''} ${v.numeroFactura || ''} ${v.facturaOrigenNumero || ''} ${v.numeroControl || ''} ${v.cliente?.nombre || ''} ${v.cliente?.rif || ''} ${v.paciente || ''} ${v.cedulaHistoria || ''}`.toLowerCase();
                         return txt.includes(q);
                       })
                       .slice(0, 80)
                       .map((v) => {
                         const vid = v.id ?? v.ventaId;
+                        const tipoDoc = String(v.tipoDocumento || 'FAC').toUpperCase();
+                        const estadoFiscal = String(v.estadoFiscal || (v.isAnulada ? 'ANULADA_FISICA' : 'EMITIDA')).toUpperCase();
+                        const esFac = tipoDoc === 'FAC';
+                        const esNc = tipoDoc === 'NC';
+                        const esNd = tipoDoc === 'ND';
+                        const esAnulFisica = v.isAnulada || estadoFiscal === 'ANULADA_FISICA';
+                        const esAnulNc = esFac && estadoFiscal === 'ANULADA_NC';
+                        const esEmitidaFac = esFac && !esAnulFisica && !esAnulNc;
+                        const badgeDocBg = esNc ? '#7f1d1d' : (esNd ? '#1e3a8a' : '#0f766e');
+                        const badgeEstBg = esAnulFisica ? '#991b1b' : (esAnulNc ? '#92400e' : '#065f46');
                         return (
-                          <tr key={vid} style={{ borderTop: '1px solid ' + C.border, opacity: v.isAnulada ? 0.65 : 1 }}>
+                          <tr key={vid} style={{ borderTop: '1px solid ' + C.border, opacity: esAnulFisica ? 0.65 : 1 }}>
                             <td style={{ padding: '7px' }}>{new Date(v.fechaVenta).toLocaleDateString('es-VE')}</td>
+                            <td style={{ padding: '7px', whiteSpace: 'nowrap' }}>
+                              <span style={{ background: badgeDocBg, color: '#fff', padding: '2px 6px', borderRadius: '4px', fontSize: '0.67rem', fontWeight: 'bold', marginRight: '4px' }}>
+                                {tipoDoc}
+                              </span>
+                              <span style={{ background: badgeEstBg, color: '#e2e8f0', padding: '2px 6px', borderRadius: '4px', fontSize: '0.65rem' }}>
+                                {estadoFiscal}
+                              </span>
+                            </td>
                             <td style={{ padding: '7px', fontWeight: 'bold' }}>
                               {v.numeroFactura || '—'}
-                              {v.isAnulada && <span style={{ color: C.rojo, marginLeft: '5px', fontSize: '0.68rem' }}>(ANULADA)</span>}
+                              {(esNc || esNd) && v.facturaOrigenNumero && (
+                                <div style={{ fontSize: '0.67rem', color: C.ambar }}>Afecta Fact. #{v.facturaOrigenNumero}</div>
+                              )}
                             </td>
                             <td style={{ padding: '7px', fontFamily: 'monospace' }}>{v.numeroControl || 'DIGITAL'}</td>
                             <td style={{ padding: '7px' }}>
                               <div>{v.cliente?.nombre || '—'}</div>
                               {v.paciente && <div style={{ fontSize: '0.69rem', color: C.mute }}>Pac: {v.paciente} {v.cedulaHistoria ? `(${v.cedulaHistoria})` : ''}</div>}
                             </td>
-                            <td style={{ padding: '7px', textAlign: 'right', fontWeight: 'bold', color: C.verde }}>${fmt2(v.totalMonedaBase)}</td>
-                            <td style={{ padding: '7px', textAlign: 'right' }}>{fmtBs(v.totalMonedaExt)} Bs.</td>
+                            <td style={{ padding: '7px', textAlign: 'right', fontWeight: 'bold', color: esNc ? C.rojo : C.verde }}>
+                              {esNc ? '-' : ''}${fmt2(v.totalMonedaBase)}
+                            </td>
+                            <td style={{ padding: '7px', textAlign: 'right', color: esNc ? C.rojo : C.text }}>
+                              {esNc ? '-' : ''}{fmtBs(v.totalMonedaExt)} Bs.
+                            </td>
                             <td style={{ padding: '7px', textAlign: 'center', whiteSpace: 'nowrap' }}>
                               <button
                                 type="button"
                                 disabled={Boolean(imprimiendoDoc)}
                                 onClick={() => imprimirDocumentoClinicoSeguro(vid, 'factura')}
-                                style={{ ...bEstilo(C.panel2), color: C.text, border: '1px solid ' + C.border, padding: '4px 8px', fontSize: '0.71rem', marginRight: '5px' }}
-                                title="Reimprimir Factura Fiscal (con snapshot histórico)"
+                                style={{ ...bEstilo(C.panel2), color: C.text, border: '1px solid ' + C.border, padding: '4px 7px', fontSize: '0.7rem', marginRight: '4px' }}
+                                title={`Reimprimir ${esFac ? 'Factura Fiscal' : tipoDoc}`}
                               >
-                                {imprimiendoDoc === `${vid}:factura` ? '⏳' : '🖨️ Factura'}
+                                {imprimiendoDoc === `${vid}:factura` ? '⏳' : (esFac ? '🖨️ Factura' : `🖨️ ${tipoDoc}`)}
                               </button>
                               <button
                                 type="button"
                                 disabled={Boolean(imprimiendoDoc)}
                                 onClick={() => imprimirDocumentoClinicoSeguro(vid, 'anexo')}
-                                style={{ ...bEstilo(C.azul), padding: '4px 8px', fontSize: '0.71rem' }}
+                                style={{ ...bEstilo(C.azul), padding: '4px 7px', fontSize: '0.7rem', marginRight: '4px' }}
                                 title="Imprimir Anexo No Fiscal Detallado"
                               >
                                 {imprimiendoDoc === `${vid}:anexo` ? '⏳' : '📄 Anexo'}
                               </button>
+                              {esEmitidaFac && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setModalNotaAjuste({ modo: 'NC', venta: v })}
+                                    style={{ ...bEstilo(C.ambar), padding: '4px 7px', fontSize: '0.7rem', marginRight: '4px' }}
+                                    title="Emitir Nota de Crédito (Anulación total/parcial o Descuento)"
+                                  >
+                                    ➖ NC
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setModalNotaAjuste({ modo: 'ND', venta: v })}
+                                    style={{ ...bEstilo(C.morado), padding: '4px 7px', fontSize: '0.7rem', marginRight: '4px' }}
+                                    title="Emitir Nota de Débito (Cargo adicional / Reverso NC)"
+                                  >
+                                    ➕ ND
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setModalNotaAjuste({ modo: 'ANULAR_FISICA', venta: v })}
+                                    style={{ ...bEstilo(C.rojo), padding: '4px 7px', fontSize: '0.7rem' }}
+                                    title="Anulación Física sin NC (solo si el papel no salió de clínica + clave supervisor)"
+                                  >
+                                    🚫 Anular
+                                  </button>
+                                </>
+                              )}
+                              {esAnulNc && (
+                                <button
+                                  type="button"
+                                  onClick={() => setModalNotaAjuste({ modo: 'ND', venta: v })}
+                                  style={{ ...bEstilo(C.morado), padding: '4px 7px', fontSize: '0.7rem' }}
+                                  title="Emitir Nota de Débito para revertir una NC errónea"
+                                >
+                                  ↩️ ND Reverso
+                                </button>
+                              )}
                             </td>
                           </tr>
                         );
                       })}
                     {ventasHistorial.length === 0 && (
-                      <tr><td colSpan="7" style={{ textAlign: 'center', padding: '20px', color: C.dim }}>Sin facturas registradas aún.</td></tr>
+                      <tr><td colSpan="8" style={{ textAlign: 'center', padding: '20px', color: C.dim }}>Sin facturas registradas aún.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -2749,6 +2814,34 @@ export default function FacturacionClinica() {
             <button onClick={() => setMostrarHistorial(false)} style={{ width: '100%', background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', cursor: 'pointer' }}>Cerrar</button>
           </div>
         </div>
+      )}
+
+      {/* MODAL NOTA DE CRÉDITO / DÉBITO / ANULACIÓN FÍSICA */}
+      {modalNotaAjuste && (
+        <ModalNotasYAnulacion
+          abierto={Boolean(modalNotaAjuste)}
+          modo={modalNotaAjuste.modo}
+          venta={modalNotaAjuste.venta}
+          empresaId={empresaId}
+          API_URL={API_URL}
+          headers={headers}
+          modoEmision={modoEmision}
+          numeroControlInicial={numeroControlInicial}
+          tasaActualBcv={tasa}
+          esSupervisor={esSupervisor}
+          productos={productos}
+          medicos={medicos}
+          onClose={() => setModalNotaAjuste(null)}
+          onCompletado={async (res) => {
+            if (res?.controlUsado && modoEmision === 'FORMA_LIBRE') {
+              setUltimoControlEmitido(res.controlUsado);
+              setNumeroControlInicial(incrementarControl(res.controlUsado, 1));
+              setControlConfirmado(false);
+            }
+            setModalNotaAjuste(null);
+            await abrirHistorialPOS();
+          }}
+        />
       )}
 
       {/* MODAL ARQUEO Y CONTROL DE CAJA (componente unificado) */}

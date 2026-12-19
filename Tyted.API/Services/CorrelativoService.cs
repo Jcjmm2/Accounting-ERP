@@ -12,10 +12,22 @@ namespace Tyted.API.Services
             _context = context;
         }
 
-        public async Task<string> GenerarSiguienteNumeroVenta(int empresaId, string? origen = null)
+        public Task<string> GenerarSiguienteNumeroVenta(int empresaId, string? origen = null)
+            => GenerarSiguienteNumeroDocumento(empresaId, "FAC", origen);
+
+        public async Task<string> GenerarSiguienteNumeroDocumento(
+            int empresaId,
+            string tipoDocumento = "FAC",
+            string? origen = null)
         {
+            var tipoNorm = string.IsNullOrWhiteSpace(tipoDocumento)
+                ? "FAC"
+                : tipoDocumento.Trim().ToUpperInvariant();
+
             var query = _context.Ventas
-                .Where(v => v.EmpresaId == empresaId);
+                .Where(v => v.EmpresaId == empresaId
+                    && (v.TipoDocumento == tipoNorm
+                        || (tipoNorm == "FAC" && (v.TipoDocumento == null || v.TipoDocumento == ""))));
 
             if (!string.IsNullOrWhiteSpace(origen))
                 query = query.Where(v => v.Origen == origen);

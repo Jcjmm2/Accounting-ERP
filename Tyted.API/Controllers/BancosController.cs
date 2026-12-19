@@ -1215,13 +1215,15 @@ namespace Tyted.API.Controllers
                 var zelleEquivBs = SumExt("ZELLE");
                 var anticipoAplicado = Math.Round(v.TotalAplicadoAnticiposVES, 2);
 
+                var esNc = string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase);
+                var signo = esNc ? -1m : 1m;
                 var recibidoHoy = Math.Round(transferencia + pagoMovil + efectivoBs + debitoPos + cashEquivBs + zelleEquivBs, 2);
-                var facturadoBs = v.TotalMonedaExt > 0m
-                    ? Math.Round(v.TotalMonedaExt, 2)
-                    : Math.Round(v.TotalMonedaBase * tasaV, 2);
+                var facturadoBs = Math.Round(signo * (v.TotalMonedaExt > 0m
+                    ? v.TotalMonedaExt
+                    : v.TotalMonedaBase * tasaV), 2);
 
                 var cxcBs = 0m;
-                if (v.EsCredito || v.EsVentaMixta || v.EsVentaCashea)
+                if (!esNc && (v.EsCredito || v.EsVentaMixta || v.EsVentaCashea))
                     cxcBs = Math.Max(0m, Math.Round(facturadoBs - recibidoHoy - anticipoAplicado, 2));
 
                 var difBs = Math.Round(facturadoBs - recibidoHoy, 2);
@@ -1432,6 +1434,7 @@ namespace Tyted.API.Controllers
                 totalFacturadoBs - totalRecibidoBs - saldoEnviadoACxCBs - anticiposAplicadosHoyBs + anticiposRecibidosHoyBs, 2);
 
             var controles = ventas.Where(v => !string.IsNullOrWhiteSpace(v.NumeroControl)).Select(v => v.NumeroControl!).ToList();
+            var facturasSolo = ventas.Where(v => string.IsNullOrWhiteSpace(v.TipoDocumento) || v.TipoDocumento == "FAC").ToList();
 
             return Ok(new
             {
@@ -1451,12 +1454,12 @@ namespace Tyted.API.Controllers
                 cuadroBancos,
                 correlativos = new
                 {
-                    facturaInicial = ventas.FirstOrDefault()?.NumeroFactura,
-                    facturaFinal = ventas.LastOrDefault()?.NumeroFactura,
+                    facturaInicial = facturasSolo.FirstOrDefault()?.NumeroFactura,
+                    facturaFinal = facturasSolo.LastOrDefault()?.NumeroFactura,
                     controlInicial = controles.FirstOrDefault(),
                     controlFinal = controles.LastOrDefault(),
-                    cantidadEmitidas = ventasVigentes.Count,
-                    cantidadAnuladas = ventas.Count(v => v.IsAnulada)
+                    cantidadEmitidas = facturasSolo.Count(v => !v.IsAnulada),
+                    cantidadAnuladas = facturasSolo.Count(v => v.IsAnulada)
                 }
             });
         }

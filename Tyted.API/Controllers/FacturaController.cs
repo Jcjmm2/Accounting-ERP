@@ -56,6 +56,9 @@ namespace Tyted.API.Controllers
                 Factura = new
                 {
                     venta.VentaId,
+                    venta.TipoDocumento,
+                    venta.EstadoFiscal,
+                    venta.FacturaOrigenId,
                     venta.NumeroFactura,
                     Fecha = venta.FechaVenta,
                     // Usamos la relación para obtener datos del cliente de forma segura
@@ -105,11 +108,14 @@ namespace Tyted.API.Controllers
                 .OrderByDescending(v => v.FechaVenta)
                 .Select(v => new {
                     v.VentaId,
+                    v.TipoDocumento,
+                    v.EstadoFiscal,
+                    v.FacturaOrigenId,
                     v.NumeroFactura,
                     Fecha = v.FechaVenta,
                     // Acceso corregido mediante la relación configurada en el modelo
                     Cliente = v.Cliente != null ? v.Cliente.Nombre : "Cliente General",
-                    MontoTotalUSD = v.TotalMonedaBase,
+                    MontoTotalUSD = v.TipoDocumento == "NC" ? -v.TotalMonedaBase : v.TotalMonedaBase,
                     v.MetodoPago,
                     v.IsAnulada,
                     Articulos = v.Detalles.Count()

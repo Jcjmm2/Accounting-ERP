@@ -197,16 +197,15 @@ namespace Tyted.API.Services
                 // If no ADMIN_SEED_PASSWORD is provided, do not create a default admin user.
             }
 
-            // 6. CONCEPTOS DE OPERACIÓN por empresa (puente UI ↔ plan de cuentas):
-            //    gastos, ingresos y compras fiscales se contabilizan contra la
-            //    cuenta asociada al concepto seleccionado (semilla idempotente).
-            SembrarConceptosOperacionales(context);
-            // Cuentas base de retenciones (ISLR/IVA) y pagos: sin ellas el
-            // motor respondería «plan de cuentas incompleto».
             AsegurarCuentasRetenciones(context);
             AsegurarCuentaInventario(context);
             AsegurarCuentaHonorariosMedicos(context);
             AsegurarCuentasTesoreria(context);
+            AsegurarCuentaDevolucionesVentas(context);
+            // 6. CONCEPTOS DE OPERACIÓN por empresa (puente UI ↔ plan de cuentas):
+            //    gastos, ingresos y compras fiscales se contabilizan contra la
+            //    cuenta asociada al concepto seleccionado (semilla idempotente).
+            SembrarConceptosOperacionales(context);
 
             context.SaveChanges();
         }
@@ -461,8 +460,11 @@ namespace Tyted.API.Services
             var cuentasBase = new (string Codigo, string Nombre, string Tipo, string Naturaleza)[]
             {
                 ("2.1.4.01", "Anticipos de Pacientes / Clientes", "Pasivo", "C"),
+                ("2.1.4.02", "Reembolsos a Pacientes por Pagar", "Pasivo", "C"),
                 ("1.1.4.02", "Anticipo ISLR Retenido POS por Compensar", "Activo", "D"),
-                ("1.1.5.03", "IVA Retenido por Clientes / Anticipo IVA Retenido", "Activo", "D")
+                ("1.1.5.03", "IVA Retenido por Clientes / Anticipo IVA Retenido", "Activo", "D"),
+                ("4.2.1.01", "Ganancia en Diferencial Cambiario", "Ingreso", "C"),
+                ("5.2.1.01", "Pérdida en Diferencial Cambiario", "Gasto", "D")
             };
 
             foreach (var empresaId in context.Empresa.Select(e => e.Id).ToList())
@@ -497,6 +499,50 @@ namespace Tyted.API.Services
             }
         }
 
+        private static void AsegurarCuentaDevolucionesVentas(TytedContext context)
+        {
+            var empresas = context.Empresa
+                .Select(e => new { e.Id, e.TipoPerfil })
+                .ToList();
+
+            foreach (var emp in empresas)
+            {
+                if (!context.CuentasContables.Any(c => c.EmpresaId == emp.Id))
+                    continue;
+
+                var existente = context.CuentasContables
+                    .FirstOrDefault(c => c.EmpresaId == emp.Id && c.CodigoCuenta == "4.1.9.01");
+                if (existente != null)
+                {
+                    existente.Activa = true;
+                    existente.EsMovimiento = true;
+                    continue;
+                }
+
+                var padre = context.CuentasContables
+                    .FirstOrDefault(c => c.EmpresaId == emp.Id && c.CodigoCuenta == "4.1");
+                var nombreCuenta = string.Equals(emp.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase)
+                    ? "Devoluciones y Descuentos en Servicios Clínicos"
+                    : "Devoluciones y Descuentos en Ventas";
+
+                context.CuentasContables.Add(new CuentaContable
+                {
+                    EmpresaId = emp.Id,
+                    CodigoCuenta = "4.1.9.01",
+                    NombreCuenta = nombreCuenta,
+                    TipoCuenta = "Ingreso",
+                    Naturaleza = "D",
+                    EsMovimiento = true,
+                    Nivel = 4,
+                    PadreCuentaId = padre?.Id,
+                    AceptaTerceros = false,
+                    AceptaCentroCosto = true,
+                    Activa = true
+                });
+                context.SaveChanges();
+            }
+        }
+
         private static void SembrarConceptosOperacionales(TytedContext context)
         {
             var clavesSistema = new (string Nombre, string Cuenta)[]
@@ -506,6 +552,10 @@ namespace Tyted.API.Services
                 ("IVA_DEBITO", "1.1.5.01"),
                 ("IVA_CREDITO", "1.1.5.02"),
                 ("INGRESOS_VENTAS", "4.1.1"),
+                ("DEVOLUCIONES_DESCUENTOS_VENTAS", "4.1.9.01"),
+                ("REEMBOLSOS_POR_PAGAR", "2.1.4.02"),
+                ("DIFERENCIAL_CAMBIARIO_GANANCIA", "4.2.1.01"),
+                ("DIFERENCIAL_CAMBIARIO_PERDIDA", "5.2.1.01"),
                 ("COMPRAS", "5.1.1"),
                 ("INVENTARIO", "1.1.2.01"),
                 ("GASTOS", "5.1.2"),

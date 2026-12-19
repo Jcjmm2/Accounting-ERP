@@ -143,9 +143,12 @@ namespace Tyted.API.Services
 
                         foreach (var v in ventas)
                         {
-                            table.Cell().Text(v.NumeroFactura);
-                            table.Cell().Text($"${v.TotalMonedaBase:N2}");
-                            table.Cell().Text($"{v.TotalMonedaExt:N2} Bs.");
+                            var esNc = string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase);
+                            var signo = esNc ? -1m : 1m;
+                            var pref = string.IsNullOrWhiteSpace(v.TipoDocumento) || v.TipoDocumento == "FAC" ? "" : $"[{v.TipoDocumento}] ";
+                            table.Cell().Text($"{pref}{v.NumeroFactura}");
+                            table.Cell().Text($"${(signo * v.TotalMonedaBase):N2}");
+                            table.Cell().Text($"{(signo * v.TotalMonedaExt):N2} Bs.");
                         }
                     });
 

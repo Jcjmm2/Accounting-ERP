@@ -58,7 +58,11 @@ namespace Tyted.API.Services
         {
             var ventas = await _context.Ventas
                 .AsNoTracking()
-                .Where(v => v.EmpresaId == empresaId && v.ClienteId == clienteId && !v.IsAnulada)
+                .Where(v => v.EmpresaId == empresaId
+                    && v.ClienteId == clienteId
+                    && !v.IsAnulada
+                    && (v.TipoDocumento == "FAC" || string.IsNullOrEmpty(v.TipoDocumento))
+                    && v.EstadoFiscal != "ANULADA_NC")
                 .OrderByDescending(v => v.FechaVenta)
                 .ThenByDescending(v => v.VentaId)
                 .Take(200)
