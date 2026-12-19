@@ -13,6 +13,8 @@ namespace Tyted.API.Data
         public DbSet<UnidadMedida> UnidadesMedida { get; set; } = default!;
         public DbSet<ProductosUnidad> ProductosUnidad { get; set; } = default!;
         public DbSet<TasaDeCambio> TasaDeCambio { get; set; } = default!; // IMPORTANTE
+        public DbSet<TasaBcvConsultaCache> TasasBcvConsultasCache { get; set; } = default!;
+        public DbSet<ConfirmacionTasaDiaria> ConfirmacionesTasasDiarias { get; set; } = default!;
         public DbSet<Compra> Compras { get; set; } = null!;
         public DbSet<CompraDetalle> ComprasDetalle { get; set; } = null!;
         public DbSet<Categoria> Categorias { get; set; } = default!;
@@ -611,6 +613,20 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                     .WithMany()
                     .HasForeignKey(d => d.VentaId)
                     .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<TasaBcvConsultaCache>(entity =>
+            {
+                entity.HasIndex(c => new { c.FechaTrabajoVen, c.FechaConsultaUtc });
+            });
+
+            modelBuilder.Entity<ConfirmacionTasaDiaria>(entity =>
+            {
+                entity.HasIndex(c => new { c.EmpresaId, c.FechaTrabajo }).IsUnique();
+                entity.HasOne(c => c.Empresa)
+                    .WithMany()
+                    .HasForeignKey(c => c.EmpresaId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
             // 3. CONFIGURACIÓN DE RELACIONES Y SEEDING (Omitido para brevedad, mantener igual)

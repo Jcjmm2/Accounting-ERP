@@ -1042,6 +1042,57 @@ namespace Tyted.API.Migrations
                     b.ToTable("ConciliacionesDetalles");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.ConfirmacionTasaDiaria", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("FechaConfirmacionUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("FechaTrabajo")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("FechaValorBcv")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Observacion")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("OrigenConfirmacion")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<int?>("TasaDeCambioId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("UsuarioResponsable")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<decimal>("ValorTasaConfirmada")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId", "FechaTrabajo")
+                        .IsUnique();
+
+                    b.ToTable("ConfirmacionesTasasDiarias");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.CuentaBancaria", b =>
                 {
                     b.Property<int>("Id")
@@ -3500,6 +3551,48 @@ namespace Tyted.API.Migrations
                     b.ToTable("RetencionesIvaRecibidasDetalles");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.TasaBcvConsultaCache", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("DetalleError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<bool>("Exitosa")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("FechaConsultaUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("FechaTrabajoVen")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("FechaValorBcv")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Fuente")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<decimal>("ValorBcv")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FechaTrabajoVen", "FechaConsultaUtc");
+
+                    b.ToTable("TasasBcvConsultasCache");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.TasaDeCambio", b =>
                 {
                     b.Property<int>("IdTasa")
@@ -4224,6 +4317,17 @@ namespace Tyted.API.Migrations
                     b.Navigation("ExtractoBancarioLinea");
 
                     b.Navigation("MovimientoBancario");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.ConfirmacionTasaDiaria", b =>
+                {
+                    b.HasOne("Tyted.API.Models.Empresa", "Empresa")
+                        .WithMany()
+                        .HasForeignKey("EmpresaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Empresa");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.CuentaBancaria", b =>
