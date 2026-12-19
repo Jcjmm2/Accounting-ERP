@@ -31,7 +31,7 @@ const obtenerRangoTrimestreActual = () => {
 };
 
 const TasaDeCambio = () => {
-    const { API_URL, setTasa, empresaActiva } = useContext(ConfigContext);
+    const { API_URL, setTasa, empresaActiva, user } = useContext(ConfigContext);
     const getAuthHeaders = () => ({
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${localStorage.getItem("token")}`
@@ -160,7 +160,13 @@ const TasaDeCambio = () => {
             // La base del factor es USDT si está presente; si el usuario sólo
             // registra la tasa BCV (contador independiente), el factor es 1.00.
             const base = valUSDT > 0 ? valUSDT : null;
-            const empresaId = Number(empresaActiva?.id ?? 1);
+            const empresaId = Number(empresaActiva?.id ?? 0);
+            if (empresaId <= 0) {
+                alert("⚠️ Seleccione una empresa válida antes de guardar tasas.");
+                return;
+            }
+            const usuarioActual = user?.username || 'SISTEMA';
+            const esClinica = String(empresaActiva?.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA';
 
             for (const t of tasas) {
                 const factor = base ? (t.valor / base).toFixed(6) : "1";
@@ -174,18 +180,22 @@ const TasaDeCambio = () => {
                         monedaOrigen: "USD",
                         monedaDestino: "VES",
                         factorSugerido: Number(factor),
-                        usuario: "Admin_POS"
+                        usuario: usuarioActual
                     })
                 });
                 if (!res.ok) throw new Error(await extraerErrorHttp(res, `Error guardando ${t.nombre}`));
             }
 
-            // La tasa global del menú lateral se actualiza con la base USDT o, si ésta
-            // no existe (contador que solo usa BCV), con la BCV/efectivo.
-            const tasaActivaGlobal = base || valBCV || valEfectivo;
+            // En ERP_CLINICA prioriza valBCV (4 decimales); en otros perfiles mantiene base || valBCV || valEfectivo
+            const tasaActivaGlobal = esClinica
+                ? (valBCV > 0 ? Number(valBCV.toFixed(4)) : (base || valEfectivo))
+                : (base || valBCV || valEfectivo);
             if (tasaActivaGlobal) {
                 setTasa(tasaActivaGlobal);
                 localStorage.setItem("tyted_tasa_activa", String(tasaActivaGlobal));
+            }
+            if (esClinica && valBCV > 0) {
+                window.dispatchEvent(new CustomEvent('tyted-tasa-dia-actualizada'));
             }
 
             const resumen = tasas

@@ -3,6 +3,7 @@ import Login from './components/Login';
 import POS from './components/POS';
 import FacturacionClinica from './components/FacturacionClinica';
 import TasaDeCambio from './components/TasaDeCambio';
+import ModalConfirmarTasaDia from './components/Tasa/ModalConfirmarTasaDia';
 import { ConfigContext } from './Context/ConfigContext';
 import './App.css';
 
@@ -763,6 +764,7 @@ function App() {
         className="main-content"
         key={`ctx-${empresaActiva?.id ?? 'x'}-${periodoActivo?.id ?? 'x'}`}
       >
+        <ModalConfirmarTasaDia />
         {renderVista()}
       </main>
     </div>

@@ -153,8 +153,10 @@ builder.Services.AddScoped<CasheaService>();
 builder.Services.AddScoped<CasheaExcelParserService>();
 // Captura automática de tasas oficiales del BCV (leer en backend, no en el navegador)
 builder.Services.AddScoped<BcvTasaService>();
+builder.Services.AddScoped<IBcvVigenteProvider, BcvVigenteLiveService>();
 builder.Services.AddScoped<HistoriaClinicaService>();
 builder.Services.AddHostedService<BcvTasaBackgroundService>();
+builder.Services.AddHostedService<BcvSyncBackgroundService>();
 
 // =========================================================================
 // 4. CONFIGURACIÓN CORS (Actualizada)

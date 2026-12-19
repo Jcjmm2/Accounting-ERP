@@ -3,9 +3,11 @@ using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Models;
+using System.Security.Claims;
 using System.Text.Json.Serialization;
 using System.Globalization;
 using System.Net.Http.Json;
+using Tyted.API.Helpers;
 using Tyted.API.Services;
 
 namespace Tyted.API.Controllers
@@ -19,23 +21,29 @@ namespace Tyted.API.Controllers
         private readonly TytedContext _context;
         private readonly BcvTasaService _bcv;
         private readonly EmpresaAccessService _access;
+        private readonly IBcvVigenteProvider _bcvLive;
 
         public TasaDeCambioController(
             TytedContext context,
             BcvTasaService bcvService,
-            EmpresaAccessService access)
+            EmpresaAccessService access,
+            IBcvVigenteProvider? bcvLive = null)
         {
             _context = context;
             _bcv = bcvService;
             _access = access;
+            _bcvLive = bcvLive ?? new BcvVigenteLiveService(context);
         }
 
-        private DateTime GetVenezuelaTime()
+        private static DateTime GetVenezuelaTime() => FechaVenezuelaHelper.AhoraVenezuela();
+
+        private string ObtenerUsuarioJwt()
         {
-            TimeZoneInfo tz;
-            try { tz = TimeZoneInfo.FindSystemTimeZoneById("Venezuela Standard Time"); }
-            catch { tz = TimeZoneInfo.FindSystemTimeZoneById("America/Caracas"); }
-            return TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz);
+            return User?.Identity?.Name
+                ?? User?.FindFirst(ClaimTypes.Name)?.Value
+                ?? User?.FindFirst("unique_name")?.Value
+                ?? User?.FindFirst("username")?.Value
+                ?? "Sistema";
         }
 
         [HttpGet]
@@ -92,35 +100,95 @@ namespace Tyted.API.Controllers
                 }
             }
 
-            var nuevaTasa = new TasaDeCambio
-            {
-                Tasa = Math.Round(modelo.ValorTasa, 4),
-                // Factor de conversión: valor explícito del frontend nuevo o, en su
-                // defecto, la propia tasa (compatibilidad). Ya NO se guarda el factor
-                // en MonedaOrigen.
-                FactorSugerido = modelo.FactorSugerido ?? modelo.ValorTasa,
-                FechaVigencia = modelo.FechaVigencia ?? GetVenezuelaTime(),
-                NombreTasa = nombreTasa,
-                MonedaOrigen = "USD",
-                MonedaDestino = modelo.MonedaDestino ?? "VES",
-                UsuarioRegistro = User.Identity?.Name ?? "Usuario",
-                FechaRegistro = DateTime.UtcNow,
-                EmpresaId = modelo.EmpresaId
-            };
+            var usuarioJwt = ObtenerUsuarioJwt();
+            var valorRedondeado = Math.Round(modelo.ValorTasa, 4, MidpointRounding.AwayFromZero);
+            var hoyVzlaDate = GetVenezuelaTime().Date;
 
-            _context.TasaDeCambio.Add(nuevaTasa);
-            await _context.SaveChangesAsync();
-
-            // Solo sincronizamos el inventario completo si la tasa es la base USDT
-            if (nuevaTasa.NombreTasa.ToUpper() == "USDT")
+            TasaDeCambio? tasaGuardada = null;
+            if (fechaVig == hoyVzlaDate)
             {
-                await SincronizarPreciosVes(nuevaTasa.Tasa, nuevaTasa.EmpresaId.Value);
+                tasaGuardada = await _context.TasaDeCambio.FirstOrDefaultAsync(t =>
+                    t.NombreTasa == nombreTasa
+                    && t.EmpresaId == modelo.EmpresaId
+                    && t.FechaVigencia.Date == fechaVig);
             }
 
-            return Ok(new { 
-                valor = nuevaTasa.Tasa, 
-                nombre = nuevaTasa.NombreTasa,
-                origen = nuevaTasa.MonedaOrigen 
+            if (tasaGuardada != null)
+            {
+                tasaGuardada.Tasa = valorRedondeado;
+                tasaGuardada.FactorSugerido = modelo.FactorSugerido ?? valorRedondeado;
+                tasaGuardada.MonedaDestino = modelo.MonedaDestino ?? tasaGuardada.MonedaDestino;
+                tasaGuardada.UsuarioRegistro = usuarioJwt;
+                tasaGuardada.FechaRegistro = DateTime.UtcNow;
+            }
+            else
+            {
+                tasaGuardada = new TasaDeCambio
+                {
+                    Tasa = valorRedondeado,
+                    FactorSugerido = modelo.FactorSugerido ?? valorRedondeado,
+                    FechaVigencia = modelo.FechaVigencia ?? GetVenezuelaTime(),
+                    NombreTasa = nombreTasa,
+                    MonedaOrigen = "USD",
+                    MonedaDestino = modelo.MonedaDestino ?? "VES",
+                    UsuarioRegistro = usuarioJwt,
+                    FechaRegistro = DateTime.UtcNow,
+                    EmpresaId = modelo.EmpresaId
+                };
+                _context.TasaDeCambio.Add(tasaGuardada);
+            }
+
+            await _context.SaveChangesAsync();
+
+            // Sincroniza ConfirmacionTasaDiaria cuando se guarda BCV de hoy en ERP_CLINICA
+            if (modelo.EmpresaId.HasValue
+                && string.Equals(nombreTasa, "BCV", StringComparison.OrdinalIgnoreCase)
+                && fechaVig == hoyVzlaDate)
+            {
+                var empresa = await _context.Empresa.AsNoTracking()
+                    .FirstOrDefaultAsync(e => e.Id == modelo.EmpresaId.Value);
+                if (empresa != null && string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+                {
+                    var hoyStr = FechaVenezuelaHelper.HoyVenezuelaString();
+                    var confHoy = await _context.ConfirmacionesTasasDiarias
+                        .FirstOrDefaultAsync(c => c.EmpresaId == modelo.EmpresaId.Value && c.FechaTrabajo == hoyStr);
+                    if (confHoy == null)
+                    {
+                        _context.ConfirmacionesTasasDiarias.Add(new ConfirmacionTasaDiaria
+                        {
+                            EmpresaId = modelo.EmpresaId.Value,
+                            FechaTrabajo = hoyStr,
+                            ValorTasaConfirmada = valorRedondeado,
+                            OrigenConfirmacion = "MANUAL_4D",
+                            UsuarioResponsable = usuarioJwt,
+                            FechaConfirmacionUtc = DateTime.UtcNow,
+                            TasaDeCambioId = tasaGuardada.IdTasa,
+                            Observacion = "Registrada desde módulo Tasa de Cambio"
+                        });
+                    }
+                    else
+                    {
+                        confHoy.ValorTasaConfirmada = valorRedondeado;
+                        confHoy.OrigenConfirmacion = "MANUAL_4D";
+                        confHoy.UsuarioResponsable = usuarioJwt;
+                        confHoy.FechaConfirmacionUtc = DateTime.UtcNow;
+                        confHoy.TasaDeCambioId = tasaGuardada.IdTasa;
+                    }
+                    await _context.SaveChangesAsync();
+                }
+            }
+
+            // Solo sincronizamos el inventario completo si la tasa es la base USDT
+            if (tasaGuardada.NombreTasa.ToUpper() == "USDT" && tasaGuardada.EmpresaId.HasValue)
+            {
+                await SincronizarPreciosVes(tasaGuardada.Tasa, tasaGuardada.EmpresaId.Value);
+            }
+
+            return Ok(new
+            {
+                valor = tasaGuardada.Tasa,
+                nombre = tasaGuardada.NombreTasa,
+                origen = tasaGuardada.MonedaOrigen
             });
         }
 
@@ -131,6 +199,21 @@ namespace Tyted.API.Controllers
             if (empresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
             await _access.ValidarAccesoAsync(User, empresaId);
+
+            var hoyStr = FechaVenezuelaHelper.HoyVenezuelaString();
+            var confHoy = await _context.ConfirmacionesTasasDiarias
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.EmpresaId == empresaId && c.FechaTrabajo == hoyStr);
+            if (confHoy != null && confHoy.ValorTasaConfirmada > 0)
+            {
+                return Ok(new
+                {
+                    valor = confHoy.ValorTasaConfirmada,
+                    fecha = confHoy.FechaConfirmacionUtc,
+                    origenConfirmacion = confHoy.OrigenConfirmacion
+                });
+            }
+
             // Tasa global de arranque: último registro activo de la empresa (o global)
             // entre BCV y USDT, ordenado por FechaVigencia/Id desc. Ya no restringe a
             // USDT, para que la tasa BCV guardada no se pierda al recargar la app.
@@ -150,105 +233,369 @@ namespace Tyted.API.Controllers
             return Ok(new { valor = tasaActual.Tasa, fecha = tasaActual.FechaVigencia });
         }
 
-        [HttpGet("bcv-vigente")]
-        [AllowAnonymous]
-        public async Task<IActionResult> GetBcvVigente()
+        [HttpGet("estado-dia")]
+        [Authorize]
+        public async Task<IActionResult> GetEstadoDia([FromQuery] int empresaId)
         {
-            string? errorBcvDirecto = null;
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoAsync(User, empresaId);
 
-            // 1. Consulta directa al portal oficial del BCV (sorteando certificado
-            //    SSL incompleto en Linux y enviando un User-Agent estándar)
-            try
-            {
-                using var handler = new HttpClientHandler
-                {
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                };
-                using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-                http.DefaultRequestHeaders.UserAgent.ParseAdd(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            var empresa = await _context.Empresa.AsNoTracking().FirstOrDefaultAsync(e => e.Id == empresaId);
+            if (empresa == null)
+                return NotFound(new { message = "Empresa no encontrada." });
 
-                var html = await http.GetStringAsync("https://www.bcv.org.ve/");
-                var matchValor = System.Text.RegularExpressions.Regex.Match(
-                    html,
-                    @"id=""dolar""[\s\S]*?<strong>\s*([0-9.,]+)\s*</strong>",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+                return Ok(new { aplicaControlDiario = false, requiereConfirmacion = false });
 
-                if (matchValor.Success)
-                {
-                    var raw = matchValor.Groups[1].Value.Trim().Replace(".", "").Replace(",", ".");
-                    if (decimal.TryParse(raw, System.Globalization.NumberStyles.Any,
-                        System.Globalization.CultureInfo.InvariantCulture, out var valorBcv) && valorBcv > 0)
-                    {
-                        var matchFecha = System.Text.RegularExpressions.Regex.Match(
-                            html,
-                            @"class=""date-display-single""[^>]*>([^<]+)<",
-                            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                        var fechaTexto = matchFecha.Success
-                            ? System.Net.WebUtility.HtmlDecode(matchFecha.Groups[1].Value).Trim()
-                            : DateTime.UtcNow.AddHours(-4).ToString("dd/MM/yyyy");
+            var hoyVen = FechaVenezuelaHelper.HoyVenezuela();
+            var hoyStr = hoyVen.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-                        return Ok(new
-                        {
-                            fechaValor = fechaTexto,
-                            valor = Math.Round(valorBcv, 4),
-                            fuente = "BCV Oficial"
-                        });
-                    }
-                }
-                errorBcvDirecto = "HTML descargado pero no coincidió el selector id=\"dolar\".";
-            }
-            catch (Exception ex)
-            {
-                errorBcvDirecto = ex.InnerException?.Message ?? ex.Message;
-            }
+            var confHoy = await _context.ConfirmacionesTasasDiarias
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.EmpresaId == empresaId && c.FechaTrabajo == hoyStr);
 
-            // 2. Respaldo automático si bcv.org.ve no responde o bloquea la IP del VPS
-            try
-            {
-                using var httpBackup = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-                var json = await httpBackup.GetFromJsonAsync<System.Text.Json.JsonElement>(
-                    "https://ve.dolarapi.com/v1/dolares/oficial");
-
-                if (json.TryGetProperty("promedio", out var promProp))
-                {
-                    decimal valorBackup = promProp.ValueKind == System.Text.Json.JsonValueKind.Number
-                        ? promProp.GetDecimal()
-                        : decimal.TryParse(promProp.GetString(), System.Globalization.NumberStyles.Any,
-                            System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : 0m;
-
-                    if (valorBackup > 0)
-                    {
-                        var fechaAct = json.TryGetProperty("fechaActualizacion", out var fProp) && fProp.GetString()?.Length >= 10
-                            ? fProp.GetString()!.Substring(0, 10)
-                            : DateTime.UtcNow.AddHours(-4).ToString("yyyy-MM-dd");
-
-                        return Ok(new
-                        {
-                            fechaValor = fechaAct,
-                            valor = Math.Round(valorBackup, 4),
-                            fuente = "BCV Respaldo"
-                        });
-                    }
-                }
-            }
-            catch (Exception exBackup)
+            if (confHoy != null && !string.Equals(confHoy.OrigenConfirmacion, "CONTINGENCIA_ULTIMA_BD", StringComparison.OrdinalIgnoreCase))
             {
                 return Ok(new
                 {
-                    fechaValor = (string?)null,
-                    valor = (decimal?)null,
-                    fuente = "N/A",
-                    detalleError = $"BCV: {errorBcvDirecto} | Respaldo: {exBackup.Message}"
+                    aplicaControlDiario = true,
+                    requiereConfirmacion = false,
+                    confirmadaHoy = true,
+                    enContingencia = false,
+                    fechaTrabajo = hoyStr,
+                    tasaActiva = confHoy.ValorTasaConfirmada,
+                    fechaValorBcv = confHoy.FechaValorBcv,
+                    usuarioResponsable = confHoy.UsuarioResponsable,
+                    horaConfirmacion = confHoy.FechaConfirmacionUtc,
+                    origenConfirmacion = confHoy.OrigenConfirmacion
                 });
+            }
+
+            if (confHoy != null)
+            {
+                return Ok(new
+                {
+                    aplicaControlDiario = true,
+                    requiereConfirmacion = false,
+                    confirmadaHoy = false,
+                    enContingencia = true,
+                    fechaTrabajo = hoyStr,
+                    tasaActiva = confHoy.ValorTasaConfirmada,
+                    usuarioResponsable = confHoy.UsuarioResponsable,
+                    horaConfirmacion = confHoy.FechaConfirmacionUtc,
+                    origenConfirmacion = confHoy.OrigenConfirmacion
+                });
+            }
+
+            var limiteCache = DateTime.UtcNow.AddHours(-4);
+            var cacheHoy = await _context.TasasBcvConsultasCache
+                .AsNoTracking()
+                .Where(c => c.FechaTrabajoVen == hoyStr && c.Exitosa && c.ValorBcv > 0 && c.FechaConsultaUtc >= limiteCache)
+                .OrderByDescending(c => c.FechaConsultaUtc)
+                .FirstOrDefaultAsync();
+
+            bool bcvDisponible = cacheHoy != null;
+            decimal? tasaSugeridaBcv = cacheHoy?.ValorBcv;
+            string? fechaValorBcv = cacheHoy?.FechaValorBcv;
+            string fuenteBcv = cacheHoy?.Fuente ?? "N/A";
+            string? detalleErrorBcv = cacheHoy?.DetalleError;
+
+            if (cacheHoy == null)
+            {
+                try
+                {
+                    var nuevaCache = await _bcvLive.ConsultarYGuardarCacheAsync(
+                        TimeSpan.FromSeconds(7),
+                        HttpContext?.RequestAborted ?? default);
+                    bcvDisponible = nuevaCache.Exitosa && nuevaCache.ValorBcv > 0;
+                    tasaSugeridaBcv = bcvDisponible ? nuevaCache.ValorBcv : null;
+                    fechaValorBcv = nuevaCache.FechaValorBcv;
+                    fuenteBcv = nuevaCache.Fuente;
+                    detalleErrorBcv = nuevaCache.DetalleError;
+                }
+                catch (Exception ex)
+                {
+                    bcvDisponible = false;
+                    tasaSugeridaBcv = null;
+                    fuenteBcv = "N/A";
+                    detalleErrorBcv = ex.Message;
+                }
+            }
+
+            var ultimaBd = await _context.TasaDeCambio
+                .AsNoTracking()
+                .Where(t => t.Tasa > 0 && t.NombreTasa == "BCV" && (t.EmpresaId == empresaId || t.EmpresaId == null))
+                .OrderByDescending(t => t.FechaVigencia)
+                .ThenByDescending(t => t.EmpresaId == empresaId)
+                .ThenByDescending(t => t.IdTasa)
+                .FirstOrDefaultAsync();
+
+            var alertaFechaValor = bcvDisponible
+                ? FechaVenezuelaHelper.EvaluarAlertaFechaValor(fechaValorBcv, hoyVen)
+                : null;
+
+            return Ok(new
+            {
+                aplicaControlDiario = true,
+                requiereConfirmacion = true,
+                fechaTrabajo = hoyStr,
+                bcvDisponible,
+                tasaSugeridaBcv,
+                fechaValorBcv,
+                fuenteBcv,
+                detalleErrorBcv,
+                alertaFechaValor,
+                tasaUltimaBd = ultimaBd != null ? Math.Round(ultimaBd.Tasa, 4) : (decimal?)null,
+                fechaUltimaBd = ultimaBd?.FechaVigencia,
+                usuarioUltimaBd = ultimaBd?.UsuarioRegistro
+            });
+        }
+
+        [HttpPost("confirmar-tasa-dia")]
+        [Authorize]
+        public async Task<IActionResult> ConfirmarTasaDia([FromBody] ConfirmarTasaDiaDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0)
+                return BadRequest(new { message = "EmpresaId es obligatorio." });
+
+            await _access.ValidarAccesoAsync(User, dto.EmpresaId);
+
+            var empresa = await _context.Empresa.AsNoTracking().FirstOrDefaultAsync(e => e.Id == dto.EmpresaId);
+            if (empresa == null)
+                return NotFound(new { message = "Empresa no encontrada." });
+            if (!string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+                return BadRequest(new { message = "La confirmación diaria guiada aplica únicamente a empresas ERP_CLINICA." });
+
+            var modo = string.IsNullOrWhiteSpace(dto.Modo) ? "BCV_AUTO" : dto.Modo.Trim().ToUpperInvariant();
+            if (modo is not ("BCV_AUTO" or "MANUAL_4D" or "CONTINGENCIA_ULTIMA_BD"))
+                return BadRequest(new { message = "Modo de confirmación inválido. Use BCV_AUTO, MANUAL_4D o CONTINGENCIA_ULTIMA_BD." });
+
+            var usuarioJwt = ObtenerUsuarioJwt();
+            var hoyVen = FechaVenezuelaHelper.HoyVenezuela();
+            var hoyStr = hoyVen.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            var existing = await _context.ConfirmacionesTasasDiarias
+                .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId && c.FechaTrabajo == hoyStr);
+
+            if (existing != null && !string.Equals(existing.OrigenConfirmacion, "CONTINGENCIA_ULTIMA_BD", StringComparison.OrdinalIgnoreCase))
+            {
+                return Ok(new
+                {
+                    yaConfirmadaPorOtro = true,
+                    enContingencia = false,
+                    fechaTrabajo = hoyStr,
+                    valorTasaConfirmada = existing.ValorTasaConfirmada,
+                    usuarioResponsable = existing.UsuarioResponsable,
+                    fechaConfirmacion = existing.FechaConfirmacionUtc,
+                    origenConfirmacion = existing.OrigenConfirmacion,
+                    message = $"La tasa del día ya fue confirmada por {existing.UsuarioResponsable}."
+                });
+            }
+
+            if (modo == "CONTINGENCIA_ULTIMA_BD")
+            {
+                if (existing != null && string.Equals(existing.OrigenConfirmacion, "CONTINGENCIA_ULTIMA_BD", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Ok(new
+                    {
+                        yaConfirmadaPorOtro = true,
+                        enContingencia = true,
+                        fechaTrabajo = hoyStr,
+                        valorTasaConfirmada = existing.ValorTasaConfirmada,
+                        usuarioResponsable = existing.UsuarioResponsable,
+                        fechaConfirmacion = existing.FechaConfirmacionUtc,
+                        origenConfirmacion = existing.OrigenConfirmacion,
+                        message = $"La contingencia del día ya fue activada por {existing.UsuarioResponsable}."
+                    });
+                }
+
+                var ultimaBd = await _context.TasaDeCambio
+                    .AsNoTracking()
+                    .Where(t => t.Tasa > 0 && t.NombreTasa == "BCV" && (t.EmpresaId == dto.EmpresaId || t.EmpresaId == null))
+                    .OrderByDescending(t => t.FechaVigencia)
+                    .ThenByDescending(t => t.EmpresaId == dto.EmpresaId)
+                    .ThenByDescending(t => t.IdTasa)
+                    .FirstOrDefaultAsync();
+
+                if (ultimaBd == null || ultimaBd.Tasa <= 0)
+                    return BadRequest(new { message = "No existe una tasa BCV previa en base de datos para trabajar en contingencia." });
+
+                var valorCont = Math.Round(ultimaBd.Tasa, 4, MidpointRounding.AwayFromZero);
+                var nuevaCont = new ConfirmacionTasaDiaria
+                {
+                    EmpresaId = dto.EmpresaId,
+                    FechaTrabajo = hoyStr,
+                    ValorTasaConfirmada = valorCont,
+                    FechaValorBcv = ultimaBd.FechaVigencia.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    OrigenConfirmacion = "CONTINGENCIA_ULTIMA_BD",
+                    UsuarioResponsable = usuarioJwt,
+                    FechaConfirmacionUtc = DateTime.UtcNow,
+                    TasaDeCambioId = ultimaBd.IdTasa,
+                    Observacion = string.IsNullOrWhiteSpace(dto.Observacion) ? "Contingencia por indisponibilidad BCV" : dto.Observacion.Trim()
+                };
+
+                try
+                {
+                    _context.ConfirmacionesTasasDiarias.Add(nuevaCont);
+                    await _context.SaveChangesAsync();
+                }
+                catch (DbUpdateException)
+                {
+                    _context.ChangeTracker.Clear();
+                    var ganadora = await _context.ConfirmacionesTasasDiarias
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId && c.FechaTrabajo == hoyStr);
+                    if (ganadora != null)
+                    {
+                        return Ok(new
+                        {
+                            yaConfirmadaPorOtro = true,
+                            enContingencia = string.Equals(ganadora.OrigenConfirmacion, "CONTINGENCIA_ULTIMA_BD", StringComparison.OrdinalIgnoreCase),
+                            fechaTrabajo = hoyStr,
+                            valorTasaConfirmada = ganadora.ValorTasaConfirmada,
+                            usuarioResponsable = ganadora.UsuarioResponsable,
+                            fechaConfirmacion = ganadora.FechaConfirmacionUtc,
+                            origenConfirmacion = ganadora.OrigenConfirmacion,
+                            message = $"La tasa del día ya fue confirmada por {ganadora.UsuarioResponsable}."
+                        });
+                    }
+                    throw;
+                }
+
+                return Ok(new
+                {
+                    yaConfirmadaPorOtro = false,
+                    enContingencia = true,
+                    fechaTrabajo = hoyStr,
+                    valorTasaConfirmada = nuevaCont.ValorTasaConfirmada,
+                    usuarioResponsable = nuevaCont.UsuarioResponsable,
+                    fechaConfirmacion = nuevaCont.FechaConfirmacionUtc,
+                    origenConfirmacion = nuevaCont.OrigenConfirmacion
+                });
+            }
+
+            // Modos oficiales: BCV_AUTO o MANUAL_4D
+            if (!dto.ValorTasa.HasValue || dto.ValorTasa.Value <= 0m)
+                return BadRequest(new { message = "El valor de la tasa BCV debe ser mayor a cero." });
+
+            var valorConfirmado = Math.Round(dto.ValorTasa.Value, 4, MidpointRounding.AwayFromZero);
+            var fechaHoyDt = hoyVen.ToDateTime(TimeOnly.MinValue);
+
+            var tasaDia = await _context.TasaDeCambio.FirstOrDefaultAsync(t =>
+                t.NombreTasa == "BCV"
+                && t.EmpresaId == dto.EmpresaId
+                && t.FechaVigencia.Date == fechaHoyDt.Date);
+
+            if (tasaDia != null)
+            {
+                tasaDia.Tasa = valorConfirmado;
+                tasaDia.FactorSugerido = 1m;
+                tasaDia.UsuarioRegistro = usuarioJwt;
+                tasaDia.FechaRegistro = DateTime.UtcNow;
+            }
+            else
+            {
+                tasaDia = new TasaDeCambio
+                {
+                    Tasa = valorConfirmado,
+                    FactorSugerido = 1m,
+                    FechaVigencia = fechaHoyDt,
+                    NombreTasa = "BCV",
+                    MonedaOrigen = "USD",
+                    MonedaDestino = "VES",
+                    UsuarioRegistro = usuarioJwt,
+                    FechaRegistro = DateTime.UtcNow,
+                    EmpresaId = dto.EmpresaId
+                };
+                _context.TasaDeCambio.Add(tasaDia);
+            }
+
+            try
+            {
+                await _context.SaveChangesAsync();
+
+                if (existing != null)
+                {
+                    // Promueve desde CONTINGENCIA_ULTIMA_BD a confirmación oficial
+                    existing.ValorTasaConfirmada = valorConfirmado;
+                    existing.FechaValorBcv = dto.FechaValorBcv?.Trim();
+                    existing.OrigenConfirmacion = modo;
+                    existing.UsuarioResponsable = usuarioJwt;
+                    existing.FechaConfirmacionUtc = DateTime.UtcNow;
+                    existing.TasaDeCambioId = tasaDia.IdTasa;
+                    existing.Observacion = string.IsNullOrWhiteSpace(dto.Observacion)
+                        ? "Promovida desde contingencia a tasa oficial"
+                        : dto.Observacion.Trim();
+                }
+                else
+                {
+                    existing = new ConfirmacionTasaDiaria
+                    {
+                        EmpresaId = dto.EmpresaId,
+                        FechaTrabajo = hoyStr,
+                        ValorTasaConfirmada = valorConfirmado,
+                        FechaValorBcv = dto.FechaValorBcv?.Trim(),
+                        OrigenConfirmacion = modo,
+                        UsuarioResponsable = usuarioJwt,
+                        FechaConfirmacionUtc = DateTime.UtcNow,
+                        TasaDeCambioId = tasaDia.IdTasa,
+                        Observacion = dto.Observacion?.Trim()
+                    };
+                    _context.ConfirmacionesTasasDiarias.Add(existing);
+                }
+
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                _context.ChangeTracker.Clear();
+                var ganadora = await _context.ConfirmacionesTasasDiarias
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId && c.FechaTrabajo == hoyStr);
+                if (ganadora != null)
+                {
+                    return Ok(new
+                    {
+                        yaConfirmadaPorOtro = true,
+                        enContingencia = string.Equals(ganadora.OrigenConfirmacion, "CONTINGENCIA_ULTIMA_BD", StringComparison.OrdinalIgnoreCase),
+                        fechaTrabajo = hoyStr,
+                        valorTasaConfirmada = ganadora.ValorTasaConfirmada,
+                        usuarioResponsable = ganadora.UsuarioResponsable,
+                        fechaConfirmacion = ganadora.FechaConfirmacionUtc,
+                        origenConfirmacion = ganadora.OrigenConfirmacion,
+                        message = $"La tasa del día ya fue confirmada por {ganadora.UsuarioResponsable}."
+                    });
+                }
+                throw;
             }
 
             return Ok(new
             {
-                fechaValor = (string?)null,
-                valor = (decimal?)null,
-                fuente = "N/A",
-                detalleError = errorBcvDirecto
+                yaConfirmadaPorOtro = false,
+                enContingencia = false,
+                fechaTrabajo = hoyStr,
+                valorTasaConfirmada = existing.ValorTasaConfirmada,
+                usuarioResponsable = existing.UsuarioResponsable,
+                fechaConfirmacion = existing.FechaConfirmacionUtc,
+                origenConfirmacion = existing.OrigenConfirmacion
+            });
+        }
+
+        [HttpGet("bcv-vigente")]
+        [AllowAnonymous]
+        public async Task<IActionResult> GetBcvVigente()
+        {
+            var res = await _bcvLive.ConsultarVigenteAsync(
+                TimeSpan.FromSeconds(12),
+                HttpContext?.RequestAborted ?? default);
+
+            return Ok(new
+            {
+                fechaValor = res.FechaValor,
+                valor = res.Disponible ? res.Valor : null,
+                fuente = res.Fuente,
+                detalleError = res.DetalleError
             });
         }
 
@@ -436,4 +783,14 @@ namespace Tyted.API.Controllers
 
     /// <summary>Rango de fechas para la importación histórica del BCV.</summary>
     public record RangoHistoricoDto(DateTime? Desde, DateTime? Hasta);
+
+    public class ConfirmarTasaDiaDto
+    {
+        public int EmpresaId { get; set; }
+        /// <summary>BCV_AUTO | MANUAL_4D | CONTINGENCIA_ULTIMA_BD</summary>
+        public string Modo { get; set; } = "BCV_AUTO";
+        public decimal? ValorTasa { get; set; }
+        public string? FechaValorBcv { get; set; }
+        public string? Observacion { get; set; }
+    }
 }
