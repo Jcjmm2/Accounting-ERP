@@ -92,16 +92,20 @@ namespace Tyted.API.Controllers
                 .AsNoTracking()
                 .FirstOrDefaultAsync(c => c.Id == dto.CuentaContableId && c.EmpresaId == dto.EmpresaId);
             if (cuentaContable == null || !cuentaContable.Activa || !cuentaContable.EsMovimiento)
-                return BadRequest(new { message = "La cuenta contable debe existir, estar activa y ser de movimiento." });
+                return BadRequest(new { message = "La cuenta contable debe existir en la empresa, estar activa y ser de movimiento (no título/agrupadora)." });
 
             var duplicada = await _context.CuentasBancarias
-                .AnyAsync(b => b.EmpresaId == dto.EmpresaId && b.CuentaContableId == dto.CuentaContableId);
-            if (duplicada)
-                return BadRequest(new { message = "Esa cuenta contable ya está vinculada a otro banco." });
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.EmpresaId == dto.EmpresaId
+                    && b.CuentaContableId == dto.CuentaContableId
+                    && b.Activa);
+            if (duplicada != null)
+                return Conflict(new { message = $"Esa cuenta contable ya está vinculada al banco activo «{duplicada.Banco}» ({duplicada.NumeroCuenta})." });
 
             dto.Id = 0;
-            dto.Banco = dto.Banco.Trim();
+            dto.Banco = dto.Banco.Trim().ToUpperInvariant();
             dto.NumeroCuenta = dto.NumeroCuenta.Trim();
+            dto.Titular = string.IsNullOrWhiteSpace(dto.Titular) ? null : dto.Titular.Trim().ToUpperInvariant();
             dto.Moneda = string.Equals(dto.Moneda, "USD", StringComparison.OrdinalIgnoreCase) ? "USD" : "VES";
             dto.TipoCuenta = string.IsNullOrWhiteSpace(dto.TipoCuenta) ? "CORRIENTE" : dto.TipoCuenta.Trim().ToUpperInvariant();
 
@@ -113,22 +117,64 @@ namespace Tyted.API.Controllers
         [HttpPut("cuentas/{id}")]
         public async Task<IActionResult> ActualizarCuentaBancaria(int id, [FromBody] CuentaBancaria dto)
         {
+            if (dto == null)
+                return BadRequest(new { message = "Datos inválidos para actualizar la cuenta bancaria." });
+
             var existente = await _context.CuentasBancarias.FirstOrDefaultAsync(b => b.Id == id);
             if (existente == null) return NotFound();
 
             await _access.ValidarAccesoYRolAsync(User, existente.EmpresaId, "AdminEmpresa", "Contador");
+            if (dto.EmpresaId > 0 && dto.EmpresaId != existente.EmpresaId)
+                return BadRequest(new { message = "No se puede cambiar la empresa de la cuenta bancaria." });
 
-            existente.Banco = string.IsNullOrWhiteSpace(dto.Banco) ? existente.Banco : dto.Banco.Trim();
+            var nuevaCuentaContableId = dto.CuentaContableId > 0 ? dto.CuentaContableId : existente.CuentaContableId;
+            var cuentaContable = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == nuevaCuentaContableId && c.EmpresaId == existente.EmpresaId);
+            if (cuentaContable == null || !cuentaContable.Activa || !cuentaContable.EsMovimiento)
+                return BadRequest(new { message = "La cuenta contable debe existir en la empresa, estar activa y ser de movimiento (no título/agrupadora)." });
+
+            if (dto.Activa)
+            {
+                var duplicada = await _context.CuentasBancarias
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(b => b.EmpresaId == existente.EmpresaId
+                        && b.Id != id
+                        && b.CuentaContableId == nuevaCuentaContableId
+                        && b.Activa);
+                if (duplicada != null)
+                    return Conflict(new { message = $"Esa cuenta contable ya está vinculada al banco activo «{duplicada.Banco}» ({duplicada.NumeroCuenta})." });
+            }
+
+            existente.CuentaContableId = nuevaCuentaContableId;
+            existente.Banco = string.IsNullOrWhiteSpace(dto.Banco) ? existente.Banco : dto.Banco.Trim().ToUpperInvariant();
             existente.NumeroCuenta = string.IsNullOrWhiteSpace(dto.NumeroCuenta) ? existente.NumeroCuenta : dto.NumeroCuenta.Trim();
             existente.TipoCuenta = string.IsNullOrWhiteSpace(dto.TipoCuenta) ? existente.TipoCuenta : dto.TipoCuenta.Trim().ToUpperInvariant();
             existente.Moneda = string.Equals(dto.Moneda, "USD", StringComparison.OrdinalIgnoreCase) ? "USD" : "VES";
             existente.SaldoInicial = dto.SaldoInicial;
             existente.FechaSaldoInicial = dto.FechaSaldoInicial;
-            existente.Titular = dto.Titular;
+            existente.Titular = dto.Titular == null
+                ? existente.Titular
+                : (string.IsNullOrWhiteSpace(dto.Titular) ? null : dto.Titular.Trim().ToUpperInvariant());
             existente.Activa = dto.Activa;
 
             await _context.SaveChangesAsync();
-            return Ok(existente);
+            return Ok(new
+            {
+                existente.Id,
+                existente.EmpresaId,
+                existente.CuentaContableId,
+                codigoCuenta = cuentaContable.CodigoCuenta,
+                nombreCuenta = cuentaContable.NombreCuenta,
+                existente.Banco,
+                existente.NumeroCuenta,
+                existente.TipoCuenta,
+                existente.Moneda,
+                existente.SaldoInicial,
+                existente.FechaSaldoInicial,
+                existente.Titular,
+                existente.Activa
+            });
         }
 
         // =====================================================================
