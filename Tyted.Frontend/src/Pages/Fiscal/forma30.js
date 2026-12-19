@@ -16,13 +16,14 @@ const num = (v) => Number(v ?? 0);
 // Split por alícuota real de cada línea (0/8/16); IVA = base × tasa por línea
 // para cuadrar exacto con el documento. Sin líneas: si hay IVA se asume
 // alícuota general 16%; si no, la base es exenta.
-const acumularLineas = (lineas, baseDoc, ivaDoc, acc) => {
+const acumularLineas = (lineas, baseDoc, ivaDoc, acc, signo = 1) => {
   if (lineas.length === 0) {
-    if (ivaDoc > 0) { acc.base16 += baseDoc; acc.iva16 += ivaDoc; } else { acc.exento += baseDoc; }
+    if (ivaDoc > 0) { acc.base16 += signo * baseDoc; acc.iva16 += signo * ivaDoc; }
+    else { acc.exento += signo * baseDoc; }
     return;
   }
   lineas.forEach((l) => {
-    const b = num(l?.subtotalLineaMonedaExt);
+    const b = signo * num(l?.subtotalLineaMonedaExt);
     const t = num(l?.tasaIVA);
     if (t === 0) acc.exento += b;
     else if (t === 8) { acc.base8 += b; acc.iva8 += b * 0.08; }
@@ -33,6 +34,7 @@ const acumularLineas = (lineas, baseDoc, ivaDoc, acc) => {
 // --- DÉBITOS FISCALES (Libro de Ventas) -------------------------------------
 // Los resúmenes Z no guardan alícuota: se asumen 16% (criterio SENIAT).
 // Los documentos anulados quedan FUERA del débito fiscal.
+// Las Notas de Crédito (NC) restan con signo -1.
 // INMUTABILIDAD FISCAL: se leen los montos congelados en Bolívares (*MonedaExt).
 export const desgloseDebitos = (ventas = [], resumenes = []) => {
   const acc = { exento: 0, base16: 0, iva16: 0, base8: 0, iva8: 0 };
@@ -41,6 +43,7 @@ export const desgloseDebitos = (ventas = [], resumenes = []) => {
   ventas.forEach((v) => {
     if (v?.isAnulada) { anuladas += 1; return; }
     documentos += 1;
+    const signo = String(v?.tipoDocumento || 'FAC').trim().toUpperCase() === 'NC' ? -1 : 1;
     const lineas = v?.detalles?.$values || v?.detalles || [];
     // Honorarios por cuenta de terceros (Esquema A, Art. 10 LIVA / Art. 4 del
     // Reglamento): NO son ingresos propios de la clínica, se excluyen del
@@ -50,7 +53,7 @@ export const desgloseDebitos = (ventas = [], resumenes = []) => {
     const base = hayTerceros
       ? lineasPropias.reduce((s, l) => s + num(l?.subtotalLineaMonedaExt), 0)
       : (num(v?.subtotalMonedaExt) || lineasPropias.reduce((s, l) => s + num(l?.subtotalLineaMonedaExt), 0));
-    acumularLineas(lineasPropias, base, num(v?.ivaMonedaExt), acc);
+    acumularLineas(lineasPropias, base, num(v?.ivaMonedaExt), acc, signo);
   });
 
   resumenes.forEach((r) => {

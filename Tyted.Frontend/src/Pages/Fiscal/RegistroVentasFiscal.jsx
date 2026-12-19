@@ -88,23 +88,33 @@ const desgloseVenta = (venta) => {
     return { base: 0, exento: 0, baseGravada: 0, iva: 0, total: 0, terceros: 0 };
   }
 
+  const tipoCom = String(venta?.tipoDocumento || 'FAC').trim().toUpperCase();
+  const signo = tipoCom === 'NC' ? -1 : 1;
   const lineas = venta?.detalles?.$values || venta?.detalles || [];
   // Honorarios por cuenta de terceros (Esquema A, Art. 10 LIVA / Art. 4 del
   // Reglamento): NO son ingresos propios de la clínica, se excluyen de los
   // totales propios del Libro de Ventas y se presentan en un bloque aparte.
   const lineasPropias = lineas.filter((l) => !l?.esCuentaDeTerceros);
   const lineasTerceros = lineas.filter((l) => l?.esCuentaDeTerceros);
-  const terceros = lineasTerceros.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
+  const terceros = signo * lineasTerceros.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
   const hayTerceros = lineasPropias.length !== lineas.length;
-  const base = hayTerceros
+  const baseAbs = hayTerceros
     ? lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0)
     : (Number(venta?.subtotalMonedaExt ?? 0) || lineasPropias.reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0));
-  const iva = Number(venta?.ivaMonedaExt ?? 0);
-  const total = Number(venta?.totalMonedaExt ?? 0) || base + iva;
-  const exento = lineasPropias
+  const ivaAbs = Number(venta?.ivaMonedaExt ?? 0);
+  const totalAbs = Number(venta?.totalMonedaExt ?? 0) || baseAbs + ivaAbs;
+  const exentoAbs = lineasPropias
     .filter((l) => Number(l.tasaIVA ?? 0) === 0)
     .reduce((s, l) => s + Number(l.subtotalLineaMonedaExt ?? 0), 0);
-  return { base, exento, baseGravada: Math.max(base - exento, 0), iva, total, terceros };
+  const baseGravadaAbs = Math.max(baseAbs - exentoAbs, 0);
+  return {
+    base: signo * baseAbs,
+    exento: signo * exentoAbs,
+    baseGravada: signo * baseGravadaAbs,
+    iva: signo * ivaAbs,
+    total: signo * totalAbs,
+    terceros
+  };
 };
 
 // Tasas del desglose de un resumen Z (detalle persistido por alícuota del
@@ -2109,6 +2119,8 @@ export default function RegistroVentasFiscal() {
                     <th style={thStyle}>Fecha</th>
                     <th style={thStyle}>Tipo</th>
                     <th style={thStyle}>N° Factura</th>
+                    <th style={thStyle}>N° N/D</th>
+                    <th style={thStyle}>N° N/C</th>
                     <th style={thStyle}>Cliente (RIF)</th>
                     <th style={thStyle}>N° Control</th>
                     <th style={thStyle}>N° Z / Rango</th>
@@ -2142,6 +2154,8 @@ export default function RegistroVentasFiscal() {
                             RET. IVA
                             {anulada && <span style={{ color: '#f87171', marginLeft: '6px', fontSize: '0.7rem' }}>ANULADA</span>}
                           </td>
+                          <td style={{ ...tdStyle, color: '#64748b' }}>—</td>
+                          <td style={{ ...tdStyle, color: '#64748b' }}>—</td>
                           <td style={tdStyle}>
                             <b>{cli.nombre || '—'}</b>
                             <span style={{ display: 'block', color: '#94a3b8', fontSize: '0.75rem' }}>{cli.rif || 'S/RIF'}</span>
@@ -2333,14 +2347,18 @@ export default function RegistroVentasFiscal() {
                       );
                     }
 
-                    // --- FILA: FACTURA FISCAL (VENTA) ---
+                    // --- FILA: FACTURA FISCAL (VENTA / NC / ND) ---
                     const v = doc;
                     const d = desgloseVenta(v);
                     const editando = editandoId === v.ventaId;
                     const esDeclarativaFiscal = String(v.origen || '').toUpperCase() === 'FISCAL';
                     const cliente = v.cliente || {};
+                    const tipoCom = String(v.tipoDocumento || 'FAC').trim().toUpperCase();
+                    const esNc = tipoCom === 'NC';
+                    const esNd = tipoCom === 'ND';
+                    const tipoSeniatMostrar = v.isAnulada ? '03' : ((esNc || esNd) ? '02' : (v.tipoTransaccion || '01'));
                     return (
-                      <tr key={v.ventaId} style={{ background: v.isAnulada ? '#2d1215' : 'transparent', opacity: v.isAnulada ? 0.7 : 1 }}>
+                      <tr key={v.ventaId} style={{ background: v.isAnulada ? '#2d1215' : (esNc ? '#291519' : (esNd ? '#162436' : 'transparent')), opacity: v.isAnulada ? 0.7 : 1 }}>
                         <td style={tdStyle}>
                           {editando && esDeclarativaFiscal ? (
                             <input
@@ -2362,8 +2380,8 @@ export default function RegistroVentasFiscal() {
                               {TIPOS_TRANSACCION.map((t) => <option key={t.valor} value={t.valor}>{t.etiqueta}</option>)}
                             </select>
                           ) : (
-                            <span style={{ background: '#1e3a5f', color: '#93c5fd', padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: 'bold' }}>
-                              {v.tipoTransaccion || '01'}
+                            <span style={{ background: esNc ? '#7f1d1d' : (esNd ? '#1e40af' : '#1e3a5f'), color: '#e2e8f0', padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                              {tipoSeniatMostrar}
                             </span>
                           )}
                         </td>
@@ -2378,9 +2396,15 @@ export default function RegistroVentasFiscal() {
                               style={{ ...inputChico, width: '115px', fontFamily: 'monospace' }}
                             />
                           ) : (
-                            v.numeroFactura || '—'
+                            (esNc || esNd) ? '—' : (v.numeroFactura || '—')
                           )}
                           {v.isAnulada && <span style={{ color: '#f87171', marginLeft: '6px', fontSize: '0.7rem' }}>ANULADA</span>}
+                        </td>
+                        <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#93c5fd' }}>
+                          {esNd ? (v.numeroFactura || '—') : '—'}
+                        </td>
+                        <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#fca5a5' }}>
+                          {esNc ? (v.numeroFactura || '—') : '—'}
                         </td>
                         <td style={tdStyle}>
                           <b>{cliente.nombre || '—'}</b>
@@ -2397,9 +2421,12 @@ export default function RegistroVentasFiscal() {
                             />
                           ) : (v.numeroControl || '—')}
                         </td>
-                        {/* N° Z / rango y retención: en filas de venta siempre van vacías */}
+                        {/* N° Z / rango */}
                         <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#64748b' }}>—</td>
-                        <td style={{ ...tdStyle, fontFamily: 'monospace', color: '#64748b' }}>—</td>
+                        {/* Factura afectada para NC/ND */}
+                        <td style={{ ...tdStyle, fontFamily: 'monospace', color: (esNc || esNd) ? '#fbbf24' : '#64748b' }}>
+                          {(esNc || esNd) ? (v.facturaOrigenNumero || '—') : '—'}
+                        </td>
                         <td style={{ ...tdStyle, textAlign: 'right' }}>{fmt(d.exento)}</td>
                         <td style={{ ...tdStyle, textAlign: 'right' }}>{fmt(d.baseGravada)}</td>
                         <td style={{ ...tdStyle, textAlign: 'right', color: '#fbbf24' }}>{fmt(d.iva)}</td>

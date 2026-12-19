@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
 
 const CuentasPorCobrar = () => {
-    const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
+    const { API_URL, tasa, empresaActiva, user } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 1);
+    const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(empresaActiva?.rolEnEmpresa || user?.rol || '') || user?.rol === 'AdministradorSistema';
+    const [notaCxcModal, setNotaCxcModal] = useState(null);
     const [cuentas, setCuentas] = useState([]);
     const [filtroCartera, setFiltroCartera] = useState(''); // '' | 'PACIENTE' | 'CASHEA' | 'REINTEGRO_RETENCION'
     const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
@@ -279,14 +282,40 @@ const cargarCuentas = async () => {
                                 <td style={{ color: '#2563eb' }}>
                                     {(c.saldoRestanteUSD * tasa).toLocaleString('es-VE')} Bs
                                 </td>
-                                <td>
+                                <td style={{ whiteSpace: 'nowrap' }}>
                                     <button 
                                         onClick={() => setSeleccionada(c)}
                                         className="btn-primary"
-                                        style={{ padding: '5px 10px', fontSize: '0.8rem' }}
+                                        style={{ padding: '5px 10px', fontSize: '0.8rem', marginRight: '4px' }}
                                     >
                                         💸 Abonar
                                     </button>
+                                    {c.ventaId && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={() => setNotaCxcModal({
+                                                    modo: 'NC',
+                                                    venta: { ventaId: c.ventaId, numeroFactura: c.numeroFactura || `#${c.ventaId}`, tasaDeCambio: c.tasaOrigenBCV || tasa }
+                                                })}
+                                                style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', borderRadius: '6px', padding: '5px 8px', fontSize: '0.78rem', cursor: 'pointer', marginRight: '4px', fontWeight: 'bold' }}
+                                                title="Emitir Nota de Crédito sobre esta factura"
+                                            >
+                                                ➖ NC
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setNotaCxcModal({
+                                                    modo: 'ND',
+                                                    venta: { ventaId: c.ventaId, numeroFactura: c.numeroFactura || `#${c.ventaId}`, tasaDeCambio: c.tasaOrigenBCV || tasa }
+                                                })}
+                                                style={{ background: '#ede9fe', color: '#5b21b6', border: '1px solid #8b5cf6', borderRadius: '6px', padding: '5px 8px', fontSize: '0.78rem', cursor: 'pointer', fontWeight: 'bold' }}
+                                                title="Emitir Nota de Débito sobre esta factura"
+                                            >
+                                                ➕ ND
+                                            </button>
+                                        </>
+                                    )}
                                 </td>
                             </tr>
                         ))}
@@ -501,6 +530,26 @@ const cargarCuentas = async () => {
                         </form>
                     </div>
                 </div>
+            )}
+
+            {notaCxcModal && (
+                <ModalNotasYAnulacion
+                    abierto={Boolean(notaCxcModal)}
+                    modo={notaCxcModal.modo}
+                    venta={notaCxcModal.venta}
+                    empresaId={empresaId}
+                    API_URL={API_URL}
+                    headers={() => getAuthHeaders(true)}
+                    modoEmision={empresaActiva?.formatoEmision || 'FORMA_LIBRE'}
+                    numeroControlInicial=""
+                    tasaActualBcv={tasa}
+                    esSupervisor={esSupervisor}
+                    onClose={() => setNotaCxcModal(null)}
+                    onCompletado={async () => {
+                        setNotaCxcModal(null);
+                        await cargarCuentas();
+                    }}
+                />
             )}
         </div>
     );

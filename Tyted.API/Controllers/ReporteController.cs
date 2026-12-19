@@ -55,33 +55,38 @@ namespace Tyted.API.Controllers
                 FechaReporte = hoyInicio.ToString("dd/MM/yyyy"),
                 CantidadOperaciones = ventasHoy.Count,
         
-                // Totales USD
-                TotalUSD = Math.Round(ventasHoy.Sum(v => v.TotalMonedaBase), 2),
-                SubtotalUSD = Math.Round(ventasHoy.Sum(v => v.SubtotalMonedaBase), 2),
-                IvaUSD = Math.Round(ventasHoy.Sum(v => v.IvaMonedaBase), 2),
+                // Totales USD (NC resta)
+                TotalUSD = Math.Round(ventasHoy.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.TotalMonedaBase), 2),
+                SubtotalUSD = Math.Round(ventasHoy.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.SubtotalMonedaBase), 2),
+                IvaUSD = Math.Round(ventasHoy.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.IvaMonedaBase), 2),
 
-                // Totales VES
-                TotalVES = Math.Round(ventasHoy.Sum(v => v.TotalMonedaExt), 2),
-                SubtotalVES = Math.Round(ventasHoy.Sum(v => v.SubtotalMonedaExt), 2),
-                IvaVES = Math.Round(ventasHoy.Sum(v => v.IvaMonedaExt), 2),
+                // Totales VES (NC resta)
+                TotalVES = Math.Round(ventasHoy.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.TotalMonedaExt), 2),
+                SubtotalVES = Math.Round(ventasHoy.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.SubtotalMonedaExt), 2),
+                IvaVES = Math.Round(ventasHoy.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.IvaMonedaExt), 2),
 
                 // 1. DESGLOSE POR MÉTODO DE PAGO
                 DesglosePagos = ventasHoy
-                    .GroupBy(v => v.MetodoPago ?? "No Especificado")
+                    .GroupBy(v => v.MetodoPago ?? (v.TipoDocumento == "NC" ? "Nota de Crédito" : "No Especificado"))
                     .Select(g => new {
                         Metodo = g.Key,
-                        MontoUSD = Math.Round(g.Sum(v => v.TotalMonedaBase), 2),
-                        MontoVES = Math.Round(g.Sum(v => v.TotalMonedaExt), 2)
+                        MontoUSD = Math.Round(g.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.TotalMonedaBase), 2),
+                        MontoVES = Math.Round(g.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.TotalMonedaExt), 2)
                     }).ToList(),
 
                 // 2. TOP PRODUCTOS MÁS VENDIDOS
                 ProductosMasVendidos = ventasHoy
-                    .SelectMany(v => v.Detalles)
-                    .GroupBy(d => d.CodigoProd)
+                    .SelectMany(v => v.Detalles.Select(d => new
+                    {
+                        Signo = string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m,
+                        EsDescuento = string.Equals(v.TipoAjuste, "DESCUENTO", StringComparison.OrdinalIgnoreCase),
+                        Det = d
+                    }))
+                    .GroupBy(x => x.Det.CodigoProd)
                     .Select(g => new {
-                        Producto = g.FirstOrDefault()?.Producto?.Descripcion ?? g.Key,
-                        Cantidad = g.Sum(d => d.Cantidad),
-                        TotalUSD = Math.Round(g.Sum(d => d.TotalLineaMonedaBase), 2)
+                        Producto = g.FirstOrDefault()?.Det.Producto?.Descripcion ?? g.Key,
+                        Cantidad = g.Sum(x => x.EsDescuento && x.Signo < 0m ? 0m : x.Signo * x.Det.Cantidad),
+                        TotalUSD = Math.Round(g.Sum(x => x.Signo * x.Det.TotalLineaMonedaBase), 2)
                     })
                     .OrderByDescending(x => x.Cantidad)
                     .Take(5)
@@ -113,10 +118,15 @@ namespace Tyted.API.Controllers
             if (!detallesVentas.Any())
                 return Ok(new { message = "No hay ventas para calcular utilidad hoy." });
 
-            // 1. Calculamos los totales recorriendo la lista una sola vez
-            decimal ingresoNetoUSD = detallesVentas.Sum(d => d.SubtotalLineaMonedaBase);
-            decimal costoTotalUSD = detallesVentas.Sum(d => 
-                d.Cantidad * (d.ProductoUnidad?.CostoUnitarioMonedaBase ?? d.Producto?.CostoUnitarioBase ?? 0));
+            // 1. Calculamos los totales recorriendo la lista una sola vez (NC resta)
+            decimal ingresoNetoUSD = detallesVentas.Sum(d =>
+                (d.Venta != null && string.Equals(d.Venta.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m)
+                * d.SubtotalLineaMonedaBase);
+            decimal costoTotalUSD = detallesVentas.Sum(d =>
+                (d.Venta != null && string.Equals(d.Venta.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase)
+                    ? (string.Equals(d.Venta.TipoAjuste, "DESCUENTO", StringComparison.OrdinalIgnoreCase) ? 0m : -1m)
+                    : 1m)
+                * d.Cantidad * (d.ProductoUnidad?.CostoUnitarioMonedaBase ?? d.Producto?.CostoUnitarioBase ?? 0));
 
             var utilidadBruta = ingresoNetoUSD - costoTotalUSD;
             var margen = ingresoNetoUSD > 0 ? (utilidadBruta / ingresoNetoUSD) * 100 : 0;
@@ -125,8 +135,14 @@ namespace Tyted.API.Controllers
             var detallePorProducto = detallesVentas
                 .GroupBy(d => d.Producto?.Descripcion ?? "Desconocido")
                 .Select(g => {
-                    var ventaProducto = g.Sum(d => d.SubtotalLineaMonedaBase);
-                    var costoProducto = g.Sum(d => d.Cantidad * (d.ProductoUnidad?.CostoUnitarioMonedaBase ?? d.Producto?.CostoUnitarioBase ?? 0));
+                    var ventaProducto = g.Sum(d =>
+                        (d.Venta != null && string.Equals(d.Venta.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m)
+                        * d.SubtotalLineaMonedaBase);
+                    var costoProducto = g.Sum(d =>
+                        (d.Venta != null && string.Equals(d.Venta.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase)
+                            ? (string.Equals(d.Venta.TipoAjuste, "DESCUENTO", StringComparison.OrdinalIgnoreCase) ? 0m : -1m)
+                            : 1m)
+                        * d.Cantidad * (d.ProductoUnidad?.CostoUnitarioMonedaBase ?? d.Producto?.CostoUnitarioBase ?? 0));
             
                     return new {
                         Producto = g.Key,
@@ -187,14 +203,14 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
             await _access.ValidarAccesoYRolAsync(User, empresaId,
                 "AdminEmpresa", "Contador", "Auditor");
-            // Agrupa ventas por fecha para estadísticas
+            // Agrupa ventas por fecha para estadísticas (NC resta)
             var stats = await _context.Ventas
                 .Where(v => v.EmpresaId == empresaId && v.FechaVenta >= inicio && v.FechaVenta <= fin && !v.IsAnulada)
                 .GroupBy(v => v.FechaVenta.Date)
                 .Select(g => new {
                     Fecha = g.Key,
-                    TotalUSD = g.Sum(v => v.TotalMonedaBase),
-                    Cantidad = g.Count()
+                    TotalUSD = g.Sum(v => v.TipoDocumento == "NC" ? -v.TotalMonedaBase : v.TotalMonedaBase),
+                    Cantidad = g.Count(v => v.TipoDocumento != "NC")
                 }).ToListAsync();
 
             return Ok(stats);

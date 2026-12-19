@@ -490,6 +490,8 @@ namespace Tyted.API.Services
                     .Include(v => v.Cliente)
                     .Where(v => v.EmpresaId == empresaId
                         && !v.IsAnulada
+                        && (v.TipoDocumento == "FAC" || string.IsNullOrEmpty(v.TipoDocumento))
+                        && v.EstadoFiscal == "EMITIDA"
                         && v.Origen != "Fiscal"
                         && v.FechaVenta >= rangoIni.Value
                         && v.FechaVenta < rangoFinExcl.Value

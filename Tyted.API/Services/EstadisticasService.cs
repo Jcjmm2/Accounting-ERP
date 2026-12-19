@@ -48,27 +48,33 @@ namespace Tyted.API.Services
             decimal utilidadBruta = 0;
             foreach (var v in ventasHoy)
             {
+                var signo = string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m;
                 foreach (var d in v.Detalles)
                 {
                     decimal costoUSD = d.Producto?.CostoUnitarioBase ?? 0;
                     // Validación de seguridad para el costo
                     if (costoUSD < 100000)
                     {
-                        utilidadBruta += (d.PrecioUnitarioMonedaBase - costoUSD) * d.Cantidad;
+                        utilidadBruta += signo * (d.PrecioUnitarioMonedaBase - costoUSD) * d.Cantidad;
                     }
                 }
             }
 
             // 6. Top 5 Productos más vendidos
             var topProductos = ventasHoy
-                .SelectMany(v => v.Detalles)
-                .GroupBy(d => d.CodigoProd)
+                .SelectMany(v => v.Detalles.Select(d => new
+                {
+                    Signo = string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m,
+                    EsDescuento = string.Equals(v.TipoAjuste, "DESCUENTO", StringComparison.OrdinalIgnoreCase),
+                    Det = d
+                }))
+                .GroupBy(x => x.Det.CodigoProd)
                 .Select(g => new TopProductoDTO
                 {
                     Codigo = g.Key,
-                    Descripcion = g.FirstOrDefault()?.Producto?.Descripcion ?? "Desconocido",
-                    CantidadTotal = g.Sum(d => d.Cantidad),
-                    TotalVendidoUSD = Math.Round(g.Sum(d => d.TotalLineaMonedaBase), 2)
+                    Descripcion = g.FirstOrDefault()?.Det.Producto?.Descripcion ?? "Desconocido",
+                    CantidadTotal = g.Sum(x => x.EsDescuento && x.Signo < 0m ? 0m : x.Signo * x.Det.Cantidad),
+                    TotalVendidoUSD = Math.Round(g.Sum(x => x.Signo * x.Det.TotalLineaMonedaBase), 2)
                 })
                 .OrderByDescending(x => x.CantidadTotal)
                 .Take(5)
@@ -94,12 +100,12 @@ namespace Tyted.API.Services
                 ValorInventarioCostoUSD = Math.Round(valorInventario, 2),
                 UtilidadBrutaDiaUSD = Math.Round(utilidadBruta, 2),
                 VentasPorMetodo = ventasHoy
-                    .GroupBy(v => v.MetodoPago ?? "OTROS")
+                    .GroupBy(v => v.MetodoPago ?? (v.TipoDocumento == "NC" ? "NOTA_CREDITO" : "OTROS"))
                     .Select(g => new VentasMetodoPagoDTO
                     {
                         Metodo = g.Key,
-                        MontoUSD = Math.Round(g.Sum(v => v.TotalMonedaBase), 2),
-                        MontoVES = Math.Round(g.Sum(v => v.TotalMonedaExt), 2)
+                        MontoUSD = Math.Round(g.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.TotalMonedaBase), 2),
+                        MontoVES = Math.Round(g.Sum(v => (string.Equals(v.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase) ? -1m : 1m) * v.TotalMonedaExt), 2)
                     }).ToList(),
                 CambiosDeTasaDelDia = tasasDetalle.Count,
                 DetalleTasasDia = tasasDetalle,

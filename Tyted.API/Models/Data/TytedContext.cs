@@ -46,6 +46,7 @@ namespace Tyted.API.Data
         // --- HONORARIOS MÉDICOS (TERCEROS) ---
         public DbSet<LiquidacionMedico> LiquidacionesMedicos { get; set; } = default!;
         public DbSet<LiquidacionMedicoDetalle> LiquidacionesMedicosDetalles { get; set; } = default!;
+        public DbSet<AjusteHonorarioMedico> AjustesHonorariosMedicos { get; set; } = default!;
 
         // --- BANCOS Y CONCILIACIÓN ---
         public DbSet<CuentaBancaria> CuentasBancarias { get; set; } = default!;
@@ -383,6 +384,36 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .HasIndex(v => new { v.EmpresaId, v.NumeroControl })
                 .IsUnique()
                 .HasFilter("\"NumeroControl\" IS NOT NULL");
+
+            modelBuilder.Entity<Venta>()
+                .HasIndex(v => new { v.EmpresaId, v.TipoDocumento, v.NumeroFactura })
+                .IsUnique()
+                .HasFilter("\"Origen\" = 'POS' AND \"NumeroFactura\" IS NOT NULL AND TRIM(\"NumeroFactura\") <> '' AND UPPER(TRIM(\"NumeroFactura\")) <> 'S/N'");
+
+            modelBuilder.Entity<Venta>()
+                .HasIndex(v => v.FacturaOrigenId);
+
+            modelBuilder.Entity<Venta>()
+                .HasOne(v => v.FacturaOrigen)
+                .WithMany()
+                .HasForeignKey(v => v.FacturaOrigenId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<Venta>()
+                .HasOne(v => v.NotaRevertida)
+                .WithMany()
+                .HasForeignKey(v => v.NotaRevertidaId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<AjusteHonorarioMedico>(entity =>
+            {
+                entity.HasIndex(a => new { a.EmpresaId, a.MedicoId, a.Estado });
+                entity.HasIndex(a => new { a.EmpresaId, a.NotaAjusteId });
+                entity.HasOne(a => a.Medico)
+                    .WithMany()
+                    .HasForeignKey(a => a.MedicoId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
 
             modelBuilder.Entity<CajaSesion>()
                 .HasIndex(c => new { c.EmpresaId, c.Usuario, c.IsAbierta })

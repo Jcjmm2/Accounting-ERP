@@ -12,6 +12,7 @@ export default function LiquidacionesMedicos() {
 
     const [tab, setTab] = useState('pendientes'); // 'pendientes' | 'historial'
     const [pendientes, setPendientes] = useState([]);
+    const [ajustesPendientes, setAjustesPendientes] = useState([]);
     const [resumenMedicos, setResumenMedicos] = useState([]);
     const [liquidaciones, setLiquidaciones] = useState([]);
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
@@ -22,6 +23,7 @@ export default function LiquidacionesMedicos() {
     const [filtroMedicoId, setFiltroMedicoId] = useState('');
     const [filtroCobro, setFiltroCobro] = useState('TODOS'); // 'TODOS' | 'COBRADOS' | 'PENDIENTE_CXC'
     const [seleccionIds, setSeleccionIds] = useState([]);
+    const [ajusteIdsSel, setAjusteIdsSel] = useState([]);
 
     // Parámetros de liquidación (M1 + ISLR)
     const [pctComision, setPctComision] = useState('');
@@ -56,6 +58,7 @@ export default function LiquidacionesMedicos() {
             if (resPend.ok) {
                 const d = await resPend.json();
                 setPendientes(d.items || []);
+                setAjustesPendientes(d.ajustesPendientes || []);
                 setResumenMedicos(d.resumenPorMedico || []);
             }
             if (resHist.ok) {
@@ -81,6 +84,7 @@ export default function LiquidacionesMedicos() {
 
     useEffect(() => {
         setSeleccionIds([]);
+        setAjusteIdsSel([]);
         setFiltroMedicoId('');
         cargarTodo();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -115,14 +119,30 @@ export default function LiquidacionesMedicos() {
         });
     };
 
+    const toggleAjuste = (aj) => {
+        setAjusteIdsSel((prev) => {
+            if (prev.includes(aj.ajusteId)) return prev.filter(id => id !== aj.ajusteId);
+            if (medicoSeleccionado && Number(medicoSeleccionado.medicoId) !== Number(aj.medicoId)) {
+                alert('Seleccione primero honorarios de este mismo médico para aplicar el ajuste.');
+                return prev;
+            }
+            return [...prev, aj.ajusteId];
+        });
+    };
+
     const itemsSeleccionados = pendientes.filter(p => seleccionIds.includes(p.ventaDetalleId));
     const medicoSeleccionado = itemsSeleccionados[0] || null;
-    const brutoSelUsd = round2(itemsSeleccionados.reduce((a, i) => a + num(i.montoBrutoUSD), 0));
-    const brutoSelBs = round2(itemsSeleccionados.reduce((a, i) => a + num(i.montoBrutoBs), 0));
+    const ajustesAplicablesPreview = medicoSeleccionado
+        ? ajustesPendientes.filter((a) =>
+            Number(a.medicoId) === Number(medicoSeleccionado.medicoId)
+            && (ajusteIdsSel.includes(a.ajusteId) || (!a.yaEstabaLiquidado && seleccionIds.includes(a.detalleFacturaOrigenId))))
+        : [];
+    const brutoSelUsd = round2(itemsSeleccionados.reduce((a, i) => a + num(i.montoBrutoUSD), 0) + ajustesAplicablesPreview.reduce((a, x) => a + num(x.montoBrutoUSD), 0));
+    const brutoSelBs = round2(itemsSeleccionados.reduce((a, i) => a + num(i.montoBrutoBs), 0) + ajustesAplicablesPreview.reduce((a, x) => a + num(x.montoBrutoBs), 0));
     const pctComVal = pctComision !== '' ? num(pctComision) : num(medicoSeleccionado?.porcentajeComisionClinica);
     const comSelUsd = round2(brutoSelUsd * (pctComVal / 100));
     const comSelBs = round2(brutoSelBs * (pctComVal / 100));
-    const netoAntesIslrBs = round2(brutoSelBs - comSelBs);
+    const netoAntesIslrBs = Math.max(0, round2(brutoSelBs - comSelBs));
     const islrEstBs = round2(netoAntesIslrBs * (num(pctIslr) / 100));
 
     const crearLiquidacion = async () => {
@@ -136,6 +156,7 @@ export default function LiquidacionesMedicos() {
                 empresaId,
                 medicoId: medicoSeleccionado.medicoId,
                 ventaDetalleIds: seleccionIds,
+                ajusteHonorarioIds: ajusteIdsSel,
                 porcentajeComisionClinica: pctComVal,
                 porcentajeIslr: num(pctIslr),
                 aplicaSustraendo,
@@ -155,6 +176,7 @@ export default function LiquidacionesMedicos() {
             if (res.ok) {
                 alert(`✅ Liquidación ${data.numeroLiquidacion} procesada (${data.estado}). Neto a pagar: ${fmtBs(data.netoAPagarMedicoBs)} Bs.`);
                 setSeleccionIds([]);
+                setAjusteIdsSel([]);
                 setReferenciaPago('');
                 setObservaciones('');
                 await cargarTodo();
@@ -337,6 +359,61 @@ export default function LiquidacionesMedicos() {
                                 })}
                             </tbody>
                         </table>
+                    )}
+
+                    {/* Ajustes pendientes por Notas de Crédito / Débito */}
+                    {ajustesPendientes.filter(a => !filtroMedicoId || String(a.medicoId) === String(filtroMedicoId)).length > 0 && (
+                        <div style={{ marginTop: '14px', padding: '12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '8px' }}>
+                            <strong style={{ color: '#92400e', display: 'block', marginBottom: '8px' }}>
+                                🔄 Ajustes pendientes por Notas de Crédito / Débito (recalculan base ISLR al liquidar)
+                            </strong>
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th style={{ width: '36px' }}>Sel.</th>
+                                        <th>Nota / Origen</th>
+                                        <th>Médico</th>
+                                        <th>Motivo / Origen</th>
+                                        <th style={{ textAlign: 'right' }}>Bruto $</th>
+                                        <th style={{ textAlign: 'right' }}>Neto Médico</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {ajustesPendientes
+                                        .filter(a => !filtroMedicoId || String(a.medicoId) === String(filtroMedicoId))
+                                        .map((a) => {
+                                            const selAj = ajusteIdsSel.includes(a.ajusteId) || (!a.yaEstabaLiquidado && seleccionIds.includes(a.detalleFacturaOrigenId));
+                                            const esDeb = a.tipoAjuste === 'DEBITO_NC';
+                                            return (
+                                                <tr key={`aj-${a.ajusteId}`} style={{ background: selAj ? '#fef3c7' : undefined }}>
+                                                    <td style={{ textAlign: 'center' }}>
+                                                        <input type="checkbox" checked={selAj} onChange={() => toggleAjuste(a)} />
+                                                    </td>
+                                                    <td>
+                                                        <strong>{a.tipoAjuste} #{a.numeroNota}</strong><br />
+                                                        <small>Fact. #{a.numeroFacturaOrigen}</small>
+                                                    </td>
+                                                    <td>{a.medicoNombre}</td>
+                                                    <td>
+                                                        {a.descripcionServicio}<br />
+                                                        <small style={{ color: a.yaEstabaLiquidado ? '#b91c1c' : '#64748b' }}>
+                                                            {a.yaEstabaLiquidado ? `Débito de liquidación previa #${a.liquidacionOrigenId}` : a.observacion}
+                                                        </small>
+                                                    </td>
+                                                    <td style={{ textAlign: 'right', color: esDeb ? '#dc2626' : '#16a34a', fontWeight: 'bold' }}>
+                                                        ${fmt2(a.montoBrutoUSD)}<br />
+                                                        <small>{fmtBs(a.montoBrutoBs)} Bs</small>
+                                                    </td>
+                                                    <td style={{ textAlign: 'right', color: esDeb ? '#dc2626' : '#0f766e', fontWeight: 'bold' }}>
+                                                        ${fmt2(a.netoMedicoUSD)}<br />
+                                                        <small>{fmtBs(a.netoMedicoBs)} Bs</small>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                </tbody>
+                            </table>
+                        </div>
                     )}
 
                     {/* Panel de Liquidación y Pago */}
