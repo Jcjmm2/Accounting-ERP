@@ -8,11 +8,13 @@ const fmtBs = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, 
 
 export default function LiquidacionesMedicos() {
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
-    const empresaId = Number(empresaActiva?.id ?? 1);
+    const empresaId = Number(empresaActiva?.id ?? 0);
 
     const [tab, setTab] = useState('pendientes'); // 'pendientes' | 'historial'
     const [pendientes, setPendientes] = useState([]);
     const [ajustesPendientes, setAjustesPendientes] = useState([]);
+    const [compensadosAuto, setCompensadosAuto] = useState([]);
+    const [verCompensados, setVerCompensados] = useState(false);
     const [resumenMedicos, setResumenMedicos] = useState([]);
     const [liquidaciones, setLiquidaciones] = useState([]);
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
@@ -46,7 +48,15 @@ export default function LiquidacionesMedicos() {
     };
 
     const cargarTodo = async () => {
-        if (empresaId <= 0) return;
+        if (empresaId <= 0) {
+            setPendientes([]);
+            setAjustesPendientes([]);
+            setCompensadosAuto([]);
+            setResumenMedicos([]);
+            setLiquidaciones([]);
+            setLoading(false);
+            return;
+        }
         try {
             setLoading(true);
             const [resPend, resHist, resBancos, resCtas] = await Promise.all([
@@ -59,6 +69,7 @@ export default function LiquidacionesMedicos() {
                 const d = await resPend.json();
                 setPendientes(d.items || []);
                 setAjustesPendientes(d.ajustesPendientes || []);
+                setCompensadosAuto(d.compensadosAuto || []);
                 setResumenMedicos(d.resumenPorMedico || []);
             }
             if (resHist.ok) {
@@ -135,7 +146,7 @@ export default function LiquidacionesMedicos() {
     const ajustesAplicablesPreview = medicoSeleccionado
         ? ajustesPendientes.filter((a) =>
             Number(a.medicoId) === Number(medicoSeleccionado.medicoId)
-            && (ajusteIdsSel.includes(a.ajusteId) || (!a.yaEstabaLiquidado && seleccionIds.includes(a.detalleFacturaOrigenId))))
+            && ajusteIdsSel.includes(a.ajusteId))
         : [];
     const brutoSelUsd = round2(itemsSeleccionados.reduce((a, i) => a + num(i.montoBrutoUSD), 0) + ajustesAplicablesPreview.reduce((a, x) => a + num(x.montoBrutoUSD), 0));
     const brutoSelBs = round2(itemsSeleccionados.reduce((a, i) => a + num(i.montoBrutoBs), 0) + ajustesAplicablesPreview.reduce((a, x) => a + num(x.montoBrutoBs), 0));
@@ -272,7 +283,7 @@ export default function LiquidacionesMedicos() {
                                     style={{
                                         padding: '12px', borderRadius: '8px', cursor: 'pointer',
                                         background: String(filtroMedicoId) === String(r.medicoId) ? '#eff6ff' : '#f8fafc',
-                                        border: String(filtroMedicoId) === String(filtroMedicoId) && String(filtroMedicoId) === String(r.medicoId) ? '2px solid #2563eb' : '1px solid #cbd5e1'
+                                        border: String(filtroMedicoId) === String(r.medicoId) ? '2px solid #2563eb' : '1px solid #cbd5e1'
                                     }}
                                 >
                                     <div style={{ fontWeight: 'bold', fontSize: '0.92rem' }}>{r.medicoNombre}</div>
@@ -348,6 +359,11 @@ export default function LiquidacionesMedicos() {
                                             <td style={{ textAlign: 'right' }}>
                                                 ${fmt2(i.montoBrutoUSD)}<br />
                                                 <small style={{ color: '#64748b' }}>{fmtBs(i.montoBrutoBs)} Bs</small>
+                                                {num(i.montoAjustadoNcUSD) > 0 && (
+                                                    <div style={{ fontSize: '0.72rem', color: '#b45309', marginTop: '2px' }}>
+                                                        Orig: ${fmt2(i.montoOriginalUSD)} · NC: -${fmt2(i.montoAjustadoNcUSD)}
+                                                    </div>
+                                                )}
                                             </td>
                                             <td style={{ textAlign: 'right' }}>{num(i.porcentajeComisionClinica).toFixed(1)}%</td>
                                             <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>
@@ -365,7 +381,7 @@ export default function LiquidacionesMedicos() {
                     {ajustesPendientes.filter(a => !filtroMedicoId || String(a.medicoId) === String(filtroMedicoId)).length > 0 && (
                         <div style={{ marginTop: '14px', padding: '12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '8px' }}>
                             <strong style={{ color: '#92400e', display: 'block', marginBottom: '8px' }}>
-                                🔄 Ajustes pendientes por Notas de Crédito / Débito (recalculan base ISLR al liquidar)
+                                🔄 Ajustes de liquidaciones previas y Notas de Débito
                             </strong>
                             <table>
                                 <thead>
@@ -382,7 +398,7 @@ export default function LiquidacionesMedicos() {
                                     {ajustesPendientes
                                         .filter(a => !filtroMedicoId || String(a.medicoId) === String(filtroMedicoId))
                                         .map((a) => {
-                                            const selAj = ajusteIdsSel.includes(a.ajusteId) || (!a.yaEstabaLiquidado && seleccionIds.includes(a.detalleFacturaOrigenId));
+                                            const selAj = ajusteIdsSel.includes(a.ajusteId);
                                             const esDeb = a.tipoAjuste === 'DEBITO_NC';
                                             return (
                                                 <tr key={`aj-${a.ajusteId}`} style={{ background: selAj ? '#fef3c7' : undefined }}>
@@ -499,53 +515,108 @@ export default function LiquidacionesMedicos() {
                     )}
                 </>
             ) : (
-                <table>
-                    <thead>
-                        <tr>
-                            <th>N° Liquidación</th>
-                            <th>Fecha</th>
-                            <th>Médico</th>
-                            <th style={{ textAlign: 'right' }}>Bruto ($)</th>
-                            <th style={{ textAlign: 'right' }}>Comisión ($)</th>
-                            <th style={{ textAlign: 'right' }}>ISLR Ret. (Bs)</th>
-                            <th style={{ textAlign: 'right' }}>Neto Pagado (Bs)</th>
-                            <th>Estado</th>
-                            <th>Acciones</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {liquidaciones.length === 0 ? (
-                            <tr><td colSpan="9" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>Sin liquidaciones registradas.</td></tr>
-                        ) : liquidaciones.map((l) => (
-                            <tr key={l.id}>
-                                <td><strong>{l.numeroLiquidacion}</strong></td>
-                                <td>{new Date(l.fechaLiquidacion).toLocaleDateString('es-VE')}</td>
-                                <td>{l.medico?.nombreCompleto || `Médico #${l.medicoId}`}</td>
-                                <td style={{ textAlign: 'right' }}>${fmt2(l.totalBrutoUSD)}</td>
-                                <td style={{ textAlign: 'right', color: '#2563eb' }}>${fmt2(l.montoComisionClinicaUSD)} ({num(l.porcentajeComisionClinica)}%)</td>
-                                <td style={{ textAlign: 'right', color: '#d97706' }}>{fmtBs(l.montoIslrRetenidoBs)}</td>
-                                <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>{fmtBs(l.netoAPagarMedicoBs)} Bs</td>
-                                <td>
-                                    <span style={{
-                                        padding: '2px 8px', borderRadius: '4px', fontSize: '0.76rem', fontWeight: 'bold',
-                                        background: l.estado === 'Pagada' ? '#dcfce7' : l.estado === 'Anulada' ? '#fee2e2' : '#fef3c7',
-                                        color: l.estado === 'Pagada' ? '#166534' : l.estado === 'Anulada' ? '#991b1b' : '#92400e'
-                                    }}>
-                                        {l.estado}
-                                    </span>
-                                </td>
-                                <td style={{ display: 'flex', gap: '6px' }}>
-                                    {l.estado === 'Liquidada' && (
-                                        <>
-                                            <button onClick={() => setPagarModal(l)} className="btn-primary" style={{ padding: '4px 8px', fontSize: '0.78rem' }}>💸 Pagar</button>
-                                            <button onClick={() => anularLiquidacion(l)} className="btn-secondary" style={{ padding: '4px 8px', fontSize: '0.78rem', color: '#dc2626' }}>Anular</button>
-                                        </>
-                                    )}
-                                </td>
+                <>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>N° Liquidación</th>
+                                <th>Fecha</th>
+                                <th>Médico</th>
+                                <th style={{ textAlign: 'right' }}>Bruto ($)</th>
+                                <th style={{ textAlign: 'right' }}>Comisión ($)</th>
+                                <th style={{ textAlign: 'right' }}>ISLR Ret. (Bs)</th>
+                                <th style={{ textAlign: 'right' }}>Neto Pagado (Bs)</th>
+                                <th>Estado</th>
+                                <th>Acciones</th>
                             </tr>
-                        ))}
-                    </tbody>
-                </table>
+                        </thead>
+                        <tbody>
+                            {liquidaciones.length === 0 ? (
+                                <tr><td colSpan="9" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>Sin liquidaciones registradas.</td></tr>
+                            ) : liquidaciones.map((l) => (
+                                <tr key={l.id}>
+                                    <td><strong>{l.numeroLiquidacion}</strong></td>
+                                    <td>{new Date(l.fechaLiquidacion).toLocaleDateString('es-VE')}</td>
+                                    <td>{l.medico?.nombreCompleto || `Médico #${l.medicoId}`}</td>
+                                    <td style={{ textAlign: 'right' }}>${fmt2(l.totalBrutoUSD)}</td>
+                                    <td style={{ textAlign: 'right', color: '#2563eb' }}>${fmt2(l.montoComisionClinicaUSD)} ({num(l.porcentajeComisionClinica)}%)</td>
+                                    <td style={{ textAlign: 'right', color: '#d97706' }}>{fmtBs(l.montoIslrRetenidoBs)}</td>
+                                    <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>{fmtBs(l.netoAPagarMedicoBs)} Bs</td>
+                                    <td>
+                                        <span style={{
+                                            padding: '2px 8px', borderRadius: '4px', fontSize: '0.76rem', fontWeight: 'bold',
+                                            background: l.estado === 'Pagada' ? '#dcfce7' : l.estado === 'Anulada' ? '#fee2e2' : '#fef3c7',
+                                            color: l.estado === 'Pagada' ? '#166534' : l.estado === 'Anulada' ? '#991b1b' : '#92400e'
+                                        }}>
+                                            {l.estado}
+                                        </span>
+                                    </td>
+                                    <td style={{ display: 'flex', gap: '6px' }}>
+                                        {l.estado === 'Liquidada' && (
+                                            <>
+                                                <button onClick={() => setPagarModal(l)} className="btn-primary" style={{ padding: '4px 8px', fontSize: '0.78rem' }}>💸 Pagar</button>
+                                                <button onClick={() => anularLiquidacion(l)} className="btn-secondary" style={{ padding: '4px 8px', fontSize: '0.78rem', color: '#dc2626' }}>Anular</button>
+                                            </>
+                                        )}
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+
+                    {compensadosAuto.length > 0 && (
+                        <div style={{ marginTop: '16px', padding: '10px 12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px' }}>
+                            <button
+                                type="button"
+                                onClick={() => setVerCompensados((v) => !v)}
+                                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#334155', fontWeight: 'bold', fontSize: '0.84rem' }}
+                            >
+                                {verCompensados ? '▼' : '▶'} Ver anulaciones compensadas automáticamente ({compensadosAuto.length})
+                            </button>
+                            {verCompensados && (
+                                <table style={{ marginTop: '10px' }}>
+                                    <thead>
+                                        <tr>
+                                            <th>Fecha</th>
+                                            <th>Nota / Factura Origen</th>
+                                            <th>Médico</th>
+                                            <th>Detalle / Observación</th>
+                                            <th style={{ textAlign: 'right' }}>Bruto $</th>
+                                            <th style={{ textAlign: 'right' }}>Neto Médico</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {compensadosAuto.map((c) => (
+                                            <tr key={`comp-${c.ajusteId}`}>
+                                                <td>{new Date(c.fechaRegistro).toLocaleDateString('es-VE')}</td>
+                                                <td>
+                                                    <strong>NC #{c.numeroNota}</strong><br />
+                                                    <small style={{ color: '#64748b' }}>Fact. #{c.numeroFacturaOrigen}</small>
+                                                </td>
+                                                <td>
+                                                    {c.medicoNombre}<br />
+                                                    <small style={{ color: '#64748b' }}>{c.medicoRif}</small>
+                                                </td>
+                                                <td>
+                                                    {c.descripcionServicio}<br />
+                                                    <small style={{ color: '#64748b' }}>{c.observacion}</small>
+                                                </td>
+                                                <td style={{ textAlign: 'right', color: '#64748b' }}>
+                                                    ${fmt2(c.montoBrutoUSD)}<br />
+                                                    <small>{fmtBs(c.montoBrutoBs)} Bs</small>
+                                                </td>
+                                                <td style={{ textAlign: 'right', color: '#64748b' }}>
+                                                    ${fmt2(c.netoMedicoUSD)}<br />
+                                                    <small>{fmtBs(c.netoMedicoBs)} Bs</small>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                        </div>
+                    )}
+                </>
             )}
 
             {pagarModal && (

@@ -156,8 +156,8 @@ namespace Tyted.API.Migrations
 
                     b.Property<string>("Estado")
                         .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<int>("FacturaOrigenId")
                         .HasColumnType("integer");
