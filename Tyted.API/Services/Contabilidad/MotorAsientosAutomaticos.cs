@@ -478,6 +478,8 @@ public class MotorAsientosAutomaticos
         var codigoDev = await ResolverCodigoCuentaAsync(nota.EmpresaId, "DEVOLUCIONES_DESCUENTOS_VENTAS", _mapping.DevolucionesDescuentosVentas);
         var codigoIng = await ResolverCodigoCuentaAsync(nota.EmpresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas);
         var codigoHon = await ResolverCodigoCuentaAsync(nota.EmpresaId, "HONORARIOS_MEDICOS_POR_PAGAR", _mapping.HonorariosMedicosPorPagar);
+        var codigoDifGan = await ResolverCodigoCuentaAsync(nota.EmpresaId, "DIFERENCIAL_CAMBIARIO_GANANCIA", _mapping.DiferencialCambiarioGanancia);
+        var codigoDifPer = await ResolverCodigoCuentaAsync(nota.EmpresaId, "DIFERENCIAL_CAMBIARIO_PERDIDA", _mapping.DiferencialCambiarioPerdida);
 
         // Agrupar líneas de resultado/pasivo (separación propios vs. terceros)
         var idsConceptos = detalles.Where(d => d.ConceptoOperacionalId.HasValue).Select(d => d.ConceptoOperacionalId!.Value).Distinct().ToList();
@@ -503,6 +505,10 @@ public class MotorAsientosAutomaticos
                 codigoCta = codigoHon;
                 if (det.MedicoId.HasValue && medsMap.TryGetValue(det.MedicoId.Value, out var ctaMed) && !string.IsNullOrWhiteSpace(ctaMed))
                     codigoCta = ctaMed!.Trim();
+            }
+            else if (nota.EsDiferencialCambiario)
+            {
+                codigoCta = esNc ? codigoDifPer : codigoDifGan;
             }
             else if (esNc || esReversoNc)
             {

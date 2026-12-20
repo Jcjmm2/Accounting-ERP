@@ -1837,12 +1837,12 @@ namespace Tyted.API.Services
 
             var tipoAjuste = (dto.TipoAjuste ?? string.Empty).Trim().ToUpperInvariant();
             var ajustesNc = new[] { "ANULACION_TOTAL", "ANULACION_PARCIAL", "DESCUENTO" };
-            var ajustesNd = new[] { "CARGO_ADICIONAL", "REVERSO_NC" };
+            var ajustesNd = new[] { "CARGO_ADICIONAL", "REVERSO_NC", "DIFERENCIAL_CAMBIARIO" };
 
             if (tipoDoc == "NC" && !ajustesNc.Contains(tipoAjuste))
                 throw new InvalidOperationException("Una Nota de Crédito solo admite TipoAjuste ANULACION_TOTAL, ANULACION_PARCIAL o DESCUENTO.");
             if (tipoDoc == "ND" && !ajustesNd.Contains(tipoAjuste))
-                throw new InvalidOperationException("Una Nota de Débito nunca anula facturas; solo admite CARGO_ADICIONAL o REVERSO_NC en Fase 1.");
+                throw new InvalidOperationException("Una Nota de Débito nunca anula facturas; solo admite CARGO_ADICIONAL, REVERSO_NC o DIFERENCIAL_CAMBIARIO.");
 
             if (string.IsNullOrWhiteSpace(dto.MotivoAjuste))
                 throw new InvalidOperationException("El motivo fiscal de la Nota de Crédito/Débito es obligatorio.");
@@ -1898,10 +1898,12 @@ namespace Tyted.API.Services
                 var saldosPorDetalle = saldos.Detalles.ToDictionary(d => d.IdDetalle);
                 var detallesOrigenMap = facturaOrigen.Detalles.ToDictionary(d => d.IdDetalle);
 
-                // Tasa BCV: NC y ND Reverso bloquean obligatoriamente la tasa de la factura origen.
+                // Tasa BCV: NC y ND Reverso bloquean obligatoriamente la tasa de la factura origen; DIFERENCIAL_CAMBIARIO registra la tasa de pago/nueva tasa.
                 var tasaAplicada = (tipoDoc == "NC" || tipoAjuste == "REVERSO_NC")
                     ? (facturaOrigen.TasaDeCambio > 0m ? facturaOrigen.TasaDeCambio : 1m)
-                    : (dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m ? dto.TasaDeCambio.Value : facturaOrigen.TasaDeCambio);
+                    : (dto.TasaPagoDiferencial.HasValue && dto.TasaPagoDiferencial.Value > 0m
+                        ? dto.TasaPagoDiferencial.Value
+                        : (dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m ? dto.TasaDeCambio.Value : facturaOrigen.TasaDeCambio));
                 if (tasaAplicada <= 0m) tasaAplicada = 1m;
 
                 Venta? notaRevertida = null;
@@ -2178,13 +2180,160 @@ namespace Tyted.API.Services
                         }
                     }
                 }
+                else if (tipoDoc == "ND" && tipoAjuste == "DIFERENCIAL_CAMBIARIO")
+                {
+                    var tasaOrigen = facturaOrigen.TasaDeCambio > 0m ? facturaOrigen.TasaDeCambio : 1m;
+                    var usdBaseDif = dto.UsdBaseDiferencial.HasValue && dto.UsdBaseDiferencial.Value > 0m
+                        ? Math.Round(dto.UsdBaseDiferencial.Value, 2)
+                        : (saldos.SaldoDisponibleUSD > 0.005m ? saldos.SaldoDisponibleUSD : facturaOrigen.TotalMonedaBase);
+
+                    decimal totalDeltaBs;
+                    if (dto.MontoDiferencialBs.HasValue && dto.MontoDiferencialBs.Value > 0m)
+                    {
+                        totalDeltaBs = Math.Round(dto.MontoDiferencialBs.Value, 2);
+                        if (!(dto.TasaPagoDiferencial.HasValue && dto.TasaPagoDiferencial.Value > tasaOrigen) && usdBaseDif > 0m)
+                            tasaAplicada = Math.Round(tasaOrigen + (totalDeltaBs / usdBaseDif), 4);
+                    }
+                    else
+                    {
+                        if (tasaAplicada <= tasaOrigen + 0.0001m)
+                            throw new InvalidOperationException($"Para emitir una ND por Diferencial Cambiario, la tasa de pago ({tasaAplicada:N4}) debe ser mayor que la tasa de emisión ({tasaOrigen:N4}) o debe indicar MontoDiferencialBs > 0.");
+                        totalDeltaBs = Math.Round(usdBaseDif * (tasaAplicada - tasaOrigen), 2);
+                    }
+
+                    if (totalDeltaBs <= 0m)
+                        throw new InvalidOperationException("El monto diferencial en Bolívares debe ser mayor que cero.");
+
+                    var totalOrigenUsd = facturaOrigen.Detalles.Sum(d => d.TotalLineaMonedaBase);
+                    if (totalOrigenUsd <= 0m) totalOrigenUsd = facturaOrigen.TotalMonedaBase > 0m ? facturaOrigen.TotalMonedaBase : 1m;
+
+                    var detalleExentoUsd = facturaOrigen.Detalles.Where(d => !d.EsCuentaDeTerceros && d.TasaIVA <= 0m).Sum(d => d.TotalLineaMonedaBase);
+                    var detalleGravadoUsd = facturaOrigen.Detalles.Where(d => !d.EsCuentaDeTerceros && d.TasaIVA > 0m).Sum(d => d.TotalLineaMonedaBase);
+                    var detallesTerceros = facturaOrigen.Detalles.Where(d => d.EsCuentaDeTerceros).ToList();
+                    var detalleTercerosUsd = detallesTerceros.Sum(d => d.TotalLineaMonedaBase);
+
+                    var pctExento = Math.Round((detalleExentoUsd / totalOrigenUsd) * 100m, 2);
+                    var pctGravado = Math.Round((detalleGravadoUsd / totalOrigenUsd) * 100m, 2);
+                    var pctTerceros = Math.Round((detalleTercerosUsd / totalOrigenUsd) * 100m, 2);
+
+                    var bsExento = Math.Round(totalDeltaBs * (detalleExentoUsd / totalOrigenUsd), 2);
+                    var bsTercerosTotal = detallesTerceros.Count > 0 ? Math.Round(totalDeltaBs * (detalleTercerosUsd / totalOrigenUsd), 2) : 0m;
+                    var bsGravadoTotal = Math.Max(0m, Math.Round(totalDeltaBs - bsExento - bsTercerosTotal, 2));
+                    if (detalleGravadoUsd <= 0m)
+                    {
+                        bsExento = Math.Max(0m, Math.Round(totalDeltaBs - bsTercerosTotal, 2));
+                        bsGravadoTotal = 0m;
+                    }
+
+                    var catItemRef = facturaOrigen.Detalles.FirstOrDefault(d => !d.EsCuentaDeTerceros) ?? facturaOrigen.Detalles.First();
+                    var unidadRefId = catItemRef.IdProductoUnidad;
+                    var unidadRefNom = catItemRef.NombreUnidad ?? "UNIDAD";
+                    var textoBaseDif = $"Ajuste cambiario por diferencial BCV s/Fact #{facturaOrigen.NumeroFactura} (USD {usdBaseDif:N2}; Tasa emisión {tasaOrigen:N4} vs. Tasa pago {tasaAplicada:N4})";
+
+                    if (bsExento > 0m)
+                    {
+                        var sufijo = pctExento > 0m ? $" · Porción Exenta ({pctExento:N2}%)" : "";
+                        nuevasLineas.Add(new VentaDetalle
+                        {
+                            CodigoProd = catItemRef.CodigoProd,
+                            IdProductoUnidad = unidadRefId,
+                            NombreUnidad = unidadRefNom,
+                            ConceptoOperacionalId = catItemRef.ConceptoOperacionalId,
+                            DescripcionSnapshot = textoBaseDif + sufijo,
+                            Cantidad = 1m,
+                            TasaIVA = 0m,
+                            PrecioUnitarioMonedaBase = 0m,
+                            SubtotalLineaMonedaBase = 0m,
+                            TotalLineaMonedaBase = 0m,
+                            PrecioUnitarioMonedaExt = bsExento,
+                            SubtotalLineaMonedaExt = bsExento,
+                            IvaLineaMonedaExt = 0m,
+                            TotalLineaMonedaExt = bsExento,
+                            EsCuentaDeTerceros = false,
+                            NaturalezaItem = "SERVICIO",
+                            CategoriaFiscalClinica = "ATENCION_CLINICA",
+                            EsInsumoDescartable = false
+                        });
+                    }
+
+                    if (bsGravadoTotal > 0m)
+                    {
+                        var baseGravBs = Math.Round(bsGravadoTotal / 1.16m, 2);
+                        var ivaGravBs = Math.Max(0m, Math.Round(bsGravadoTotal - baseGravBs, 2));
+                        var detGravRef = facturaOrigen.Detalles.FirstOrDefault(d => !d.EsCuentaDeTerceros && d.TasaIVA > 0m) ?? catItemRef;
+                        nuevasLineas.Add(new VentaDetalle
+                        {
+                            CodigoProd = detGravRef.CodigoProd,
+                            IdProductoUnidad = detGravRef.IdProductoUnidad,
+                            NombreUnidad = detGravRef.NombreUnidad ?? "UNIDAD",
+                            ConceptoOperacionalId = detGravRef.ConceptoOperacionalId,
+                            DescripcionSnapshot = $"{textoBaseDif} · Porción Gravada 16% ({pctGravado:N2}%)",
+                            Cantidad = 1m,
+                            TasaIVA = 16m,
+                            PrecioUnitarioMonedaBase = 0m,
+                            SubtotalLineaMonedaBase = 0m,
+                            TotalLineaMonedaBase = 0m,
+                            PrecioUnitarioMonedaExt = baseGravBs,
+                            SubtotalLineaMonedaExt = baseGravBs,
+                            IvaLineaMonedaExt = ivaGravBs,
+                            TotalLineaMonedaExt = bsGravadoTotal,
+                            EsCuentaDeTerceros = false,
+                            NaturalezaItem = "SERVICIO",
+                            CategoriaFiscalClinica = "GRAVADOS_OTROS",
+                            EsInsumoDescartable = false
+                        });
+                    }
+
+                    if (bsTercerosTotal > 0m && detallesTerceros.Count > 0)
+                    {
+                        var sumTercUsd = detallesTerceros.Sum(d => d.TotalLineaMonedaBase);
+                        var asignadoBs = 0m;
+                        for (int i = 0; i < detallesTerceros.Count; i++)
+                        {
+                            var dt = detallesTerceros[i];
+                            var parteBs = (i == detallesTerceros.Count - 1)
+                                ? Math.Max(0m, Math.Round(bsTercerosTotal - asignadoBs, 2))
+                                : (sumTercUsd > 0m ? Math.Round(bsTercerosTotal * (dt.TotalLineaMonedaBase / sumTercUsd), 2) : 0m);
+                            asignadoBs = Math.Round(asignadoBs + parteBs, 2);
+                            if (parteBs <= 0m) continue;
+
+                            nuevasLineas.Add(new VentaDetalle
+                            {
+                                DetalleOrigenId = dt.IdDetalle,
+                                CodigoProd = dt.CodigoProd,
+                                IdProductoUnidad = dt.IdProductoUnidad,
+                                NombreUnidad = dt.NombreUnidad ?? "UNIDAD",
+                                ConceptoOperacionalId = dt.ConceptoOperacionalId,
+                                DescripcionSnapshot = $"{textoBaseDif} · Honorarios Terceros Art. 10 LIVA ({pctTerceros:N2}%)",
+                                Cantidad = 1m,
+                                TasaIVA = 0m,
+                                PrecioUnitarioMonedaBase = 0m,
+                                SubtotalLineaMonedaBase = 0m,
+                                TotalLineaMonedaBase = 0m,
+                                PrecioUnitarioMonedaExt = parteBs,
+                                SubtotalLineaMonedaExt = parteBs,
+                                IvaLineaMonedaExt = 0m,
+                                TotalLineaMonedaExt = parteBs,
+                                EsCuentaDeTerceros = true,
+                                MedicoId = dt.MedicoId,
+                                MedicoNombre = dt.MedicoNombre,
+                                MedicoRif = dt.MedicoRif,
+                                PorcentajeComisionClinica = dt.PorcentajeComisionClinica,
+                                NaturalezaItem = "HONORARIO",
+                                CategoriaFiscalClinica = "HONORARIOS_TERCEROS",
+                                EsInsumoDescartable = false
+                            });
+                        }
+                    }
+                }
 
                 if (nuevasLineas.Count == 0)
                     throw new InvalidOperationException("No se generaron renglones válidos para el documento de ajuste.");
 
-                var subtotalUsd = Math.Round(nuevasLineas.Sum(l => l.SubtotalLineaMonedaBase), 2);
-                var totalUsd = Math.Round(nuevasLineas.Sum(l => l.TotalLineaMonedaBase), 2);
-                var ivaUsdTotal = Math.Round(totalUsd - subtotalUsd, 2);
+                var esDiferencialCambiario = tipoDoc == "ND" && tipoAjuste == "DIFERENCIAL_CAMBIARIO";
+                var subtotalUsd = esDiferencialCambiario ? 0m : Math.Round(nuevasLineas.Sum(l => l.SubtotalLineaMonedaBase), 2);
+                var totalUsd = esDiferencialCambiario ? 0m : Math.Round(nuevasLineas.Sum(l => l.TotalLineaMonedaBase), 2);
+                var ivaUsdTotal = esDiferencialCambiario ? 0m : Math.Round(totalUsd - subtotalUsd, 2);
 
                 var subtotalBs = Math.Round(nuevasLineas.Sum(l => l.SubtotalLineaMonedaExt), 2);
                 var ivaBsTotal = Math.Round(nuevasLineas.Sum(l => l.IvaLineaMonedaExt), 2);
@@ -2225,7 +2374,7 @@ namespace Tyted.API.Services
                     NotaRevertidaId = notaRevertida?.VentaId,
                     TipoAjuste = tipoAjuste,
                     MotivoAjuste = dto.MotivoAjuste.Trim(),
-                    EsDiferencialCambiario = false,
+                    EsDiferencialCambiario = esDiferencialCambiario,
                     EstadoFiscal = "EMITIDA",
                     TipoTransaccion = "02", // Complemento / Ajuste SENIAT (nunca 03)
                     NumeroFactura = correlativo,
@@ -2279,8 +2428,8 @@ namespace Tyted.API.Services
 
                 await _context.SaveChangesAsync();
 
-                // --- FASE 2A: INVENTARIO Y LOTES FEFO (excluye Origen == "Fiscal" y DESCUENTO) ---
-                if (!string.Equals(nota.Origen, "Fiscal", StringComparison.OrdinalIgnoreCase))
+                // --- FASE 2A: INVENTARIO Y LOTES FEFO (excluye Origen == "Fiscal", DESCUENTO y DIFERENCIAL_CAMBIARIO) ---
+                if (!esDiferencialCambiario && !string.Equals(nota.Origen, "Fiscal", StringComparison.OrdinalIgnoreCase))
                 {
                     if (tipoDoc == "NC" && tipoAjuste != "DESCUENTO")
                     {
@@ -2555,12 +2704,22 @@ namespace Tyted.API.Services
 
                     if (cxcPac != null)
                     {
-                        cxcPac.MontoTotalUSD = Math.Round(cxcPac.MontoTotalUSD + totalUsd, 2);
-                        cxcPac.SaldoPendienteUSD = Math.Round(cxcPac.SaldoPendienteUSD + totalUsd, 2);
-                        cxcPac.SaldoRevaluadoBs = Math.Round(cxcPac.SaldoPendienteUSD * tasaAplicada, 2);
-                        cxcPac.Estado = "Pendiente";
+                        if (esDiferencialCambiario)
+                        {
+                            // ND por diferencial cambiario puro en Bs.: NO infla la deuda nominal en USD.
+                            cxcPac.TasaUltimaRevaluacionBCV = tasaAplicada;
+                            var baseSaldoBs = cxcPac.SaldoRevaluadoBs ?? Math.Round(cxcPac.SaldoPendienteUSD * facturaOrigen.TasaDeCambio, 2);
+                            cxcPac.SaldoRevaluadoBs = Math.Round(baseSaldoBs + totalBs, 2);
+                        }
+                        else
+                        {
+                            cxcPac.MontoTotalUSD = Math.Round(cxcPac.MontoTotalUSD + totalUsd, 2);
+                            cxcPac.SaldoPendienteUSD = Math.Round(cxcPac.SaldoPendienteUSD + totalUsd, 2);
+                            cxcPac.SaldoRevaluadoBs = Math.Round(cxcPac.SaldoPendienteUSD * tasaAplicada, 2);
+                            cxcPac.Estado = "Pendiente";
+                        }
                     }
-                    else
+                    else if (!esDiferencialCambiario)
                     {
                         _context.CuentasPorCobrar.Add(new CuentaPorCobrar
                         {
@@ -2672,6 +2831,38 @@ namespace Tyted.API.Services
                                 Observacion = $"Restitución por ND #{nota.NumeroFactura}"
                             });
                         }
+                    }
+                }
+                else if (esDiferencialCambiario)
+                {
+                    foreach (var det in nota.Detalles.Where(d => d.EsCuentaDeTerceros && d.MedicoId.HasValue))
+                    {
+                        var pctCom = det.PorcentajeComisionClinica;
+                        var brutoBs = Math.Round(det.SubtotalLineaMonedaExt, 2);
+                        var netoBs = Math.Round(brutoBs * (1m - (pctCom / 100m)), 2);
+
+                        _context.AjustesHonorariosMedicos.Add(new AjusteHonorarioMedico
+                        {
+                            EmpresaId = dto.EmpresaId,
+                            MedicoId = det.MedicoId!.Value,
+                            FacturaOrigenId = facturaOrigen.VentaId,
+                            NotaAjusteId = nota.VentaId,
+                            DetalleNotaId = det.IdDetalle,
+                            DetalleFacturaOrigenId = det.DetalleOrigenId,
+                            TipoAjuste = "CREDITO_ND",
+                            NumeroNota = nota.NumeroFactura,
+                            NumeroFacturaOrigen = facturaOrigen.NumeroFactura,
+                            DescripcionServicio = det.DescripcionSnapshot ?? det.CodigoProd ?? "Diferencial cambiario honorario",
+                            YaEstabaLiquidado = false,
+                            MontoBrutoUSD = 0m,
+                            MontoBrutoBs = brutoBs,
+                            PorcentajeComisionClinica = pctCom,
+                            NetoMedicoUSD = 0m,
+                            NetoMedicoBs = netoBs,
+                            Estado = "PENDIENTE",
+                            FechaRegistro = nota.FechaVenta,
+                            Observacion = $"Diferencial cambiario Bs. por ND #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura}"
+                        });
                     }
                 }
 

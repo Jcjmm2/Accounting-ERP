@@ -50,6 +50,7 @@ export default function ModalNotasYAnulacion({
   const [seleccionesNc, setSeleccionesNc] = useState({}); // { [idDetalle]: { checked, cantidad, modoDesc, valorDesc } }
   const [notaRevertidaId, setNotaRevertidaId] = useState('');
   const [tasaNd, setTasaNd] = useState(num(tasaActualBcv) > 0 ? String(tasaActualBcv) : '');
+  const [usdBaseDiferencial, setUsdBaseDiferencial] = useState('');
   const [lineasNd, setLineasNd] = useState([]); // { codigoProd, idProductoUnidad, descripcion, cantidad, precioUnitarioUSD, medicoId, esTerceros }
   const [busqProdNd, setBusqProdNd] = useState('');
 
@@ -100,6 +101,8 @@ export default function ModalNotasYAnulacion({
         const data = await res.json();
         if (!activo) return;
         setSaldos(data);
+        const usdSugDif = num(data.saldoDisponibleUSD) > 0.005 ? num(data.saldoDisponibleUSD) : num(venta?.totalMonedaBase);
+        setUsdBaseDiferencial(usdSugDif > 0 ? String(usdSugDif.toFixed(2)) : '');
 
         const estadoF = String(data.estadoFiscal || 'EMITIDA').toUpperCase();
         if (modo === 'ND') {
@@ -134,7 +137,7 @@ export default function ModalNotasYAnulacion({
     }
     cargarSaldos();
     return () => { activo = false; };
-  }, [abierto, modo, ventaId, empresaId, API_URL, numeroControlInicial, tasaActualBcv, venta?.tasaDeCambio]);
+  }, [abierto, modo, ventaId, empresaId, API_URL, numeroControlInicial, tasaActualBcv, venta?.tasaDeCambio, venta?.totalMonedaBase]);
 
   if (!abierto || !venta) return null;
 
@@ -253,6 +256,12 @@ export default function ModalNotasYAnulacion({
       if (lineasPayload.length === 0) { alert('Seleccione al menos un renglón para aplicar el descuento.'); return; }
     } else if (modo === 'ND' && tipoAjuste === 'REVERSO_NC') {
       if (!notaRevertidaId) { alert('Seleccione la Nota de Crédito a revertir.'); return; }
+    } else if (modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO') {
+      const tasaOrig = num(saldos?.tasaDeCambio);
+      const usdDif = num(usdBaseDiferencial);
+      const tasaPg = num(tasaNd);
+      if (usdDif <= 0) { alert('Indique el monto base en USD cobrado sobre el cual se calcula el diferencial.'); return; }
+      if (tasaPg <= tasaOrig) { alert(`La tasa de pago (${tasaPg.toFixed(4)}) debe ser mayor a la tasa de emisión (${tasaOrig.toFixed(4)}).`); return; }
     } else if (modo === 'ND' && tipoAjuste === 'CARGO_ADICIONAL') {
       if (lineasNd.length === 0) { alert('Agregue al menos un ítem/cargo para la Nota de Débito.'); return; }
       for (const l of lineasNd) {
@@ -295,8 +304,10 @@ export default function ModalNotasYAnulacion({
         motivoAjuste: motivo.trim(),
         numeroControl: esFormaLibre ? String(numeroControl || '').trim() : null,
         formatoEmision: modoEmision,
-        tasaDeCambio: (modo === 'ND' && tipoAjuste === 'CARGO_ADICIONAL') ? num(tasaNd) : null,
-        esDiferencialCambiario: false,
+        tasaDeCambio: (modo === 'ND' && (tipoAjuste === 'CARGO_ADICIONAL' || tipoAjuste === 'DIFERENCIAL_CAMBIARIO')) ? num(tasaNd) : null,
+        esDiferencialCambiario: modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO',
+        usdBaseDiferencial: (modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO') ? num(usdBaseDiferencial) : null,
+        tasaPagoDiferencial: (modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO') ? num(tasaNd) : null,
         destinoExcedenteNC: tieneExcedenteSobreCxc ? destinoExcedenteNC : null,
         cuentaContableExcedenteId: tieneExcedenteSobreCxc && cuentaContableExcedenteId ? Number(cuentaContableExcedenteId) : null,
         usernameSupervisor: requiereSupervisorNc && usernameSupervisor.trim() ? usernameSupervisor.trim() : null,
@@ -392,7 +403,7 @@ export default function ModalNotasYAnulacion({
             </div>
 
             {/* Selector de escenario */}
-            <div style={{ display: 'grid', gridTemplateColumns: modo === 'ND' && tipoAjuste === 'CARGO_ADICIONAL' ? '1fr 1fr' : '1fr', gap: '10px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: modo === 'ND' && (tipoAjuste === 'CARGO_ADICIONAL' || tipoAjuste === 'DIFERENCIAL_CAMBIARIO') ? '1fr 1fr' : '1fr', gap: '10px' }}>
               <div>
                 <label style={{ fontSize: '0.74rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Escenario del Ajuste</label>
                 <select value={tipoAjuste} onChange={(e) => setTipoAjuste(e.target.value)} style={inputSt}>
@@ -405,14 +416,17 @@ export default function ModalNotasYAnulacion({
                   ) : (
                     <>
                       {saldos.estadoFiscal !== 'ANULADA_NC' && <option value="CARGO_ADICIONAL">ND — Cargo Adicional / Ítem Omitido</option>}
+                      {saldos.estadoFiscal !== 'ANULADA_NC' && <option value="DIFERENCIAL_CAMBIARIO">ND — Diferencial Cambiario BCV (Solo Bs. / Ref. $ 0,00)</option>}
                       {notasNcRevertibles.length > 0 && <option value="REVERSO_NC">ND — Reverso de Nota de Crédito emitida por error</option>}
                     </>
                   )}
                 </select>
               </div>
-              {modo === 'ND' && tipoAjuste === 'CARGO_ADICIONAL' && (
+              {modo === 'ND' && (tipoAjuste === 'CARGO_ADICIONAL' || tipoAjuste === 'DIFERENCIAL_CAMBIARIO') && (
                 <div>
-                  <label style={{ fontSize: '0.74rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Tasa BCV aplicable a la ND (Bs./USD)</label>
+                  <label style={{ fontSize: '0.74rem', color: C.mute, display: 'block', marginBottom: '4px' }}>
+                    {tipoAjuste === 'DIFERENCIAL_CAMBIARIO' ? 'Tasa BCV de Pago / Liquidación (Bs./USD)' : 'Tasa BCV aplicable a la ND (Bs./USD)'}
+                  </label>
                   <input type="number" step="0.0001" value={tasaNd} onChange={(e) => setTasaNd(e.target.value)} style={inputSt} required />
                 </div>
               )}
@@ -513,6 +527,26 @@ export default function ModalNotasYAnulacion({
                     })}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO' && (
+              <div style={{ background: '#0f1b2d', border: '1px solid #1d4ed8', borderRadius: '8px', padding: '10px', display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '10px', alignItems: 'center' }}>
+                <div>
+                  <label style={{ fontSize: '0.74rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Monto Base USD Cobrado</label>
+                  <input type="number" step="0.01" min="0.01" value={usdBaseDiferencial} onChange={(e) => setUsdBaseDiferencial(e.target.value)} style={inputSt} required />
+                </div>
+                <div style={{ fontSize: '0.78rem', lineHeight: 1.45 }}>
+                  <div>
+                    <b>Diferencial BCV estimado (solo Bs., Ref. $ 0,00):</b>{' '}
+                    <b style={{ color: C.verde }}>
+                      {fmtBs(Math.max(0, num(usdBaseDiferencial) * (num(tasaNd) - num(saldos.tasaDeCambio))))} Bs.
+                    </b>
+                  </div>
+                  <div style={{ color: C.mute, fontSize: '0.73rem' }}>
+                    Prorratea automáticamente según proporción Exento / Gravado 16% / Honorarios Art. 10 LIVA de la factura #{saldos.numeroFactura} sin inflar la CxC nominal en USD.
+                  </div>
+                </div>
               </div>
             )}
 

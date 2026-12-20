@@ -113,6 +113,7 @@ namespace Tyted.API.Models.DTOs
         public int VentaId { get; set; }
         public string NumeroFactura { get; set; } = string.Empty;
         public string? NumeroControl { get; set; }
+        public string FormatoEmision { get; set; } = "FORMA_LIBRE";
         public DateTime FechaVenta { get; set; }
         public decimal TotalMonedaBase { get; set; }
         public decimal TotalMonedaExt { get; set; }
@@ -134,6 +135,7 @@ namespace Tyted.API.Models.DTOs
         public FacturaAfectadaResumenDto? FacturaAfectada { get; set; }
         public string NumeroFactura { get; set; } = string.Empty;
         public string? NumeroControl { get; set; }
+        public string FormatoEmision { get; set; } = "FORMA_LIBRE";
         public DateTime FechaVenta { get; set; }
         public decimal TasaDeCambio { get; set; }
         public bool IsAnulada { get; set; }
