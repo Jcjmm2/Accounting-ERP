@@ -47,6 +47,7 @@ public class MappingContable
     /// <summary>Gasto "Comisiones Bancarias" (5.x): comisiones cobradas al liquidar lotes POS o transferencias.</summary>
     public string ComisionesBancarias { get; set; } = "5.1.2";
     public string DevolucionesDescuentosVentas { get; set; } = "4.1.9.01";
+    public string DevolucionContadoCaja { get; set; } = "1.1.1.1.01";
     public string ReembolsosPorPagar { get; set; } = "2.1.4.02";
     public string IgtfPorPagar { get; set; } = "2.1.5.02";
     public string DiferencialCambiarioGanancia { get; set; } = "4.2.1.01";
@@ -221,6 +222,20 @@ public class MotorAsientosAutomaticos
             ? await BuscarCuentaActivaAsync(venta.EmpresaId,
                 await ResolverCodigoCuentaAsync(venta.EmpresaId, "IGTF_POR_PAGAR", _mapping.IgtfPorPagar), faltantes)
             : null;
+        var deltaDifComp = (!esNotaCredito && Math.Abs(venta.DiferencialCambiarioCompensacionBs) >= 0.01m)
+            ? Math.Round(venta.DiferencialCambiarioCompensacionBs, 2, MidpointRounding.AwayFromZero)
+            : 0m;
+        CuentaContable? cuentaDifComp = null;
+        if (deltaDifComp > 0m)
+        {
+            cuentaDifComp = await BuscarCuentaActivaAsync(venta.EmpresaId,
+                await ResolverCodigoCuentaAsync(venta.EmpresaId, "DIFERENCIAL_CAMBIARIO_PERDIDA", _mapping.DiferencialCambiarioPerdida), faltantes);
+        }
+        else if (deltaDifComp < 0m)
+        {
+            cuentaDifComp = await BuscarCuentaActivaAsync(venta.EmpresaId,
+                await ResolverCodigoCuentaAsync(venta.EmpresaId, "DIFERENCIAL_CAMBIARIO_GANANCIA", _mapping.DiferencialCambiarioGanancia), faltantes);
+        }
 
         // --- LÍNEAS POR CONCEPTO DE INGRESO (módulo fiscal, sin inventario) ---
         // Cuando la venta trae líneas con ConceptoOperacionalId, el Haber de
@@ -392,6 +407,44 @@ public class MotorAsientosAutomaticos
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = 0m, Haber = montoIva });
             if (montoIgtf > 0m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIgtf!.Id, Debe = 0m, Haber = montoIgtf });
+
+            // Compensación de diferencial cambiario si re-factura una NC en divisas de otra tasa (tasa hoy != tasa origen)
+            if (deltaDifComp != 0m && cuentaDebe != null && cuentaDifComp != null)
+            {
+                var lineaCaja = lineas.FirstOrDefault(l => l.CuentaContableId == cuentaDebe.Id && l.Debe > 0m);
+                if (lineaCaja != null)
+                {
+                    if (deltaDifComp > 0m)
+                    {
+                        var ajuste = Math.Min(lineaCaja.Debe, deltaDifComp);
+                        if (ajuste > 0m)
+                        {
+                            lineaCaja.Debe = Math.Round(lineaCaja.Debe - ajuste, 2);
+                            if (lineaCaja.Debe <= 0.004m)
+                                lineas.Remove(lineaCaja);
+                            lineas.Add(new AsientoDetalle
+                            {
+                                CuentaContableId = cuentaDifComp.Id,
+                                Debe = ajuste,
+                                Haber = 0m,
+                                Referencia = $"Dif. Camb. Re-fact. {venta.NumeroFactura}"
+                            });
+                        }
+                    }
+                    else
+                    {
+                        var absAjuste = Math.Abs(deltaDifComp);
+                        lineaCaja.Debe = Math.Round(lineaCaja.Debe + absAjuste, 2);
+                        lineas.Add(new AsientoDetalle
+                        {
+                            CuentaContableId = cuentaDifComp.Id,
+                            Debe = 0m,
+                            Haber = absAjuste,
+                            Referencia = $"Dif. Camb. Re-fact. {venta.NumeroFactura}"
+                        });
+                    }
+                }
+            }
         }
         else
         {
@@ -441,8 +494,8 @@ public class MotorAsientosAutomaticos
             Generada = true,
             AsientoId = asiento.Id,
             NumeroComprobante = asiento.NumeroComprobante,
-            TotalDebe = montoTotal,
-            TotalHaber = montoTotal,
+            TotalDebe = asiento.TotalDebe,
+            TotalHaber = asiento.TotalHaber,
             Mensaje = esNotaCredito
                 ? "Comprobante contable de la nota de crédito/anulación generado."
                 : "Comprobante contable de la venta generado."
@@ -453,7 +506,7 @@ public class MotorAsientosAutomaticos
     /// Asiento contable automático para Notas de Crédito (NC) y Notas de Débito (ND)
     /// emitidas conforme a SNAT/2011/0071: separa estrictamente los ingresos/devoluciones
     /// propios de la clínica de los honorarios médicos por cuenta de terceros (2.1.1.1.08),
-    /// y distribuye la contrapartida entre rebaja de CxC, Cashea, Anticipo o Reembolso.
+    /// y distribuye la contrapartida entre rebaja de CxC, Cashea, Anticipo, Reembolso o Devolución a Caja.
     /// </summary>
     public async Task<MotorAsientosResponse> GenerarAsientoNotaAjusteAsync(
         Venta nota,
@@ -463,7 +516,8 @@ public class MotorAsientosAutomaticos
         decimal anticipoGeneradoBs,
         decimal reembolsoBs,
         int usuarioId = 1,
-        int? cuentaContableExcedenteId = null)
+        int? cuentaContableExcedenteId = null,
+        decimal devolucionCajaBs = 0m)
     {
         if (nota.AsientoContableId.HasValue)
             return new MotorAsientosResponse
@@ -567,17 +621,19 @@ public class MotorAsientosAutomaticos
             if (cuentaIva != null && ivaBs > 0m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva.Id, Debe = ivaBs, Haber = 0m, Referencia = nota.NumeroFactura });
 
-            // HABER: Rebaja CxC Paciente + Rebaja CxC Cashea + Anticipo Generado + Reembolso por Pagar
+            // HABER: Rebaja CxC Paciente + Rebaja CxC Cashea + Anticipo Generado + Reembolso por Pagar + Devolución Caja Contado
             var cxcPacBs = Math.Round(Math.Max(0m, rebajaCxcPacienteBs), 2);
             var cxcCasBs = Math.Round(Math.Max(0m, rebajaCxcCasheaBs), 2);
             var antBs = Math.Round(Math.Max(0m, anticipoGeneradoBs), 2);
             var reemBs = Math.Round(Math.Max(0m, reembolsoBs), 2);
+            var devCajaBs = Math.Round(Math.Max(0m, devolucionCajaBs), 2);
 
-            var sumaHaber = Math.Round(cxcPacBs + cxcCasBs + antBs + reemBs, 2);
+            var sumaHaber = Math.Round(cxcPacBs + cxcCasBs + antBs + reemBs + devCajaBs, 2);
             if (Math.Abs(sumaHaber - totalBs) >= 0.01m)
             {
                 var dif = Math.Round(totalBs - sumaHaber, 2);
                 if (cxcPacBs > 0m) cxcPacBs = Math.Max(0m, cxcPacBs + dif);
+                else if (devCajaBs > 0m) devCajaBs = Math.Max(0m, devCajaBs + dif);
                 else if (antBs > 0m) antBs = Math.Max(0m, antBs + dif);
                 else if (reemBs > 0m) reemBs = Math.Max(0m, reemBs + dif);
                 else if (cxcCasBs > 0m) cxcCasBs = Math.Max(0m, cxcCasBs + dif);
@@ -607,6 +663,11 @@ public class MotorAsientosAutomaticos
             {
                 var ctaReem = await ResolverCuentaExcedenteNotaAsync(nota.EmpresaId, cuentaContableExcedenteId, "REEMBOLSOS_POR_PAGAR", faltantes);
                 if (ctaReem != null) lineas.Add(new AsientoDetalle { CuentaContableId = ctaReem.Id, Debe = 0m, Haber = reemBs, Referencia = nota.NumeroFactura });
+            }
+            if (devCajaBs > 0m)
+            {
+                var ctaDevCaja = await ResolverCuentaExcedenteNotaAsync(nota.EmpresaId, cuentaContableExcedenteId, "DEVOLUCION_CONTADO_CAJA", faltantes);
+                if (ctaDevCaja != null) lineas.Add(new AsientoDetalle { CuentaContableId = ctaDevCaja.Id, Debe = 0m, Haber = devCajaBs, Referencia = nota.NumeroFactura });
             }
         }
         else

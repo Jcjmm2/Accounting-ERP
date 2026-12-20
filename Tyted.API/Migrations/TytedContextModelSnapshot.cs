@@ -4220,6 +4220,9 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<int?>("NotaCreditoReemplazoId")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("NotaRevertidaId")
                         .HasColumnType("integer");
 
@@ -4279,6 +4282,10 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("SubtotalMonedaExt")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<string>("SupervisorAutorizadorTasa")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<decimal>("TasaDeCambio")
                         .HasColumnType("decimal(18, 4)");
 
@@ -4330,6 +4337,9 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<bool>("UsaTasaHistoricaOrigen")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Usuario")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -4345,6 +4355,8 @@ namespace Tyted.API.Migrations
                     b.HasIndex("ClienteId");
 
                     b.HasIndex("FacturaOrigenId");
+
+                    b.HasIndex("NotaCreditoReemplazoId");
 
                     b.HasIndex("NotaRevertidaId");
 
@@ -5251,6 +5263,11 @@ namespace Tyted.API.Migrations
                         .HasForeignKey("FacturaOrigenId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("Tyted.API.Models.Venta", "NotaCreditoReemplazo")
+                        .WithMany()
+                        .HasForeignKey("NotaCreditoReemplazoId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("Tyted.API.Models.Venta", "NotaRevertida")
                         .WithMany()
                         .HasForeignKey("NotaRevertidaId")
@@ -5261,6 +5278,8 @@ namespace Tyted.API.Migrations
                     b.Navigation("Cliente");
 
                     b.Navigation("FacturaOrigen");
+
+                    b.Navigation("NotaCreditoReemplazo");
 
                     b.Navigation("NotaRevertida");
                 });

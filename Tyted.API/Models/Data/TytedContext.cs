@@ -411,6 +411,15 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .HasForeignKey(v => v.NotaRevertidaId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            modelBuilder.Entity<Venta>()
+                .HasIndex(v => v.NotaCreditoReemplazoId);
+
+            modelBuilder.Entity<Venta>()
+                .HasOne(v => v.NotaCreditoReemplazo)
+                .WithMany()
+                .HasForeignKey(v => v.NotaCreditoReemplazoId)
+                .OnDelete(DeleteBehavior.SetNull);
+
             modelBuilder.Entity<AjusteHonorarioMedico>(entity =>
             {
                 entity.HasIndex(a => new { a.EmpresaId, a.MedicoId, a.Estado });

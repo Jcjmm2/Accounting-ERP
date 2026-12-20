@@ -267,6 +267,30 @@ namespace Tyted.API.Models
 
         [NotMapped]
         public bool ExonerarIgtf { get; set; } = false;
+
+        // --- DEVOLUCIÓN CONTADO A CAJA, RE-FACTURACIÓN Y TASA HISTÓRICA ---
+        public int? NotaCreditoReemplazoId { get; set; }
+
+        [JsonIgnore]
+        [ForeignKey(nameof(NotaCreditoReemplazoId))]
+        public Venta? NotaCreditoReemplazo { get; set; }
+
+        public bool UsaTasaHistoricaOrigen { get; set; } = false;
+
+        [StringLength(100)]
+        public string? SupervisorAutorizadorTasa { get; set; }
+
+        [NotMapped]
+        public bool UsarTasaHistoricaOrigen { get; set; } = false;
+
+        [NotMapped]
+        public string? ClaveSupervisor { get; set; }
+
+        [NotMapped]
+        public string? UsernameSupervisor { get; set; }
+
+        [NotMapped]
+        public decimal DiferencialCambiarioCompensacionBs { get; set; } = 0m;
     }
 
 }

@@ -790,7 +790,7 @@ namespace Tyted.API.Controllers
                 .Include(m => m.CajaSesion)
                 .Include(m => m.CuentaBancariaSugerida)
                 .Where(m => m.EmpresaId == empresaId
-                    && m.Tipo == "INGRESO"
+                    && (m.Tipo == "INGRESO" || m.Tipo == "EGRESO")
                     && (m.EstadoLiquidacion == "PENDIENTE_CIERRE" || m.EstadoLiquidacion == "PENDIENTE_DEPOSITO"));
 
             if (cajaSesionId.HasValue && cajaSesionId.Value > 0)
@@ -828,12 +828,13 @@ namespace Tyted.API.Controllers
                     g.Key.BancoSugerido,
                     SugiereIndividual = g.Key.MetodoPago is "TRANSFERENCIA" or "PAGO_MOVIL" or "ZELLE",
                     Cantidad = g.Count(),
-                    TotalUSD = Math.Round(g.Sum(x => x.MontoUSD), 2),
-                    TotalVES = Math.Round(g.Sum(x => x.MontoVES), 2),
+                    TotalUSD = Math.Round(g.Sum(x => (x.Tipo == "EGRESO" ? -1m : 1m) * x.MontoUSD), 2),
+                    TotalVES = Math.Round(g.Sum(x => (x.Tipo == "EGRESO" ? -1m : 1m) * x.MontoVES), 2),
                     MovimientoCajaIds = g.Select(x => x.Id).ToList(),
                     Items = g.Select(x => new
                     {
                         x.Id,
+                        x.Tipo,
                         x.Fecha,
                         x.MetodoPago,
                         x.Moneda,
@@ -907,18 +908,39 @@ namespace Tyted.API.Controllers
                         return BadRequest(new { message = "Uno o más movimientos de caja no pertenecen a la empresa." });
                     if (movs.Any(m => m.EstadoLiquidacion == "LIQUIDADO_BANCO" || m.EstadoLiquidacion == "ANULADO"))
                         return BadRequest(new { message = "Uno o más movimientos de caja ya fueron liquidados o están anulados." });
-                    if (movs.Any(m => m.Tipo != "INGRESO"))
-                        return BadRequest(new { message = "Solo se pueden enviar ingresos de caja hacia banco." });
+                    if (movs.Any(m => m.Tipo != "INGRESO" && m.Tipo != "EGRESO"))
+                        return BadRequest(new { message = "Tipo de movimiento de caja no válido para liquidación." });
 
                     var metodoPrincipal = movs.First().MetodoPago;
                     var sesionId = movs.Select(m => m.CajaSesionId).FirstOrDefault(id => id.HasValue);
                     var cuentaCajaOrigenId = movs.Select(m => m.CuentaContableCajaId).FirstOrDefault(id => id.HasValue);
 
-                    var sumUsd = Math.Round(movs.Sum(m => m.MontoUSD), 2);
-                    var sumVes = Math.Round(movs.Sum(m => m.MontoVES), 2);
+                    var sumUsd = Math.Round(movs.Sum(m => (m.Tipo == "EGRESO" ? -1m : 1m) * m.MontoUSD), 2);
+                    var sumVes = Math.Round(movs.Sum(m => (m.Tipo == "EGRESO" ? -1m : 1m) * m.MontoVES), 2);
                     var brutoEnMonedaBanco = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
-                        ? (sumUsd > 0m ? sumUsd : Math.Round(sumVes / tasaRef, 2))
-                        : (sumVes > 0m ? sumVes : Math.Round(sumUsd * tasaRef, 2));
+                        ? (Math.Abs(sumUsd) > 0m ? sumUsd : Math.Round(sumVes / tasaRef, 2))
+                        : (Math.Abs(sumVes) > 0m ? sumVes : Math.Round(sumUsd * tasaRef, 2));
+
+                    if (brutoEnMonedaBanco < -0.01m)
+                    {
+                        return BadRequest(new { message = $"El neto seleccionado en caja ({brutoEnMonedaBanco:0.00} {banco.Moneda}) es negativo y no puede depositarse en banco." });
+                    }
+                    if (brutoEnMonedaBanco <= 0.01m)
+                    {
+                        foreach (var mc in movs)
+                            mc.EstadoLiquidacion = "LIQUIDADO_BANCO";
+                        await _context.SaveChangesAsync();
+                        resultados.Add(new
+                        {
+                            metodoPago = metodoPrincipal,
+                            cantidadMovimientos = movs.Count,
+                            banco = banco.Banco,
+                            montoBanco = 0m,
+                            moneda = banco.Moneda,
+                            compensadoEnCero = true
+                        });
+                        continue;
+                    }
 
                     var montoLiquidarMonedaBanco = lote.MontoLiquidarCuenta.HasValue && lote.MontoLiquidarCuenta.Value > 0m
                         ? Math.Round(lote.MontoLiquidarCuenta.Value, 2)

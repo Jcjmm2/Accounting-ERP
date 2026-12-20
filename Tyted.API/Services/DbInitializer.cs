@@ -573,6 +573,7 @@ namespace Tyted.API.Services
                 ("IVA_CREDITO", "1.1.5.02"),
                 ("INGRESOS_VENTAS", "4.1.1"),
                 ("DEVOLUCIONES_DESCUENTOS_VENTAS", "4.1.9.01"),
+                ("DEVOLUCION_CONTADO_CAJA", "1.1.1.1.01"),
                 ("REEMBOLSOS_POR_PAGAR", "2.1.4.02"),
                 ("DIFERENCIAL_CAMBIARIO_GANANCIA", "4.2.1.01"),
                 ("DIFERENCIAL_CAMBIARIO_PERDIDA", "5.2.1.01"),
