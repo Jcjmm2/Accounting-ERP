@@ -228,7 +228,40 @@ namespace Tyted.API.Services
             // Aplica las migraciones pendientes (crea la BD si no existe) y las
             // registra en __EFMigrationsHistory. Idempotente: en una BD al día
             // no ejecuta nada.
-            context.Database.Migrate();
+            try
+            {
+                context.Database.Migrate();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[DbInitializer] Advertencia en context.Database.Migrate(): {ex.Message} | Inner: {ex.InnerException?.Message}");
+            }
+
+            if (context.Database.IsNpgsql())
+            {
+                AsegurarEsquemaCriticoPostgres(context);
+            }
+        }
+
+        private static void AsegurarEsquemaCriticoPostgres(TytedContext context)
+        {
+            const string ddl = """
+                ALTER TABLE "PlanesCashea" ADD COLUMN IF NOT EXISTS "ComisionSobreVentaTotal" boolean NOT NULL DEFAULT TRUE;
+                ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "MontoFinanciadoADesembolsarUSD" numeric(18,4) NOT NULL DEFAULT 0;
+                ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "NotaCreditoReemplazoId" integer NULL;
+                ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "UsaTasaHistoricaOrigen" boolean NOT NULL DEFAULT FALSE;
+                ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "SupervisorAutorizadorTasa" character varying(100) NULL;
+                CREATE INDEX IF NOT EXISTS "IX_Ventas_NotaCreditoReemplazoId" ON "Ventas" ("NotaCreditoReemplazoId");
+                DO $$ BEGIN
+                    ALTER TABLE "Ventas" ALTER COLUMN "DestinoExcedenteNC" TYPE character varying(40);
+                EXCEPTION WHEN others THEN NULL;
+                END $$;
+                DO $$ BEGIN
+                    ALTER TABLE "AjustesHonorariosMedicos" ALTER COLUMN "Estado" TYPE character varying(30);
+                EXCEPTION WHEN others THEN NULL;
+                END $$;
+                """;
+            context.Database.ExecuteSqlRaw(ddl);
         }
 
         // -------------------------------------------------------------------------
