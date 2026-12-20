@@ -130,6 +130,7 @@ namespace Tyted.API.Controllers
             existente.PorcentajeInicial = dto.PorcentajeInicial;
             existente.PorcentajeFinanciado = dto.PorcentajeFinanciado;
             existente.PorcentajeComisionTec = dto.PorcentajeComisionTec;
+            existente.ComisionSobreVentaTotal = dto.ComisionSobreVentaTotal;
             existente.AplicaIvaComision = dto.AplicaIvaComision;
             existente.PorcentajeDescuentoFactoring = dto.PorcentajeDescuentoFactoring;
             existente.PorcentajeAsumeClinica = dto.PorcentajeAsumeClinica;

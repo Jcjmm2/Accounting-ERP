@@ -107,6 +107,25 @@ public class CasheaService
                 PorcentajeInicial = 40m,
                 PorcentajeFinanciado = 60m,
                 PorcentajeComisionTec = 4m,
+                ComisionSobreVentaTotal = true,
+                AplicaIvaComision = true,
+                PorcentajeDescuentoFactoring = 4m,
+                PorcentajeAsumeClinica = 100m,
+                PorcentajeAsumeMedico = 0m,
+                ModoProrrateo = "FIJO",
+                FechaVigenciaDesde = new DateTime(2026, 1, 1),
+                Activo = true
+            });
+            await _context.SaveChangesAsync();
+
+            _context.PlanesCashea.Add(new PlanCashea
+            {
+                EmpresaId = empresaId,
+                Nombre = "Plan Estándar Cashea (5% Venta Total / 4% Factoring)",
+                PorcentajeInicial = 40m,
+                PorcentajeFinanciado = 60m,
+                PorcentajeComisionTec = 5m,
+                ComisionSobreVentaTotal = true,
                 AplicaIvaComision = true,
                 PorcentajeDescuentoFactoring = 4m,
                 PorcentajeAsumeClinica = 100m,
@@ -164,7 +183,7 @@ public class CasheaService
                 ? pFound : null;
 
             decimal comUsd = row.MontoComisionTecUSD ?? (match != null && plan != null
-                ? Math.Round(match.MontoFacturaUSD * (plan.PorcentajeComisionTec / 100m), 2)
+                ? Math.Round((plan.ComisionSobreVentaTotal ? match.MontoFacturaUSD : brutoUsd) * (plan.PorcentajeComisionTec / 100m), 2)
                 : 0m);
             decimal ivaUsd = row.MontoIvaComisionUSD ?? (plan?.AplicaIvaComision == false ? 0m : Math.Round(comUsd * 0.16m, 2));
             decimal factUsd = row.MontoDescuentoFactoringUSD ?? (plan != null
@@ -449,19 +468,62 @@ public class CasheaService
                 }
             }
 
+            var totalPendienteOrdenesUsd = Math.Round(ordenes.Sum(o => o.MontoPendienteUSD), 2);
+            var capitalADesembolsarObjetivoUsd = dto.MontoFinanciadoADesembolsarExcelUSD.HasValue && dto.MontoFinanciadoADesembolsarExcelUSD.Value > 0m
+                ? Math.Round(dto.MontoFinanciadoADesembolsarExcelUSD.Value, 2)
+                : (dto.MontoBrutoFinanciadoExcelUSD.HasValue && dto.MontoBrutoFinanciadoExcelUSD.Value > 0m
+                    ? Math.Round(dto.MontoBrutoFinanciadoExcelUSD.Value, 2)
+                    : totalPendienteOrdenesUsd);
+
+            var overrideLineasDict = (dto.Lineas ?? new List<OverrideLineaLoteCasheaDto>())
+                .GroupBy(l => l.OrdenCasheaId)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var ordenesOrdenadasParaAsignacion = ordenes
+                .OrderBy(o => (overrideLineasDict.TryGetValue(o.Id, out var ov) && (ov.CantidadCuotas ?? 3) > 3) ? 1 : 0)
+                .ThenBy(o => o.MontoPendienteUSD)
+                .ThenBy(o => o.Id)
+                .ToList();
+
+            var capitalPorOrden = new Dictionary<int, decimal>();
+            var desembolsoParcialActivo = capitalADesembolsarObjetivoUsd < totalPendienteOrdenesUsd - 0.01m;
+            if (!desembolsoParcialActivo)
+            {
+                foreach (var o in ordenes)
+                {
+                    overrideLineasDict.TryGetValue(o.Id, out var ov);
+                    capitalPorOrden[o.Id] = Math.Round(ov?.MontoFinanciadoUSD ?? o.MontoPendienteUSD, 2);
+                }
+            }
+            else
+            {
+                decimal restanteDesembolsar = capitalADesembolsarObjetivoUsd;
+                foreach (var o in ordenesOrdenadasParaAsignacion)
+                {
+                    overrideLineasDict.TryGetValue(o.Id, out var ov);
+                    var topeLinea = ov?.MontoFinanciadoUSD.HasValue == true && ov.MontoFinanciadoUSD.Value > 0m
+                        ? Math.Min(o.MontoPendienteUSD, ov.MontoFinanciadoUSD.Value)
+                        : o.MontoPendienteUSD;
+                    var asignar = Math.Max(0m, Math.Min(restanteDesembolsar, Math.Round(topeLinea, 2)));
+                    capitalPorOrden[o.Id] = asignar;
+                    restanteDesembolsar = Math.Round(restanteDesembolsar - asignar, 2);
+                }
+            }
+
             decimal sumBrutoUsd = 0m, sumComUsd = 0m, sumIvaUsd = 0m, sumFactoringUsd = 0m, sumNetoUsd = 0m;
             decimal cxcHistT0Bs = 0m, cxcValorT1Bs = 0m, difComBs = 0m, difTercerosBs = 0m, asumeMedicoBs = 0m;
             var detallesLote = new List<LoteCasheaDetalle>();
 
             foreach (var o in ordenes)
             {
-                var overrideLinea = dto.Lineas?.FirstOrDefault(l => l.OrdenCasheaId == o.Id);
+                overrideLineasDict.TryGetValue(o.Id, out var overrideLinea);
                 PlanCashea? plan = o.PlanCasheaId.HasValue && planes.TryGetValue(o.PlanCasheaId.Value, out var pFound)
                     ? pFound : null;
 
-                var brutoUsd = Math.Round(overrideLinea?.MontoFinanciadoUSD ?? o.MontoPendienteUSD, 2);
+                var brutoUsd = capitalPorOrden.TryGetValue(o.Id, out var capAsig) ? capAsig : Math.Round(o.MontoPendienteUSD, 2);
+                var baseComOrden = plan != null && !plan.ComisionSobreVentaTotal ? brutoUsd : o.MontoFacturaUSD;
                 var comUsd = Math.Round(overrideLinea?.MontoComisionTecUSD
-                    ?? (plan != null ? o.MontoFacturaUSD * (plan.PorcentajeComisionTec / 100m) : 0m), 2);
+                    ?? (plan != null ? baseComOrden * (plan.PorcentajeComisionTec / 100m) : 0m), 2);
                 var ivaUsd = Math.Round(overrideLinea?.MontoIvaComisionUSD
                     ?? (plan?.AplicaIvaComision == false ? 0m : comUsd * 0.16m), 2);
                 var factUsd = Math.Round(overrideLinea?.MontoDescuentoFactoringUSD
@@ -485,7 +547,8 @@ public class CasheaService
                 cxcHistT0Bs += histBs;
                 cxcValorT1Bs += valT1Bs;
                 difComBs += Math.Round(costosT0Bs - costosT1Bs, 2, MidpointRounding.AwayFromZero);
-                difTercerosBs += Math.Round(o.MontoTercerosUSD * (t1 - o.TasaEmisionBCV), 2, MidpointRounding.AwayFromZero);
+                var propOrden = o.MontoFinanciadoUSD > 0m ? Math.Min(1m, brutoUsd / o.MontoFinanciadoUSD) : 1m;
+                difTercerosBs += Math.Round(o.MontoTercerosUSD * propOrden * (t1 - o.TasaEmisionBCV), 2, MidpointRounding.AwayFromZero);
 
                 if (o.PorcentajeAsumeMedico > 0m)
                 {
@@ -504,16 +567,55 @@ public class CasheaService
                     MontoDescuentoFactoringUSD = factUsd,
                     MontoNetoUSD = netoUsd,
                     TasaEmisionBCV = o.TasaEmisionBCV,
-                    DiferencialCxcBs = difOrdenCxc
+                    DiferencialCxcBs = difOrdenCxc,
+                    Notas = brutoUsd < o.MontoPendienteUSD - 0.005m
+                        ? $"Desembolso parcial (${brutoUsd:0.00} de ${o.MontoPendienteUSD:0.00} USD)"
+                        : null
                 });
             }
 
             // Si el frontend envía totales exactos validados del Excel (flujo 3 momentos), prevalecen para el asiento
-            if (dto.MontoComisionTecExcelUSD.HasValue) sumComUsd = Math.Round(dto.MontoComisionTecExcelUSD.Value, 2);
-            if (dto.MontoIvaExcelUSD.HasValue) sumIvaUsd = Math.Round(dto.MontoIvaExcelUSD.Value, 2);
-            if (dto.MontoFactoringExcelUSD.HasValue) sumFactoringUsd = Math.Round(dto.MontoFactoringExcelUSD.Value, 2);
-            if (dto.MontoNetoBancarioExcelUSD.HasValue) sumNetoUsd = Math.Round(dto.MontoNetoBancarioExcelUSD.Value, 2);
-            if (dto.MontoBrutoFinanciadoExcelUSD.HasValue) sumBrutoUsd = Math.Round(dto.MontoBrutoFinanciadoExcelUSD.Value, 2);
+            // sin contaminar con ceros si algún campo no vino presente en un reporte antiguo.
+            if (dto.MontoFinanciadoADesembolsarExcelUSD.HasValue && dto.MontoFinanciadoADesembolsarExcelUSD.Value > 0m)
+                sumBrutoUsd = Math.Round(dto.MontoFinanciadoADesembolsarExcelUSD.Value, 2);
+            else if (dto.MontoBrutoFinanciadoExcelUSD.HasValue && dto.MontoBrutoFinanciadoExcelUSD.Value > 0m && !desembolsoParcialActivo)
+                sumBrutoUsd = Math.Round(dto.MontoBrutoFinanciadoExcelUSD.Value, 2);
+
+            if (dto.MontoComisionTecExcelUSD.HasValue && dto.MontoComisionTecExcelUSD.Value > 0m)
+                sumComUsd = Math.Round(dto.MontoComisionTecExcelUSD.Value, 2);
+            if (dto.MontoIvaExcelUSD.HasValue && (dto.MontoIvaExcelUSD.Value > 0m || (dto.MontoComisionTecExcelUSD ?? 0m) > 0m))
+                sumIvaUsd = Math.Round(dto.MontoIvaExcelUSD.Value, 2);
+            if (dto.MontoFactoringExcelUSD.HasValue && dto.MontoFactoringExcelUSD.Value > 0m)
+                sumFactoringUsd = Math.Round(dto.MontoFactoringExcelUSD.Value, 2);
+
+            var provRetIvaUsd = 0m;
+            var provRetIslrUsd = 0m;
+            if (dto.CompensacionDescontoRetenciones)
+            {
+                provRetIvaUsd = dto.MontoRetIvaExcelUSD.HasValue && dto.MontoRetIvaExcelUSD.Value > 0m
+                    ? Math.Round(dto.MontoRetIvaExcelUSD.Value, 2)
+                    : (cfg.AplicaRetencionIva ? Math.Round(sumIvaUsd * (cfg.PorcentajeRetencionIva / 100m), 2) : 0m);
+                provRetIslrUsd = dto.MontoRetIslrExcelUSD.HasValue && dto.MontoRetIslrExcelUSD.Value > 0m
+                    ? Math.Round(dto.MontoRetIslrExcelUSD.Value, 2)
+                    : Math.Round(sumComUsd * (cfg.PorcentajeIslrComision / 100m), 2);
+            }
+
+            if (dto.MontoNetoBancarioExcelUSD.HasValue && dto.MontoNetoBancarioExcelUSD.Value > 0m)
+            {
+                sumNetoUsd = Math.Round(dto.MontoNetoBancarioExcelUSD.Value, 2);
+                if ((!dto.MontoFactoringExcelUSD.HasValue || dto.MontoFactoringExcelUSD.Value <= 0m) && sumFactoringUsd <= 0m)
+                {
+                    var factoringImplicitoUsd = Math.Round(
+                        sumBrutoUsd + provRetIvaUsd + provRetIslrUsd - sumNetoUsd - sumComUsd - sumIvaUsd, 2);
+                    if (factoringImplicitoUsd > 0.005m)
+                        sumFactoringUsd = factoringImplicitoUsd;
+                }
+            }
+            else
+            {
+                sumNetoUsd = Math.Round(
+                    sumBrutoUsd - sumComUsd - sumIvaUsd - sumFactoringUsd + provRetIvaUsd + provRetIslrUsd, 2);
+            }
 
             var comBaseBs = Math.Round(sumComUsd * t1, 2, MidpointRounding.AwayFromZero);
             var ivaComBs = Math.Round(sumIvaUsd * t1, 2, MidpointRounding.AwayFromZero);
@@ -535,12 +637,16 @@ public class CasheaService
             // =========================================================================
             if (!tieneFacturaFiscal || !tieneCertificadoBursatil)
             {
-                decimal provRetIvaBs = dto.MontoRetIvaExcelUSD.HasValue
-                    ? Math.Round(dto.MontoRetIvaExcelUSD.Value * t1, 2, MidpointRounding.AwayFromZero)
-                    : (cfg.AplicaRetencionIva ? Math.Round(ivaComBs * (cfg.PorcentajeRetencionIva / 100m), 2, MidpointRounding.AwayFromZero) : 0m);
-                decimal provRetIslrBs = dto.MontoRetIslrExcelUSD.HasValue
-                    ? Math.Round(dto.MontoRetIslrExcelUSD.Value * t1, 2, MidpointRounding.AwayFromZero)
-                    : Math.Round(comBaseBs * (cfg.PorcentajeIslrComision / 100m), 2, MidpointRounding.AwayFromZero);
+                decimal provRetIvaBs = dto.CompensacionDescontoRetenciones
+                    ? (dto.MontoRetIvaExcelUSD.HasValue && dto.MontoRetIvaExcelUSD.Value > 0m
+                        ? Math.Round(dto.MontoRetIvaExcelUSD.Value * t1, 2, MidpointRounding.AwayFromZero)
+                        : (cfg.AplicaRetencionIva ? Math.Round(ivaComBs * (cfg.PorcentajeRetencionIva / 100m), 2, MidpointRounding.AwayFromZero) : 0m))
+                    : 0m;
+                decimal provRetIslrBs = dto.CompensacionDescontoRetenciones
+                    ? (dto.MontoRetIslrExcelUSD.HasValue && dto.MontoRetIslrExcelUSD.Value > 0m
+                        ? Math.Round(dto.MontoRetIslrExcelUSD.Value * t1, 2, MidpointRounding.AwayFromZero)
+                        : Math.Round(comBaseBs * (cfg.PorcentajeIslrComision / 100m), 2, MidpointRounding.AwayFromZero))
+                    : 0m;
 
                 // Garantizar Base + IVA = Total Anticipado
                 var anticipoComisionTotalBs = Math.Round((sumComUsd + sumIvaUsd) * t1, 2, MidpointRounding.AwayFromZero);
@@ -551,11 +657,18 @@ public class CasheaService
                 RetencionIvaEmitida? retIvaM1 = null;
                 if (tieneFacturaFiscal && sumComUsd > 0m && cfg.ProveedorCasheaId.HasValue)
                 {
+                    var retIvaCompraBs = dto.MontoRetIvaExcelUSD.HasValue && dto.MontoRetIvaExcelUSD.Value > 0m
+                        ? Math.Round(dto.MontoRetIvaExcelUSD.Value * t1, 2, MidpointRounding.AwayFromZero)
+                        : (cfg.AplicaRetencionIva ? Math.Round(ivaAnticipoAjustadoBs * (cfg.PorcentajeRetencionIva / 100m), 2, MidpointRounding.AwayFromZero) : 0m);
+                    var retIslrCompraBs = dto.MontoRetIslrExcelUSD.HasValue && dto.MontoRetIslrExcelUSD.Value > 0m
+                        ? Math.Round(dto.MontoRetIslrExcelUSD.Value * t1, 2, MidpointRounding.AwayFromZero)
+                        : Math.Round(comBaseBs * (cfg.PorcentajeIslrComision / 100m), 2, MidpointRounding.AwayFromZero);
+
                     (compraMomento1, retIslrM1, retIvaM1) = await RegistrarFacturaCompraYRetencionesAsync(
                         empresaId, cfg, fechaLiq, t1,
                         string.IsNullOrWhiteSpace(dto.NumeroFacturaCashea) ? $"FAC-{numeroLote}" : dto.NumeroFacturaCashea.Trim(),
                         string.IsNullOrWhiteSpace(dto.NumeroControlCashea) ? "SNAT/2024/000102" : dto.NumeroControlCashea.Trim(),
-                        comBaseBs, ivaAnticipoAjustadoBs, provRetIvaBs, provRetIslrBs);
+                        comBaseBs, ivaAnticipoAjustadoBs, retIvaCompraBs, retIslrCompraBs);
                 }
 
                 var conceptoM1 = $"MOMENTO 1 CASHEA {numeroLote} ({ordenes.Count} órdenes, T1={t1:0.0000})";
@@ -599,7 +712,7 @@ public class CasheaService
                     estado: (tieneFacturaFiscal && tieneCertificadoBursatil) ? "CERRADO_FISCAL" : "LIQUIDADO_PENDIENTE_FISCAL",
                     usuarioId: usuarioId);
 
-                await CerrarOrdenesYCxCAsync(ordenes, loteM1.Id, fechaLiq, t1);
+                await CerrarOrdenesYCxCAsync(ordenes, capitalPorOrden, loteM1.Id, fechaLiq, t1);
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
                 return loteM1;
@@ -766,7 +879,7 @@ public class CasheaService
             lote.FechaCertificadoBursatil = fechaLiq;
             lote.AsientoFactoringId = asientoRes.AsientoId;
 
-            await CerrarOrdenesYCxCAsync(ordenes, lote.Id, fechaLiq, t1);
+            await CerrarOrdenesYCxCAsync(ordenes, capitalPorOrden, lote.Id, fechaLiq, t1);
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
             return lote;
@@ -943,6 +1056,9 @@ public class CasheaService
         lote.CuentaBancariaId = bancoId;
         lote.ReferenciaBancaria = dto.ReferenciaBancaria ?? numeroLote;
         lote.MontoBrutoFinanciadoUSD = Math.Round(sumBrutoUsd, 2);
+        lote.MontoFinanciadoADesembolsarUSD = dto.MontoFinanciadoADesembolsarExcelUSD.HasValue && dto.MontoFinanciadoADesembolsarExcelUSD.Value > 0m
+            ? Math.Round(dto.MontoFinanciadoADesembolsarExcelUSD.Value, 2)
+            : Math.Round(sumBrutoUsd, 2);
         lote.MontoComisionTecUSD = Math.Round(sumComUsd, 2);
         lote.MontoIvaComisionUSD = Math.Round(sumIvaUsd, 2);
         lote.MontoDescuentoFactoringUSD = Math.Round(sumFactoringUsd, 2);
@@ -976,26 +1092,50 @@ public class CasheaService
     }
 
     private async Task CerrarOrdenesYCxCAsync(
-        List<OrdenCashea> ordenes, int loteId, DateTime fechaLiq, decimal t1)
+        List<OrdenCashea> ordenes, Dictionary<int, decimal> capitalPorOrden, int loteId, DateTime fechaLiq, decimal t1)
     {
         var cxcIds = ordenes.Where(o => o.CuentaPorCobrarId.HasValue).Select(o => o.CuentaPorCobrarId!.Value).ToList();
         var cxcs = await _context.CuentasPorCobrar.Where(c => cxcIds.Contains(c.Id)).ToListAsync();
+        var cxcByOrden = cxcs.ToDictionary(c => c.Id);
 
         foreach (var o in ordenes)
         {
-            o.Estado = "LIQUIDADA";
-            o.MontoPendienteUSD = 0m;
+            var aplicado = capitalPorOrden.TryGetValue(o.Id, out var ap) ? ap : o.MontoPendienteUSD;
+            o.MontoPendienteUSD = Math.Max(0m, Math.Round(o.MontoPendienteUSD - aplicado, 2));
             o.LoteLiquidacionCasheaId = loteId;
-            o.FechaLiquidacion = fechaLiq;
-            o.TasaLiquidacionBCV = t1;
-            o.LiberadoParaMedicos = true;
-        }
-        foreach (var c in cxcs)
-        {
-            c.SaldoPendienteUSD = 0m;
-            c.Estado = "Pagada";
-            c.TasaUltimaRevaluacionBCV = t1;
-            c.SaldoRevaluadoBs = 0m;
+            o.TasaUltimaRevaluacionBCV = t1;
+
+            if (o.MontoPendienteUSD <= 0.005m)
+            {
+                o.MontoPendienteUSD = 0m;
+                o.Estado = "LIQUIDADA";
+                o.FechaLiquidacion = fechaLiq;
+                o.TasaLiquidacionBCV = t1;
+                o.LiberadoParaMedicos = true;
+            }
+            else
+            {
+                o.Estado = "PENDIENTE_LIQUIDAR";
+                o.Observaciones = $"Liquidación parcial ${aplicado:0.00} USD en lote #{loteId} (saldo diferido ${o.MontoPendienteUSD:0.00} USD)";
+            }
+
+            if (o.CuentaPorCobrarId.HasValue && cxcByOrden.TryGetValue(o.CuentaPorCobrarId.Value, out var c))
+            {
+                if (o.MontoPendienteUSD <= 0.005m)
+                {
+                    c.SaldoPendienteUSD = 0m;
+                    c.Estado = "Pagada";
+                    c.TasaUltimaRevaluacionBCV = t1;
+                    c.SaldoRevaluadoBs = 0m;
+                }
+                else
+                {
+                    c.SaldoPendienteUSD = o.MontoPendienteUSD;
+                    c.Estado = "Parcial";
+                    c.TasaUltimaRevaluacionBCV = t1;
+                    c.SaldoRevaluadoBs = Math.Round(c.SaldoPendienteUSD * t1, 2);
+                }
+            }
         }
     }
 
@@ -1383,6 +1523,7 @@ public class LiquidarLoteCasheaDto
     public string? SoporteCasaBolsa { get; set; }
     public decimal? MontoNetoBancarioBs { get; set; }
     public decimal? MontoBrutoFinanciadoExcelUSD { get; set; }
+    public decimal? MontoFinanciadoADesembolsarExcelUSD { get; set; }
     public decimal? MontoComisionTecExcelUSD { get; set; }
     public decimal? MontoIvaExcelUSD { get; set; }
     public decimal? MontoRetIvaExcelUSD { get; set; }
@@ -1403,6 +1544,7 @@ public class LiquidarLoteCasheaDto
 public class OverrideLineaLoteCasheaDto
 {
     public int OrdenCasheaId { get; set; }
+    public int? CantidadCuotas { get; set; }
     public decimal? MontoFinanciadoUSD { get; set; }
     public decimal? MontoComisionTecUSD { get; set; }
     public decimal? MontoIvaComisionUSD { get; set; }

@@ -23,6 +23,7 @@ namespace Tyted.API.Models.DTOs
         public decimal TotalServiciosTecnologicosUSD { get; set; }
         public decimal CompraOrdenesPeriodoUSD { get; set; }
         public decimal MontoFinanciadoADesembolsarUSD { get; set; }
+        public decimal MontoFinanciadoDiferidoUSD { get; set; }
         public decimal DescuentoFactoringUSD { get; set; }
         public decimal TotalADesembolsarOrdenesUSD { get; set; }
         public decimal AjustesPeriodosAnterioresUSD { get; set; }
@@ -66,6 +67,8 @@ namespace Tyted.API.Models.DTOs
         public decimal MontoTotalOrdenUSD { get; set; }
         public decimal MontoInicialUSD { get; set; }
         public decimal MontoFinanciadoUSD { get; set; }
+        public decimal MontoDesembolsableEstimadoUSD { get; set; }
+        public bool EsDesembolsoParcial { get; set; }
         public decimal PorcentajeInicial { get; set; }
         public decimal PorcentajeFinanciado { get; set; }
     }

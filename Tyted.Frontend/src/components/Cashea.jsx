@@ -81,7 +81,8 @@ export default function Cashea() {
     // Nuevo plan Cashea
     const [nuevoPlan, setNuevoPlan] = useState({
         nombre: '', porcentajeInicial: 40, porcentajeFinanciado: 60,
-        porcentajeComisionTec: 4, aplicaIvaComision: true, porcentajeDescuentoFactoring: 4,
+        porcentajeComisionTec: 5, comisionSobreVentaTotal: true, aplicaIvaComision: true,
+        porcentajeDescuentoFactoring: 4,
         porcentajeAsumeClinica: 100, porcentajeAsumeMedico: 0, modoProrrateo: 'FIJO'
     });
 
@@ -315,6 +316,22 @@ export default function Cashea() {
             numeroOrdenCashea: ord?.trim() || null
         }));
 
+        const tieneExcelValido = Boolean(analisisExcel && num(analisisExcel.montoFinanciadoUSD) > 0);
+        const aDesembolsarExcel = tieneExcelValido
+            ? (num(analisisExcel.montoFinanciadoADesembolsarUSD) > 0
+                ? num(analisisExcel.montoFinanciadoADesembolsarUSD)
+                : num(analisisExcel.montoFinanciadoUSD))
+            : null;
+        const lineasOrdenes = tieneExcelValido && Array.isArray(analisisExcel.ordenesAgrupadas)
+            ? selOrdenIds.map(oId => {
+                const c = candidatosLista.find(x => x.ordenCasheaId === oId);
+                const ordExcel = c?.numeroOrdenCashea
+                    ? analisisExcel.ordenesAgrupadas.find(ox => String(ox.numeroOrdenCashea).toUpperCase() === String(c.numeroOrdenCashea).toUpperCase())
+                    : null;
+                return ordExcel ? { ordenCasheaId: oId, cantidadCuotas: ordExcel.cantidadCuotas } : null;
+            }).filter(Boolean)
+            : [];
+
         const payload = {
             empresaId,
             loteBorradorId,
@@ -331,19 +348,21 @@ export default function Cashea() {
             numeroControlCashea: formLote.tieneFacturaFiscal ? (formLote.numeroControlCashea.trim() || null) : null,
             soporteCasaBolsa: formLote.tieneCertificadoBursatil ? (formLote.soporteCasaBolsa.trim() || null) : null,
             montoNetoBancarioBs: netoUsdLote > 0 ? netoBsCalculado : null,
-            montoBrutoFinanciadoExcelUSD: analisisExcel ? num(analisisExcel.montoFinanciadoUSD) : null,
-            montoComisionTecExcelUSD: analisisExcel ? num(analisisExcel.serviciosPrestadosUSD) : null,
-            montoIvaExcelUSD: analisisExcel ? num(analisisExcel.iva16USD) : null,
-            montoRetIvaExcelUSD: analisisExcel ? num(analisisExcel.ivaRetenidoAliadoUSD) : null,
-            montoRetIslrExcelUSD: analisisExcel ? num(analisisExcel.islrRetenidoAliadoUSD) : null,
-            montoFactoringExcelUSD: analisisExcel ? num(analisisExcel.descuentoFactoringUSD) : null,
-            montoNetoBancarioExcelUSD: analisisExcel ? num(analisisExcel.totalAPagarCasheaNetoUSD) : null,
-            montoAjustesCancelacionesUSD: analisisExcel ? num(analisisExcel.ajustesPeriodosAnterioresUSD) : null,
-            montoCuponesUSD: analisisExcel ? num(analisisExcel.cuponesUSD) : null,
-            montoErroresBancariosUSD: analisisExcel ? num(analisisExcel.erroresBancariosUSD) : null,
+            montoBrutoFinanciadoExcelUSD: tieneExcelValido ? num(analisisExcel.montoFinanciadoUSD) : null,
+            montoFinanciadoADesembolsarExcelUSD: aDesembolsarExcel,
+            montoComisionTecExcelUSD: tieneExcelValido && num(analisisExcel.serviciosPrestadosUSD) > 0 ? num(analisisExcel.serviciosPrestadosUSD) : null,
+            montoIvaExcelUSD: tieneExcelValido && (num(analisisExcel.iva16USD) > 0 || num(analisisExcel.serviciosPrestadosUSD) > 0) ? num(analisisExcel.iva16USD) : null,
+            montoRetIvaExcelUSD: tieneExcelValido && num(analisisExcel.ivaRetenidoAliadoUSD) > 0 ? num(analisisExcel.ivaRetenidoAliadoUSD) : null,
+            montoRetIslrExcelUSD: tieneExcelValido && num(analisisExcel.islrRetenidoAliadoUSD) > 0 ? num(analisisExcel.islrRetenidoAliadoUSD) : null,
+            montoFactoringExcelUSD: tieneExcelValido && num(analisisExcel.descuentoFactoringUSD) > 0 ? num(analisisExcel.descuentoFactoringUSD) : null,
+            montoNetoBancarioExcelUSD: tieneExcelValido && num(analisisExcel.totalAPagarCasheaNetoUSD) > 0 ? num(analisisExcel.totalAPagarCasheaNetoUSD) : null,
+            montoAjustesCancelacionesUSD: tieneExcelValido ? num(analisisExcel.ajustesPeriodosAnterioresUSD) : null,
+            montoCuponesUSD: tieneExcelValido ? num(analisisExcel.cuponesUSD) : null,
+            montoErroresBancariosUSD: tieneExcelValido ? num(analisisExcel.erroresBancariosUSD) : null,
             compensacionDescontoRetenciones: formLote.compensacionDescontoRetenciones,
             registrarDiferencialTerceros: formLote.registrarDiferencialTerceros,
             ordenIds: selOrdenIds,
+            lineas: lineasOrdenes.length > 0 ? lineasOrdenes : null,
             ventasVinculadas
         };
 
@@ -588,12 +607,22 @@ export default function Cashea() {
 
                                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '8px', background: '#f5f3ff', padding: '10px', borderRadius: '6px' }}>
                                             <div><small>Ventas Totales</small><div style={{ fontWeight: 'bold' }}>${fmt2(analisisExcel.ventasTotalesUSD)}</div></div>
-                                            <div><small>Financiado ({analisisExcel.porcentajeFinanciado}%)</small><div style={{ fontWeight: 'bold' }}>${fmt2(analisisExcel.montoFinanciadoUSD)}</div></div>
+                                            <div><small>Financiado Total ({analisisExcel.porcentajeFinanciado}%)</small><div style={{ fontWeight: 'bold' }}>${fmt2(analisisExcel.montoFinanciadoUSD)}</div></div>
+                                            <div>
+                                                <small>A Desembolsar Hoy</small>
+                                                <div style={{ fontWeight: 'bold', color: '#6d28d9' }}>${fmt2(analisisExcel.montoFinanciadoADesembolsarUSD || analisisExcel.montoFinanciadoUSD)}</div>
+                                            </div>
                                             <div><small>Comisión + IVA</small><div style={{ fontWeight: 'bold' }}>${fmt2(num(analisisExcel.serviciosPrestadosUSD) + num(analisisExcel.iva16USD))}</div></div>
                                             <div><small>Ret. IVA + ISLR (Excel)</small><div style={{ fontWeight: 'bold', color: '#b45309' }}>-${fmt2(num(analisisExcel.ivaRetenidoAliadoUSD) + num(analisisExcel.islrRetenidoAliadoUSD))}</div></div>
                                             <div><small>Factoring Casa Bolsa</small><div style={{ fontWeight: 'bold' }}>-${fmt2(analisisExcel.descuentoFactoringUSD)}</div></div>
                                             <div><small>Neto a Banco Cashea</small><div style={{ fontWeight: 'bold', color: '#0f766e', fontSize: '1.05rem' }}>${fmt2(analisisExcel.totalAPagarCasheaNetoUSD)}</div></div>
                                         </div>
+
+                                        {num(analisisExcel.montoFinanciadoADesembolsarUSD) > 0 && num(analisisExcel.montoFinanciadoADesembolsarUSD) < num(analisisExcel.montoFinanciadoUSD) - 0.01 && (
+                                            <div style={{ background: '#fef3c7', border: '1px solid #f59e0b', borderRadius: '6px', padding: '7px 10px', fontSize: '0.82rem', color: '#92400e', fontWeight: 'bold' }}>
+                                                ⏳ Diferido a próximos lotes: ${fmt2(num(analisisExcel.montoFinanciadoDiferidoUSD) || (num(analisisExcel.montoFinanciadoUSD) - num(analisisExcel.montoFinanciadoADesembolsarUSD)))} USD (permanece en CxC Cashea hasta desembolso de cuotas futuras)
+                                            </div>
+                                        )}
 
                                         {(analisisExcel.alertasOperativas?.length > 0 || analisisExcel.alertasPlan?.length > 0) && (
                                             <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '6px', padding: '8px 12px', fontSize: '0.82rem', color: '#92400e' }}>
@@ -621,7 +650,14 @@ export default function Cashea() {
                                                         <tr key={ox.numeroOrdenCashea}>
                                                             <td><code>{ox.numeroOrdenCashea}</code><div style={{ fontSize: '0.72rem', color: '#64748b' }}>{ox.cedulaUsuario}</div></td>
                                                             <td>{ox.fechaCompra ? new Date(ox.fechaCompra).toLocaleDateString('es-VE') : '—'}</td>
-                                                            <td>{ox.cantidadCuotas} ({ox.porcentajeFinanciado}%)</td>
+                                                            <td>
+                                                                {ox.cantidadCuotas} ({ox.porcentajeFinanciado}%)
+                                                                {ox.cantidadCuotas > 3 && (
+                                                                    <div style={{ fontSize: '0.7rem', color: '#b45309', fontWeight: 'bold' }}>
+                                                                        ⏳ Parcial (~${fmt2(ox.montoDesembolsableEstimadoUSD)} hoy)
+                                                                    </div>
+                                                                )}
+                                                            </td>
                                                             <td style={{ textAlign: 'right' }}>${fmt2(ox.montoTotalOrdenUSD)}</td>
                                                             <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#6d28d9' }}>${fmt2(ox.montoFinanciadoUSD)}</td>
                                                         </tr>
@@ -696,10 +732,12 @@ export default function Cashea() {
                                             <span>Seleccionado ERP: <strong>${fmt2(totalFinanciadoErpSel)} USD</strong></span>
                                             {analisisExcel && (
                                                 <span>
-                                                    Propuesto Excel: <strong>${fmt2(analisisExcel.montoFinanciadoUSD)} USD</strong> · Diferencia:{' '}
+                                                    Financiado Total Excel: <strong>${fmt2(analisisExcel.montoFinanciadoUSD)} USD</strong> · Diferencia:{' '}
                                                     <strong style={{ color: Math.abs(totalFinanciadoErpSel - num(analisisExcel.montoFinanciadoUSD)) <= 0.05 ? '#15803d' : '#b91c1c' }}>
                                                         ${fmt2(totalFinanciadoErpSel - num(analisisExcel.montoFinanciadoUSD))} USD
                                                     </strong>
+                                                    {' · '}A liquidar hoy:{' '}
+                                                    <strong style={{ color: '#6d28d9' }}>${fmt2(analisisExcel.montoFinanciadoADesembolsarUSD || analisisExcel.montoFinanciadoUSD)} USD</strong>
                                                 </span>
                                             )}
                                         </div>
@@ -948,7 +986,14 @@ export default function Cashea() {
                                     <div><label>% Inicial</label><input type="number" step="0.01" value={nuevoPlan.porcentajeInicial} onChange={e => setNuevoPlan({ ...nuevoPlan, porcentajeInicial: e.target.value, porcentajeFinanciado: 100 - num(e.target.value) })} style={{ width: '100%' }} /></div>
                                     <div><label>% Financiado</label><input type="number" step="0.01" value={nuevoPlan.porcentajeFinanciado} onChange={e => setNuevoPlan({ ...nuevoPlan, porcentajeFinanciado: e.target.value })} style={{ width: '100%' }} /></div>
                                     <div><label>% Comisión Tec.</label><input type="number" step="0.01" value={nuevoPlan.porcentajeComisionTec} onChange={e => setNuevoPlan({ ...nuevoPlan, porcentajeComisionTec: e.target.value })} style={{ width: '100%' }} /></div>
-                                    <div><label>% Factoring</label><input type="number" step="0.01" value={nuevoPlan.porcentajeDescuentoFactoring} onChange={e => setNuevoPlan({ ...nuevoPlan, porcentajeDescuentoFactoring: e.target.value })} style={{ width: '100%' }} /></div>
+                                    <div>
+                                        <label>Base Comisión</label>
+                                        <select value={nuevoPlan.comisionSobreVentaTotal ? 'VENTA' : 'FINANCIADO'} onChange={e => setNuevoPlan({ ...nuevoPlan, comisionSobreVentaTotal: e.target.value === 'VENTA' })} style={{ width: '100%', padding: '8px' }}>
+                                            <option value="VENTA">Sobre Venta Total (Estándar Cashea)</option>
+                                            <option value="FINANCIADO">Sobre Financiado Desembolsado</option>
+                                        </select>
+                                    </div>
+                                    <div><label>% Factoring (s/ Desembolsado)</label><input type="number" step="0.01" value={nuevoPlan.porcentajeDescuentoFactoring} onChange={e => setNuevoPlan({ ...nuevoPlan, porcentajeDescuentoFactoring: e.target.value })} style={{ width: '100%' }} /></div>
                                     <div><label>% Asume Clínica</label><input type="number" step="0.01" value={nuevoPlan.porcentajeAsumeClinica} onChange={e => setNuevoPlan({ ...nuevoPlan, porcentajeAsumeClinica: e.target.value, porcentajeAsumeMedico: 100 - num(e.target.value) })} style={{ width: '100%' }} /></div>
                                     <div><label>% Asume Médico</label><input type="number" step="0.01" value={nuevoPlan.porcentajeAsumeMedico} onChange={e => setNuevoPlan({ ...nuevoPlan, porcentajeAsumeMedico: e.target.value, porcentajeAsumeClinica: 100 - num(e.target.value) })} style={{ width: '100%' }} /></div>
                                 </div>
@@ -964,8 +1009,8 @@ export default function Cashea() {
                                         <tr key={p.id}>
                                             <td><strong>{p.nombre}</strong></td>
                                             <td>{num(p.porcentajeInicial)}% / {num(p.porcentajeFinanciado)}%</td>
-                                            <td>{num(p.porcentajeComisionTec)}% {p.aplicaIvaComision ? '+ IVA' : '(Exento)'}</td>
-                                            <td>{num(p.porcentajeDescuentoFactoring)}%</td>
+                                            <td>{num(p.porcentajeComisionTec)}% ({p.comisionSobreVentaTotal === false ? 's/ Financiado' : 's/ Venta Total'}) {p.aplicaIvaComision ? '+ IVA' : '(Exento)'}</td>
+                                            <td>{num(p.porcentajeDescuentoFactoring)}% (s/ Desembolsado)</td>
                                             <td>{num(p.porcentajeAsumeClinica)}% / {num(p.porcentajeAsumeMedico)}%</td>
                                             <td>{p.activo ? 'Activo' : 'Inactivo'}</td>
                                         </tr>

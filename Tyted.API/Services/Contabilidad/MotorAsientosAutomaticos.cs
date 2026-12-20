@@ -2598,15 +2598,22 @@ public class MotorAsientosAutomaticos
             }
         }
 
-        var diffRedondeo = Math.Round(detalles.Sum(d => d.Debe) - detalles.Sum(d => d.Haber), 2);
+        var totalDebePre = Math.Round(detalles.Sum(d => d.Debe), 2);
+        var totalHaberPre = Math.Round(detalles.Sum(d => d.Haber), 2);
+        var diffRedondeo = Math.Round(totalDebePre - totalHaberPre, 2);
         if (Math.Abs(diffRedondeo) >= 0.01m)
         {
             if (Math.Abs(diffRedondeo) > 1.00m)
             {
+                var eqUsd = montoCxcHistoricoT0Bs > 0m && montoNetoBancoBs > 0m
+                    ? Math.Round(diffRedondeo / Math.Max(1m, (montoCxcHistoricoT0Bs + diferencialCxcBs) / Math.Max(1m, Math.Round((montoCxcHistoricoT0Bs + diferencialCxcBs) / 940m, 2))), 2)
+                    : 0m;
                 return new MotorAsientosResponse
                 {
                     Generada = false,
-                    Mensaje = $"Descuadre Momento 1 Cashea excede tolerancia ({diffRedondeo:0.00} Bs.)."
+                    Mensaje = $"Descuadre Momento 1 Cashea excede tolerancia ({diffRedondeo:0.00} Bs.{(eqUsd != 0m ? $" ~ ${eqUsd:0.00} USD" : "")}). " +
+                              $"Debe={totalDebePre:0.00} Bs. [Banco={montoNetoBancoBs:0.00}, Com+IVA={montoAnticipoComisionTotal:0.00}, Factoring={montoFactoringBs:0.00}] vs " +
+                              $"Haber={totalHaberPre:0.00} Bs. [CxC T0={montoCxcHistoricoT0Bs:0.00}, DifCxC={diferencialCxcBs:0.00}, ProvRet={totalProvRetBs:0.00}]."
                 };
             }
             var ctaRedondeo = await BuscarCuentaOpcionalFallbackAsync(empresaId, config.CuentaAjusteRedondeoCodigo, ctaGastoFallback, faltantes);
