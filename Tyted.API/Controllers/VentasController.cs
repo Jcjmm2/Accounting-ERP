@@ -7,6 +7,7 @@ using Tyted.API.Models;
 using Tyted.API.Models.DTOs;
 using Microsoft.AspNetCore.Authorization;
 using Tyted.API.Services;
+using Tyted.API.Services.ImprentaDigital;
 
 namespace Tyted.API.Controllers
 {
@@ -22,19 +23,22 @@ namespace Tyted.API.Controllers
         private readonly MotorAsientosAutomaticos _motor;
         private readonly EmpresaAccessService _access;
         private readonly LibroVentasService _libroVentas;
+        private readonly ImprentaDigitalService? _imprentaService;
 
         public VentasController(
             VentaService ventaService,
             TytedContext context,
             MotorAsientosAutomaticos motor,
             EmpresaAccessService access,
-            LibroVentasService? libroVentas = null)
+            LibroVentasService? libroVentas = null,
+            ImprentaDigitalService? imprentaService = null)
         {
             _ventaService = ventaService;
             _context = context;
             _motor = motor;
             _access = access;
             _libroVentas = libroVentas ?? new LibroVentasService(context);
+            _imprentaService = imprentaService;
         }
         // --- GESTIÓN DE VENTAS ---
 
@@ -263,28 +267,29 @@ namespace Tyted.API.Controllers
             }
 
             // La moneda fiscal Bs. se calcula desde el precio unitario convertido
-            // y redondeado; así coincide con la suma vertical de los renglones.
+            // y redondeado, respetando la alícuota real de cada línea (0%, 8%, 16%, 31%).
             foreach (var detalle in venta.Detalles)
             {
                 detalle.PrecioUnitarioMonedaExt = Math.Round(
                     detalle.PrecioUnitarioMonedaBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
                 detalle.SubtotalLineaMonedaExt = Math.Round(
                     detalle.PrecioUnitarioMonedaExt * detalle.Cantidad, 2, MidpointRounding.AwayFromZero);
-                detalle.IvaLineaMonedaExt = detalle.TasaIVA > 0
-                    ? Math.Round(detalle.SubtotalLineaMonedaExt * 0.16m, 2, MidpointRounding.AwayFromZero)
+                detalle.IvaLineaMonedaExt = detalle.TasaIVA > 0m
+                    ? Math.Round(detalle.SubtotalLineaMonedaExt * (detalle.TasaIVA / 100m), 2, MidpointRounding.AwayFromZero)
                     : 0m;
                 detalle.TotalLineaMonedaExt = Math.Round(
                     detalle.SubtotalLineaMonedaExt + detalle.IvaLineaMonedaExt, 2, MidpointRounding.AwayFromZero);
             }
 
-            var subtotalExentoBs = Math.Round(
-                venta.Detalles.Where(d => d.TasaIVA <= 0).Sum(d => d.SubtotalLineaMonedaExt),
+            venta.SubtotalMonedaExt = Math.Round(
+                venta.Detalles.Sum(d => d.SubtotalLineaMonedaExt),
                 2, MidpointRounding.AwayFromZero);
-            var baseGravadaBs = Math.Round(
-                venta.Detalles.Where(d => d.TasaIVA > 0).Sum(d => d.SubtotalLineaMonedaExt),
+            venta.IvaMonedaExt = Math.Round(
+                venta.Detalles
+                    .Where(d => d.TasaIVA > 0m)
+                    .GroupBy(d => Math.Round(d.TasaIVA, 2))
+                    .Sum(g => Math.Round(g.Sum(d => d.SubtotalLineaMonedaExt) * (g.Key / 100m), 2, MidpointRounding.AwayFromZero)),
                 2, MidpointRounding.AwayFromZero);
-            venta.SubtotalMonedaExt = Math.Round(subtotalExentoBs + baseGravadaBs, 2, MidpointRounding.AwayFromZero);
-            venta.IvaMonedaExt = Math.Round(baseGravadaBs * 0.16m, 2, MidpointRounding.AwayFromZero);
             venta.TotalMonedaExt = Math.Round(venta.SubtotalMonedaExt + venta.IvaMonedaExt, 2, MidpointRounding.AwayFromZero);
 
             try
@@ -295,6 +300,32 @@ namespace Tyted.API.Controllers
             catch (InvalidOperationException ex)
             {
                 return BadRequest(ex.Message);
+            }
+        }
+
+        [HttpGet("{id}/pdf-digital")]
+        public async Task<IActionResult> DescargarPdfDigital(int id, [FromQuery] int empresaId, CancellationToken ct)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            if (_imprentaService == null)
+                return StatusCode(500, new { message = "Servicio de Imprenta Digital no disponible." });
+
+            try
+            {
+                var res = await _imprentaService.DescargarPdfOficialAsync(id, empresaId, ct);
+                if (!res.Exitoso || res.PdfBytes == null || res.PdfBytes.Length == 0)
+                    return BadRequest(new { message = res.Mensaje ?? "No se pudo descargar el PDF oficial de TFHKA.", codigoRespuestaApi = res.CodigoRespuestaApi });
+
+                return File(res.PdfBytes, "application/pdf", res.FileName ?? $"Documento_{id}.pdf");
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
             }
         }
 
@@ -424,6 +455,19 @@ namespace Tyted.API.Controllers
                 NumeroFactura = venta.NumeroFactura,
                 NumeroControl = venta.NumeroControl,
                 FormatoEmision = string.IsNullOrWhiteSpace(venta.FormatoEmision) ? "FORMA_LIBRE" : venta.FormatoEmision,
+                EstadoTimbradoDigital = venta.EstadoTimbradoDigital,
+                MensajeTimbradoDigital = await _context.DocumentosDigitalesLogs
+                    .AsNoTracking()
+                    .Where(l => l.VentaId == venta.VentaId && l.EmpresaId == venta.EmpresaId)
+                    .OrderByDescending(l => l.Id)
+                    .Select(l => l.MensajeRespuesta)
+                    .FirstOrDefaultAsync(),
+                EstadoCorreoDigital = await _context.DocumentosDigitalesLogs
+                    .AsNoTracking()
+                    .Where(l => l.VentaId == venta.VentaId && l.EmpresaId == venta.EmpresaId)
+                    .OrderByDescending(l => l.Id)
+                    .Select(l => l.EstadoCorreo)
+                    .FirstOrDefaultAsync(),
                 FechaVenta = venta.FechaVenta,
                 TasaDeCambio = venta.TasaDeCambio,
                 IsAnulada = venta.IsAnulada,
@@ -436,6 +480,14 @@ namespace Tyted.API.Controllers
                 SubtotalMonedaExt = venta.SubtotalMonedaExt,
                 IvaMonedaExt = venta.IvaMonedaExt,
                 TotalMonedaExt = venta.TotalMonedaExt,
+                AplicaIgtf = venta.AplicaIgtf,
+                BaseIgtfMonedaBase = venta.BaseIgtfMonedaBase,
+                BaseIgtfMonedaExt = venta.BaseIgtfMonedaExt,
+                PorcentajeIgtf = venta.PorcentajeIgtf,
+                MontoIgtfMonedaBase = venta.MontoIgtfMonedaBase,
+                MontoIgtfMonedaExt = venta.MontoIgtfMonedaExt,
+                TotalAPagarMonedaBase = venta.TotalAPagarMonedaBase > 0m ? venta.TotalAPagarMonedaBase : venta.TotalMonedaBase,
+                TotalAPagarMonedaExt = venta.TotalAPagarMonedaExt > 0m ? venta.TotalAPagarMonedaExt : venta.TotalMonedaExt,
                 EsCredito = venta.EsCredito,
                 EsVentaMixta = venta.EsVentaMixta,
                 EsVentaCashea = venta.EsVentaCashea,
@@ -672,7 +724,10 @@ namespace Tyted.API.Controllers
                     dto.ConfirmacionDocumentoNoEntregado,
                     supervisor,
                     dto.Motivo);
-                return Ok(new { message = $"Factura anulada físicamente (autorizado por {supervisor}), stock devuelto y comprobante revertido con éxito." });
+                var msgAnul = string.Equals(venta.FormatoEmision, "DIGITAL", StringComparison.OrdinalIgnoreCase)
+                    ? $"Factura digital anulada ante TFHKA (autorizado por {supervisor}), stock devuelto y comprobante revertido con éxito."
+                    : $"Factura anulada físicamente (autorizado por {supervisor}), stock devuelto y comprobante revertido con éxito.";
+                return Ok(new { message = msgAnul });
             }
             catch (Exception ex)
             {

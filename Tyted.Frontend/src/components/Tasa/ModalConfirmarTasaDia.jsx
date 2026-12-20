@@ -20,7 +20,7 @@ export default function ModalConfirmarTasaDia() {
   const { API_URL, user, empresaActiva, setTasa, contextoCargado } = useContext(ConfigContext);
 
   const empresaId = Number(empresaActiva?.id ?? 0);
-  const esClinica = String(empresaActiva?.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA';
+  const aplicaControlTasa = ['ERP_CLINICA', 'ERP_COMERCIAL'].includes(String(empresaActiva?.tipoPerfil || '').toUpperCase());
 
   const [estadoDia, setEstadoDia] = useState(null);
   const [modalAbierto, setModalAbierto] = useState(false);
@@ -39,7 +39,7 @@ export default function ModalConfirmarTasaDia() {
   }), []);
 
   const consultarEstadoDia = useCallback(async ({ abrirSiContingencia = false } = {}) => {
-    if (!contextoCargado || !user?.username || !esClinica || empresaId <= 0 || !localStorage.getItem('token')) {
+    if (!contextoCargado || !user?.username || !aplicaControlTasa || empresaId <= 0 || !localStorage.getItem('token')) {
       setEstadoDia(null);
       setModalAbierto(false);
       return;
@@ -96,7 +96,7 @@ export default function ModalConfirmarTasaDia() {
     } catch (err) {
       console.warn('Error consultando estado diario de tasa BCV:', err);
     }
-  }, [API_URL, contextoCargado, user?.username, esClinica, empresaId, getHeaders, setTasa]);
+  }, [API_URL, contextoCargado, user?.username, aplicaControlTasa, empresaId, getHeaders, setTasa]);
 
   useEffect(() => {
     consultarEstadoDia();
@@ -114,8 +114,8 @@ export default function ModalConfirmarTasaDia() {
     }
   }, [modalAbierto, estadoDia]);
 
-  // No renderiza ni consulta fuera de ERP_CLINICA
-  if (!contextoCargado || !user?.username || !esClinica || empresaId <= 0) {
+  // No renderiza ni consulta fuera de ERP_CLINICA / ERP_COMERCIAL
+  if (!contextoCargado || !user?.username || !aplicaControlTasa || empresaId <= 0) {
     return null;
   }
 

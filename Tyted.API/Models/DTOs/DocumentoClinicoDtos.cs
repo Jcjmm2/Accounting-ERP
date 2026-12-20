@@ -114,6 +114,9 @@ namespace Tyted.API.Models.DTOs
         public string NumeroFactura { get; set; } = string.Empty;
         public string? NumeroControl { get; set; }
         public string FormatoEmision { get; set; } = "FORMA_LIBRE";
+        public string? EstadoTimbradoDigital { get; set; }
+        public string? MensajeTimbradoDigital { get; set; }
+        public string? EstadoCorreoDigital { get; set; }
         public DateTime FechaVenta { get; set; }
         public decimal TotalMonedaBase { get; set; }
         public decimal TotalMonedaExt { get; set; }
@@ -136,6 +139,9 @@ namespace Tyted.API.Models.DTOs
         public string NumeroFactura { get; set; } = string.Empty;
         public string? NumeroControl { get; set; }
         public string FormatoEmision { get; set; } = "FORMA_LIBRE";
+        public string? EstadoTimbradoDigital { get; set; }
+        public string? MensajeTimbradoDigital { get; set; }
+        public string? EstadoCorreoDigital { get; set; }
         public DateTime FechaVenta { get; set; }
         public decimal TasaDeCambio { get; set; }
         public bool IsAnulada { get; set; }
@@ -148,6 +154,14 @@ namespace Tyted.API.Models.DTOs
         public decimal SubtotalMonedaExt { get; set; }
         public decimal IvaMonedaExt { get; set; }
         public decimal TotalMonedaExt { get; set; }
+        public bool AplicaIgtf { get; set; }
+        public decimal BaseIgtfMonedaBase { get; set; }
+        public decimal BaseIgtfMonedaExt { get; set; }
+        public decimal PorcentajeIgtf { get; set; }
+        public decimal MontoIgtfMonedaBase { get; set; }
+        public decimal MontoIgtfMonedaExt { get; set; }
+        public decimal TotalAPagarMonedaBase { get; set; }
+        public decimal TotalAPagarMonedaExt { get; set; }
         public bool EsCredito { get; set; }
         public bool EsVentaMixta { get; set; }
         public bool EsVentaCashea { get; set; }

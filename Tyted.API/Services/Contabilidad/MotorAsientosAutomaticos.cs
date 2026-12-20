@@ -48,6 +48,7 @@ public class MappingContable
     public string ComisionesBancarias { get; set; } = "5.1.2";
     public string DevolucionesDescuentosVentas { get; set; } = "4.1.9.01";
     public string ReembolsosPorPagar { get; set; } = "2.1.4.02";
+    public string IgtfPorPagar { get; set; } = "2.1.5.02";
     public string DiferencialCambiarioGanancia { get; set; } = "4.2.1.01";
     public string DiferencialCambiarioPerdida { get; set; } = "5.2.1.01";
 }
@@ -127,7 +128,10 @@ public class MotorAsientosAutomaticos
             ? venta.SubtotalMonedaBase
             : detalles.Sum(d => d.SubtotalLineaMonedaBase), tasaVenta);
         var iva = MontoBs(venta.IvaMonedaExt, venta.IvaMonedaBase, tasaVenta);
-        var total = Math.Round(subtotal + iva, 2, MidpointRounding.AwayFromZero);
+        var montoIgtf = (venta.AplicaIgtf && venta.MontoIgtfMonedaExt > 0m && subtotal + iva >= 0m)
+            ? Math.Round(venta.MontoIgtfMonedaExt, 2, MidpointRounding.AwayFromZero)
+            : 0m;
+        var total = Math.Round(subtotal + iva + montoIgtf, 2, MidpointRounding.AwayFromZero);
 
         if (Math.Abs(total) <= 0.005m)
             return new MotorAsientosResponse
@@ -143,6 +147,7 @@ public class MotorAsientosAutomaticos
         var montoTotal = Math.Abs(total);
         var montoBase = Math.Abs(subtotal);
         var montoIva = Math.Abs(iva);
+        if (esNotaCredito) montoIgtf = 0m;
 
         var codigoIngresos = await ResolverCodigoCuentaAsync(venta.EmpresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas);
         var faltantes = new List<string>();
@@ -211,6 +216,10 @@ public class MotorAsientosAutomaticos
         var cuentaIva = montoIva > 0m
             ? await BuscarCuentaActivaAsync(venta.EmpresaId,
                 await ResolverCodigoCuentaAsync(venta.EmpresaId, "IVA_DEBITO", _mapping.IvaDebitoFiscal), faltantes)
+            : null;
+        var cuentaIgtf = montoIgtf > 0m
+            ? await BuscarCuentaActivaAsync(venta.EmpresaId,
+                await ResolverCodigoCuentaAsync(venta.EmpresaId, "IGTF_POR_PAGAR", _mapping.IgtfPorPagar), faltantes)
             : null;
 
         // --- LÍNEAS POR CONCEPTO DE INGRESO (módulo fiscal, sin inventario) ---
@@ -381,6 +390,8 @@ public class MotorAsientosAutomaticos
             }
             if (montoIva > 0m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = 0m, Haber = montoIva });
+            if (montoIgtf > 0m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIgtf!.Id, Debe = 0m, Haber = montoIgtf });
         }
         else
         {

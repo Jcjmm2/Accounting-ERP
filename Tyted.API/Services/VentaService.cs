@@ -3,6 +3,7 @@ using Tyted.API.Models;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Helpers;
 using Tyted.API.Models.DTOs;
+using Tyted.API.Services.ImprentaDigital;
 
 namespace Tyted.API.Services
 {
@@ -12,17 +13,20 @@ namespace Tyted.API.Services
         private readonly CorrelativoService _correlativoService; // Agregado
         private readonly MotorAsientosAutomaticos _motor;
         private readonly BancosService? _bancos;
+        private readonly ImprentaDigitalService? _imprentaService;
 
         public VentaService(
             TytedContext context,
             CorrelativoService correlativoService,
             MotorAsientosAutomaticos motor,
-            BancosService? bancos = null)
+            BancosService? bancos = null,
+            ImprentaDigitalService? imprentaService = null)
         {
             _context = context;
             _correlativoService = correlativoService;
             _motor = motor;
             _bancos = bancos;
+            _imprentaService = imprentaService;
         }
 
         public async Task<Venta> RegistrarVentaAsync(Venta venta, int usuarioId = 1)
@@ -143,16 +147,20 @@ namespace Tyted.API.Services
                         });
                     }
 
-                    // 7. CÁLCULOS FINANCIEROS DE LA LÍNEA (Basados en la cantidad facturada, no la real)
-                    // Nota: El precio ya viene por la unidad seleccionada (Bulto, Gramo, etc.)
+                    // 7. CÁLCULOS FINANCIEROS DE LA LÍNEA (Basados en la cantidad facturada y alícuota real 0/8/16/31%)
+                    var pctIvaReal = detalle.TasaIVA > 0m
+                        ? detalle.TasaIVA
+                        : (tasasIvaPorcentaje.TryGetValue(producto.IdTasaIVA, out var pctProd) ? pctProd : 0m);
+                    detalle.TasaIVA = pctIvaReal;
+
                     detalle.PrecioUnitarioMonedaExt = Math.Round(detalle.PrecioUnitarioMonedaBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
                     detalle.SubtotalLineaMonedaBase = detalle.Cantidad * detalle.PrecioUnitarioMonedaBase;
                     detalle.SubtotalLineaMonedaExt = Math.Round(detalle.PrecioUnitarioMonedaExt * detalle.Cantidad, 2, MidpointRounding.AwayFromZero);
 
-                    decimal factorIva = detalle.TasaIVA > 0 ? 0.16m : 0m;
+                    decimal factorIva = pctIvaReal > 0m ? pctIvaReal / 100m : 0m;
                     detalle.IvaLineaMonedaExt = Math.Round(detalle.SubtotalLineaMonedaExt * factorIva, 2, MidpointRounding.AwayFromZero);
                     detalle.TotalLineaMonedaExt = detalle.SubtotalLineaMonedaExt + detalle.IvaLineaMonedaExt;
-                    detalle.TotalLineaMonedaBase = Math.Round(detalle.SubtotalLineaMonedaBase * (1 + factorIva), 4, MidpointRounding.AwayFromZero);
+                    detalle.TotalLineaMonedaBase = Math.Round(detalle.SubtotalLineaMonedaBase * (1m + factorIva), 4, MidpointRounding.AwayFromZero);
 
                     detalle.NaturalezaItem = producto.NaturalezaItem;
                     var snapIn = detalle.DescripcionSnapshot?.Trim();
@@ -215,17 +223,19 @@ namespace Tyted.API.Services
                     }
                 }
 
-                // --- TOTALES DE CABECERA ---
+                // --- TOTALES DE CABECERA (Multi-alícuota real 0/8/16/31%) ---
                 venta.SubtotalMonedaBase = Math.Round(venta.Detalles.Sum(d => d.SubtotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
                 venta.TotalMonedaBase = Math.Round(venta.Detalles.Sum(d => d.TotalLineaMonedaBase), 2, MidpointRounding.AwayFromZero);
                 venta.IvaMonedaBase = Math.Max(0m, Math.Round(venta.TotalMonedaBase - venta.SubtotalMonedaBase, 2, MidpointRounding.AwayFromZero));
 
-                var baseGravadaBs = Math.Round(
-                    venta.Detalles.Where(d => d.TasaIVA > 0).Sum(d => d.SubtotalLineaMonedaExt),
-                    2, MidpointRounding.AwayFromZero);
                 venta.SubtotalMonedaExt = Math.Round(
                     venta.Detalles.Sum(d => d.SubtotalLineaMonedaExt), 2, MidpointRounding.AwayFromZero);
-                venta.IvaMonedaExt = Math.Round(baseGravadaBs * 0.16m, 2, MidpointRounding.AwayFromZero);
+                venta.IvaMonedaExt = Math.Round(
+                    venta.Detalles
+                        .Where(d => d.TasaIVA > 0m)
+                        .GroupBy(d => Math.Round(d.TasaIVA, 2))
+                        .Sum(g => Math.Round(g.Sum(d => d.SubtotalLineaMonedaExt) * (g.Key / 100m), 2, MidpointRounding.AwayFromZero)),
+                    2, MidpointRounding.AwayFromZero);
 
                 var ajusteIva = venta.IvaMonedaExt - venta.Detalles.Sum(d => d.IvaLineaMonedaExt);
                 var ultimaLineaGravada = venta.Detalles.LastOrDefault(d => d.TasaIVA > 0);
@@ -243,13 +253,45 @@ namespace Tyted.API.Services
                 venta.TotalUSD = venta.TotalMonedaBase; // Evita el NULL en SQL
                 venta.TotalVES = venta.TotalMonedaExt;
                 venta.TasaDia = venta.TasaDeCambio;
-                
-// Facturación por Cuenta de Terceros (Esquema A, Art. 10 LIVA / Art. 4
-                // Reglamento): si la venta trae honorarios por cuenta de terceros se
-                // marca el documento y se fuerza Forma Libre (prohibida máquina fiscal).
+
+                // Formato de emisión: si viene vacío, hereda el de la empresa.
+                if (string.IsNullOrWhiteSpace(venta.FormatoEmision))
+                    venta.FormatoEmision = !string.IsNullOrWhiteSpace(empresa?.FormatoEmision) ? empresa.FormatoEmision.Trim().ToUpperInvariant() : "FORMA_LIBRE";
+                else
+                    venta.FormatoEmision = venta.FormatoEmision.Trim().ToUpperInvariant();
+
+                // Facturación por Cuenta de Terceros (Art. 10 LIVA / Art. 4 Reglamento):
+                // prohíbe máquina fiscal; permite tanto FORMA_LIBRE como DIGITAL (Imprenta Digital).
                 venta.ContieneTerceros = venta.ContieneTerceros || venta.Detalles.Any(d => d.EsCuentaDeTerceros);
-                if (venta.ContieneTerceros)
+                if (venta.ContieneTerceros && string.Equals(venta.FormatoEmision, "MAQUINA_FISCAL", StringComparison.OrdinalIgnoreCase))
                     venta.FormatoEmision = "FORMA_LIBRE";
+
+                if (string.Equals(venta.FormatoEmision, "DIGITAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (Helpers.IdentificacionFiscalHelper.EsClienteEventual(clienteVenta.Rif, clienteVenta.Nombre))
+                        throw new InvalidOperationException("En Facturación Digital no se permite emitir a 'CLIENTE EVENTUAL (V-00000000-0)'. Seleccione o registre un cliente con Cédula o RIF real.");
+                    if (string.IsNullOrWhiteSpace(clienteVenta.Rif))
+                        throw new InvalidOperationException("El cliente debe tener Cédula o RIF válido para emitir Factura Digital.");
+                    if (string.IsNullOrWhiteSpace(clienteVenta.Direccion))
+                        throw new InvalidOperationException("La dirección fiscal del cliente es obligatoria (máx. 255 caracteres) para emitir Factura Digital.");
+                    if (string.IsNullOrWhiteSpace(clienteVenta.Telefono) && string.IsNullOrWhiteSpace(clienteVenta.Email))
+                        throw new InvalidOperationException("Debe indicar al menos el Teléfono o Correo Electrónico del cliente para emitir Factura Digital.");
+
+                    var cfgDigital = await _context.ConfiguracionesImprentaDigital
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.EmpresaId == venta.EmpresaId);
+                    if (cfgDigital == null || !cfgDigital.Activa)
+                        throw new InvalidOperationException("La empresa tiene configurado el formato DIGITAL, pero la Imprenta Digital no está configurada o activa en Configuración de Empresa.");
+                    if (cfgDigital.NotificarCorreoAuto && string.IsNullOrWhiteSpace(clienteVenta.Email))
+                        throw new InvalidOperationException("La notificación automática por correo está activada en Imprenta Digital; ingrese el correo electrónico del cliente.");
+
+                    venta.Serie = cfgDigital.Serie;
+                    venta.EstadoTimbradoDigital = "PENDIENTE";
+                }
+                else
+                {
+                    venta.EstadoTimbradoDigital = "NO_APLICA";
+                }
                 // Aplicaciones de anticipos previos (pre-facturación)
                 var anticiposAAplicar = new List<(AnticipoPaciente Anticipo, decimal Usd, decimal Ves)>();
                 decimal totalAnticiposUsd = 0m;
@@ -318,6 +360,24 @@ namespace Tyted.API.Services
                 venta.TotalAplicadoAnticiposUSD = Math.Round(totalAnticiposUsd, 2, MidpointRounding.AwayFromZero);
                 venta.TotalAplicadoAnticiposVES = Math.Round(totalAnticiposVes, 2, MidpointRounding.AwayFromZero);
 
+                // --- MOTOR IGTF 3 % (Sujetos Pasivos Especiales: EFECTIVO_USD / ZELLE) ---
+                var calcIgtf = IgtfHelper.Calcular(
+                    empresa?.TipoContribuyente,
+                    venta.ExonerarIgtf,
+                    venta.TotalMonedaBase,
+                    venta.TotalMonedaExt,
+                    venta.TasaDeCambio,
+                    venta.Pagos,
+                    venta.TotalAplicadoAnticiposUSD);
+                venta.AplicaIgtf = calcIgtf.AplicaIgtf;
+                venta.BaseIgtfMonedaBase = calcIgtf.BaseIgtfMonedaBase;
+                venta.BaseIgtfMonedaExt = calcIgtf.BaseIgtfMonedaExt;
+                venta.PorcentajeIgtf = calcIgtf.PorcentajeIgtf;
+                venta.MontoIgtfMonedaBase = calcIgtf.MontoIgtfMonedaBase;
+                venta.MontoIgtfMonedaExt = calcIgtf.MontoIgtfMonedaExt;
+                venta.TotalAPagarMonedaBase = calcIgtf.TotalAPagarMonedaBase;
+                venta.TotalAPagarMonedaExt = calcIgtf.TotalAPagarMonedaExt;
+
                 // Validación Cashea (Pago Mixto: Tramo A en Caja + Tramo B Subrogado a Cashea)
                 PlanCashea? planCashea = null;
                 CasheaConfigEmpresa? configCashea = null;
@@ -376,11 +436,16 @@ namespace Tyted.API.Services
                     venta.PlanCasheaId ??= planCashea.Id;
 
                     var pagadoCajaDirecto = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
-                    var pagadoTramoA = Math.Round(pagadoCajaDirecto + venta.TotalAplicadoAnticiposUSD, 2);
+                    var pagadoCajaNetoFactura = Math.Max(0m, Math.Round(pagadoCajaDirecto - venta.MontoIgtfMonedaBase, 2, MidpointRounding.AwayFromZero));
+                    var pagadoTramoA = Math.Round(pagadoCajaNetoFactura + venta.TotalAplicadoAnticiposUSD, 2);
 
                     if (venta.MontoInicialCasheaUSD <= 0m)
                     {
                         venta.MontoInicialCasheaUSD = pagadoTramoA > 0m ? pagadoTramoA : 0m;
+                    }
+                    else if (venta.AplicaIgtf && venta.MontoIgtfMonedaBase > 0m && venta.MontoInicialCasheaUSD > pagadoTramoA + 0.01m)
+                    {
+                        venta.MontoInicialCasheaUSD = pagadoTramoA;
                     }
                     if (venta.MontoFinanciadoCasheaUSD <= 0m)
                         venta.MontoFinanciadoCasheaUSD = Math.Round(venta.TotalMonedaBase - venta.MontoInicialCasheaUSD, 2);
@@ -403,7 +468,8 @@ namespace Tyted.API.Services
                     venta.EsCredito = false;
                     venta.FechaVencimiento ??= venta.FechaVenta.AddDays(15);
                     var pagadoCajaDirecto = Math.Round(venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m, 2);
-                    var saldoMixtoUsd = Math.Round(venta.TotalMonedaBase - pagadoCajaDirecto - venta.TotalAplicadoAnticiposUSD, 2);
+                    var pagadoCajaNeto = Math.Max(0m, Math.Round(pagadoCajaDirecto - venta.MontoIgtfMonedaBase, 2, MidpointRounding.AwayFromZero));
+                    var saldoMixtoUsd = Math.Round(venta.TotalMonedaBase - pagadoCajaNeto - venta.TotalAplicadoAnticiposUSD, 2);
                     if (saldoMixtoUsd <= 0.01m)
                         throw new InvalidOperationException("En una venta mixta debe quedar un saldo financiado mayor a cero para enviar a CxC.");
                     venta.MontoInicialPagadoUSD = pagadoCajaDirecto;
@@ -540,7 +606,8 @@ namespace Tyted.API.Services
                     }
 
                     var pagadoDirecto = venta.Pagos?.Sum(p => p.MontoMonedaBase) ?? 0m;
-                    var saldoFinanciado = Math.Max(0m, Math.Round(venta.TotalMonedaBase - pagadoDirecto - venta.TotalAplicadoAnticiposUSD, 2));
+                    var pagadoNetoDirecto = Math.Max(0m, Math.Round(pagadoDirecto - venta.MontoIgtfMonedaBase, 2, MidpointRounding.AwayFromZero));
+                    var saldoFinanciado = Math.Max(0m, Math.Round(venta.TotalMonedaBase - pagadoNetoDirecto - venta.TotalAplicadoAnticiposUSD, 2));
                     var tasaCxc = venta.TasaDeCambio > 0m ? venta.TasaDeCambio : 1m;
                     var tipoCarteraMixta = (venta.EsVentaMixta && !string.IsNullOrWhiteSpace(venta.FinanciadorTipo))
                         ? venta.FinanciadorTipo.Trim().ToUpperInvariant()
@@ -624,6 +691,19 @@ namespace Tyted.API.Services
                 }
 
                 await transaction.CommitAsync();
+
+                if (_imprentaService != null && string.Equals(venta.FormatoEmision, "DIGITAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    var log = await _imprentaService.TimbrarVentaRecienCreadaAsync(venta.VentaId, venta.EmpresaId);
+                    venta.EstadoTimbradoDigital = log.EstadoTimbrado;
+                    venta.NumeroControl = log.NumeroControlAsignado ?? venta.NumeroControl;
+                    venta.FechaAsignacionControl = log.FechaAsignacionControl;
+                    venta.HoraAsignacionControl = log.HoraAsignacionControl;
+                    venta.TransaccionIdDigital = log.TransaccionId;
+                    venta.MensajeTimbradoDigital = log.MensajeRespuesta;
+                    venta.EstadoCorreoDigital = log.EstadoCorreo;
+                }
+
                 return venta;
             }
             catch (InvalidOperationException)
@@ -1078,6 +1158,14 @@ namespace Tyted.API.Services
             var ventaIds = lista.Select(v => v.VentaId).ToList();
             if (ventaIds.Count > 0)
             {
+                var logsDigitales = (await _context.DocumentosDigitalesLogs
+                    .AsNoTracking()
+                    .Where(l => ventaIds.Contains(l.VentaId))
+                    .OrderByDescending(l => l.Id)
+                    .ToListAsync())
+                    .GroupBy(l => l.VentaId)
+                    .ToDictionary(g => g.Key, g => g.First());
+
                 var saldosPorVenta = await _context.CuentasPorCobrar
                     .AsNoTracking()
                     .Where(c => c.VentaId.HasValue && ventaIds.Contains(c.VentaId.Value) && c.Estado != "Anulada")
@@ -1087,6 +1175,11 @@ namespace Tyted.API.Services
 
                 foreach (var v in lista)
                 {
+                    if (logsDigitales.TryGetValue(v.VentaId, out var logDig))
+                    {
+                        v.MensajeTimbradoDigital = logDig.MensajeRespuesta;
+                        v.EstadoCorreoDigital = logDig.EstadoCorreo;
+                    }
                     if (v.IsAnulada)
                     {
                         v.EstadoCobro = "Anulada";
@@ -1408,6 +1501,8 @@ namespace Tyted.API.Services
                 venta.TasaDia = tasa;
                 venta.TotalUSD = venta.TotalMonedaBase;
                 venta.TotalVES = venta.TotalMonedaExt;
+                venta.TotalAPagarMonedaBase = Math.Round(venta.TotalMonedaBase, 2, MidpointRounding.AwayFromZero);
+                venta.TotalAPagarMonedaExt = Math.Round(venta.TotalMonedaExt, 2, MidpointRounding.AwayFromZero);
 
                 // Validación Cashea (Pago Mixto: Tramo A en Caja + Tramo B Subrogado a Cashea)
                 PlanCashea? planCashea = null;
@@ -1551,6 +1646,19 @@ namespace Tyted.API.Services
                     }
                 }
                 await transaction.CommitAsync();
+
+                if (_imprentaService != null && string.Equals(venta.FormatoEmision, "DIGITAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    var log = await _imprentaService.TimbrarVentaRecienCreadaAsync(venta.VentaId, venta.EmpresaId);
+                    venta.EstadoTimbradoDigital = log.EstadoTimbrado;
+                    venta.NumeroControl = log.NumeroControlAsignado ?? venta.NumeroControl;
+                    venta.FechaAsignacionControl = log.FechaAsignacionControl;
+                    venta.HoraAsignacionControl = log.HoraAsignacionControl;
+                    venta.TransaccionIdDigital = log.TransaccionId;
+                    venta.MensajeTimbradoDigital = log.MensajeRespuesta;
+                    venta.EstadoCorreoDigital = log.EstadoCorreo;
+                }
+
                 return venta;
             }
             catch (InvalidOperationException)
@@ -2353,6 +2461,31 @@ namespace Tyted.API.Services
                     && tipoAjuste == "ANULACION_TOTAL"
                     && facturaOrigen.EmisionResumidaClinica;
 
+                var formatoNota = string.IsNullOrWhiteSpace(dto.FormatoEmision)
+                    ? facturaOrigen.FormatoEmision
+                    : dto.FormatoEmision.Trim().ToUpperInvariant();
+
+                string? serieNota = facturaOrigen.Serie;
+                if (string.Equals(formatoNota, "DIGITAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cliOrig = facturaOrigen.Cliente;
+                    if (cliOrig == null || Helpers.IdentificacionFiscalHelper.EsClienteEventual(cliOrig.Rif, cliOrig.Nombre))
+                        throw new InvalidOperationException("No se permite emitir NC/ND digital sobre CLIENTE EVENTUAL.");
+                    if (string.IsNullOrWhiteSpace(cliOrig.Direccion))
+                        throw new InvalidOperationException("El cliente debe tener dirección fiscal (máx. 255 caracteres) para emitir NC/ND digital.");
+                    if (string.IsNullOrWhiteSpace(cliOrig.Telefono) && string.IsNullOrWhiteSpace(cliOrig.Email))
+                        throw new InvalidOperationException("El cliente debe tener teléfono o correo para emitir NC/ND digital.");
+
+                    var cfgDigitalNota = await _context.ConfiguracionesImprentaDigital
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId);
+                    if (cfgDigitalNota == null || !cfgDigitalNota.Activa)
+                        throw new InvalidOperationException("La Imprenta Digital no está configurada o activa para emitir esta NC/ND digital.");
+                    if (cfgDigitalNota.NotificarCorreoAuto && string.IsNullOrWhiteSpace(cliOrig.Email))
+                        throw new InvalidOperationException("La notificación automática por correo está activada en Imprenta Digital; el cliente requiere correo electrónico.");
+                    serieNota = cfgDigitalNota.Serie;
+                }
+
                 var nota = new Venta
                 {
                     EmpresaId = dto.EmpresaId,
@@ -2366,6 +2499,8 @@ namespace Tyted.API.Services
                     SubtotalMonedaExt = subtotalBs,
                     IvaMonedaExt = ivaBsTotal,
                     TotalMonedaExt = totalBs,
+                    TotalAPagarMonedaBase = Math.Round(totalUsd, 2, MidpointRounding.AwayFromZero),
+                    TotalAPagarMonedaExt = Math.Round(totalBs, 2, MidpointRounding.AwayFromZero),
                     TotalUSD = totalUsd,
                     TotalVES = totalBs,
                     IsAnulada = false,
@@ -2380,7 +2515,9 @@ namespace Tyted.API.Services
                     NumeroFactura = correlativo,
                     NumeroControl = numeroControlNorm,
                     Origen = facturaOrigen.Origen,
-                    FormatoEmision = string.IsNullOrWhiteSpace(dto.FormatoEmision) ? facturaOrigen.FormatoEmision : dto.FormatoEmision.Trim().ToUpperInvariant(),
+                    FormatoEmision = formatoNota,
+                    EstadoTimbradoDigital = string.Equals(formatoNota, "DIGITAL", StringComparison.OrdinalIgnoreCase) ? "PENDIENTE" : "NO_APLICA",
+                    Serie = serieNota,
                     EmisionResumidaClinica = emisionResumidaMirror,
                     ClienteId = facturaOrigen.ClienteId,
                     PacienteId = facturaOrigen.PacienteId,
@@ -2886,6 +3023,18 @@ namespace Tyted.API.Services
 
                 await transaction.CommitAsync();
 
+                if (_imprentaService != null && string.Equals(nota.FormatoEmision, "DIGITAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    var logNota = await _imprentaService.TimbrarVentaRecienCreadaAsync(nota.VentaId, nota.EmpresaId);
+                    nota.EstadoTimbradoDigital = logNota.EstadoTimbrado;
+                    nota.NumeroControl = logNota.NumeroControlAsignado ?? nota.NumeroControl;
+                    nota.FechaAsignacionControl = logNota.FechaAsignacionControl;
+                    nota.HoraAsignacionControl = logNota.HoraAsignacionControl;
+                    nota.TransaccionIdDigital = logNota.TransaccionId;
+                    nota.MensajeTimbradoDigital = logNota.MensajeRespuesta;
+                    nota.EstadoCorreoDigital = logNota.EstadoCorreo;
+                }
+
                 nota.FacturaOrigenNumero = facturaOrigen.NumeroFactura;
                 nota.NotaRevertidaNumero = notaRevertida?.NumeroFactura;
                 return nota;
@@ -2945,38 +3094,70 @@ namespace Tyted.API.Services
             string? usuarioSupervisor = null,
             string? motivoAnulacion = null)
         {
+            var venta = await _context.Ventas
+                .Include(v => v.Detalles)
+                .FirstOrDefaultAsync(v => v.VentaId == IdVenta);
+
+            if (venta == null) throw new Exception("La venta no existe.");
+            if (venta.IsAnulada) throw new Exception("Esta venta ya fue anulada previamente.");
+            if (!string.Equals(venta.TipoDocumento ?? "FAC", "FAC", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("No se puede anular físicamente una Nota de Crédito o Débito; emita un documento de ajuste contrario si corresponde.");
+            if (string.Equals(venta.EstadoFiscal, "ANULADA_NC", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Esta factura ya fue anulada mediante Nota de Crédito y no puede anularse físicamente.");
+            var tieneNotas = await _context.Ventas.AsNoTracking()
+                .AnyAsync(n => n.FacturaOrigenId == IdVenta && !n.IsAnulada);
+            if (tieneNotas)
+                throw new InvalidOperationException("La factura posee Notas de Crédito/Débito emitidas y no puede anularse físicamente.");
+
+            // Impedir anulación si algún honorario médico ya fue liquidado activamente
+            var detalleIds = venta.Detalles.Select(d => d.IdDetalle).ToList();
+            if (detalleIds.Count > 0)
+            {
+                var tieneLiquidacionActiva = await _context.LiquidacionesMedicosDetalles
+                    .Include(ld => ld.LiquidacionMedico)
+                    .AnyAsync(ld => detalleIds.Contains(ld.VentaDetalleId)
+                        && ld.LiquidacionMedico != null
+                        && ld.LiquidacionMedico.Estado != "Anulada");
+                if (tieneLiquidacionActiva)
+                    throw new InvalidOperationException("No se puede anular la venta porque contiene honorarios médicos ya liquidados. Anule primero la liquidación.");
+            }
+
+            var ordenCashea = await _context.OrdenesCashea
+                .FirstOrDefaultAsync(o => o.VentaId == IdVenta && o.EmpresaId == venta.EmpresaId && o.Estado != "CANCELADA");
+            if (ordenCashea != null && ordenCashea.Estado == "LIQUIDADA")
+                throw new InvalidOperationException("No se puede anular la factura porque su orden Cashea ya fue liquidada en lote.");
+
+            var movsCaja = await _context.MovimientosCaja
+                .Where(m => m.EmpresaId == venta.EmpresaId
+                    && m.OrigenModulo == "VENTA"
+                    && m.OrigenId == IdVenta
+                    && m.EstadoLiquidacion != "ANULADO")
+                .ToListAsync();
+            if (movsCaja.Any(m => m.EstadoLiquidacion == "LIQUIDADO_BANCO"))
+                throw new InvalidOperationException("No se puede anular la factura porque sus cobros de caja ya fueron liquidados/depositados en banco.");
+
+            // Validación e integración en línea TFHKA /api/Anular antes de modificar saldos/asientos locales
+            if (string.Equals(venta.FormatoEmision, "DIGITAL", StringComparison.OrdinalIgnoreCase) && _imprentaService != null)
+            {
+                var estaTimbrada = await _imprentaService.VerificarEstadoAntesDeAnularAsync(venta);
+                if (estaTimbrada)
+                {
+                    if (string.IsNullOrWhiteSpace(motivoAnulacion))
+                        throw new InvalidOperationException("Debe indicar el motivo de la anulación para transmitirlo a la Imprenta Digital (TFHKA).");
+
+                    var resAnul = await _imprentaService.AnularDocumentoEnImprentaAsync(venta, motivoAnulacion.Trim());
+                    if (!resAnul.Exitoso)
+                    {
+                        throw new InvalidOperationException(
+                            $"La Imprenta Digital TFHKA rechazó la anulación directa (código {resAnul.CodigoRespuestaApi ?? "ERR"}): {resAnul.Mensaje}. Este documento digital ya no puede anularse directamente; debe emitir una Nota de Crédito (02).");
+                    }
+                }
+                venta.EstadoTimbradoDigital = "ANULADO_DIGITAL";
+            }
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                // 1. Buscamos la venta con sus detalles y unidades de medida
-                var venta = await _context.Ventas
-                    .Include(v => v.Detalles)
-                    .FirstOrDefaultAsync(v => v.VentaId == IdVenta);
-
-                if (venta == null) throw new Exception("La venta no existe.");
-                if (venta.IsAnulada) throw new Exception("Esta venta ya fue anulada previamente.");
-                if (!string.Equals(venta.TipoDocumento ?? "FAC", "FAC", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("No se puede anular físicamente una Nota de Crédito o Débito; emita un documento de ajuste contrario si corresponde.");
-                if (string.Equals(venta.EstadoFiscal, "ANULADA_NC", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Esta factura ya fue anulada mediante Nota de Crédito y no puede anularse físicamente.");
-                var tieneNotas = await _context.Ventas.AsNoTracking()
-                    .AnyAsync(n => n.FacturaOrigenId == IdVenta && !n.IsAnulada);
-                if (tieneNotas)
-                    throw new InvalidOperationException("La factura posee Notas de Crédito/Débito emitidas y no puede anularse físicamente.");
-
-                // Impedir anulación si algún honorario médico ya fue liquidado activamente
-                var detalleIds = venta.Detalles.Select(d => d.IdDetalle).ToList();
-                if (detalleIds.Count > 0)
-                {
-                    var tieneLiquidacionActiva = await _context.LiquidacionesMedicosDetalles
-                        .Include(ld => ld.LiquidacionMedico)
-                        .AnyAsync(ld => detalleIds.Contains(ld.VentaDetalleId)
-                            && ld.LiquidacionMedico != null
-                            && ld.LiquidacionMedico.Estado != "Anulada");
-                    if (tieneLiquidacionActiva)
-                        throw new InvalidOperationException("No se puede anular la venta porque contiene honorarios médicos ya liquidados. Anule primero la liquidación.");
-                }
-
                 // Las ventas de origen FISCAL nunca tocaron stock ni kardex:
                 // su anulación tampoco revierte inventario (sólo cambia estado).
                 if (venta.Origen != "Fiscal")
@@ -3030,12 +3211,8 @@ namespace Tyted.API.Services
                 } // fin Origen != "Fiscal" (sin reversión de inventario)
 
                 // 5. BLINDAJE DE CUENTAS POR COBRAR (CxC) Y ÓRDENES CASHEA
-                var ordenCashea = await _context.OrdenesCashea
-                    .FirstOrDefaultAsync(o => o.VentaId == IdVenta && o.EmpresaId == venta.EmpresaId && o.Estado != "CANCELADA");
                 if (ordenCashea != null)
                 {
-                    if (ordenCashea.Estado == "LIQUIDADA")
-                        throw new InvalidOperationException("No se puede anular la factura porque su orden Cashea ya fue liquidada en lote.");
                     ordenCashea.Estado = "CANCELADA";
                     ordenCashea.MontoPendienteUSD = 0m;
                 }
@@ -3050,14 +3227,6 @@ namespace Tyted.API.Services
                 }
 
                 // 6. ANULACIÓN DE MOVIMIENTOS DE CAJA Y BANCARIOS PENDIENTES
-                var movsCaja = await _context.MovimientosCaja
-                    .Where(m => m.EmpresaId == venta.EmpresaId
-                        && m.OrigenModulo == "VENTA"
-                        && m.OrigenId == IdVenta
-                        && m.EstadoLiquidacion != "ANULADO")
-                    .ToListAsync();
-                if (movsCaja.Any(m => m.EstadoLiquidacion == "LIQUIDADO_BANCO"))
-                    throw new InvalidOperationException("No se puede anular la factura porque sus cobros de caja ya fueron liquidados/depositados en banco.");
                 foreach (var mc in movsCaja)
                     mc.EstadoLiquidacion = "ANULADO";
 

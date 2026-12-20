@@ -50,6 +50,9 @@ namespace Tyted.API.Models
         [Required, StringLength(30)]
         public string FormatoEmision { get; set; } = "FORMA_LIBRE";
 
+        /// <summary>Habilita el submódulo de cesión de cartera Cashea (true por defecto en ERP_CLINICA; opcional en ERP_COMERCIAL).</summary>
+        public bool HabilitarCashea { get; set; } = false;
+
         // --- CLASIFICACIÓN FISCAL SENIAT ---
         // Porcentaje de retención de IVA que la empresa aplica como Agente de
         // Retención en sus compras. 0 = Contribuyente Ordinario (no retiene);

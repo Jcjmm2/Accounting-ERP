@@ -32,7 +32,8 @@ const buildDefaultEmpresa = () => ({
   tipoContribuyente: 'Ordinario',
   tasaRetencionIvaDefecto: 0,
   tipoPerfil: 'CONTABLE',
-  formatoEmision: 'FORMA_LIBRE'
+  formatoEmision: 'FORMA_LIBRE',
+  habilitarCashea: false
 });
 
 const buildDefaultPeriodo = () => {
@@ -70,7 +71,8 @@ const normalizarEmpresa = (empresa = {}) => ({
   // Define qué módulos se encienden para esta empresa en el menú lateral.
   tipoPerfil: empresa.tipoPerfil || 'CONTABLE',
   // Formato de emisión fiscal: FORMA_LIBRE | DIGITAL | MAQUINA_FISCAL
-  formatoEmision: empresa.formatoEmision || 'FORMA_LIBRE'
+  formatoEmision: empresa.formatoEmision || 'FORMA_LIBRE',
+  habilitarCashea: String(empresa.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA' ? true : Boolean(empresa.habilitarCashea)
 });
 
 const normalizarPeriodo = (periodo = {}) => {

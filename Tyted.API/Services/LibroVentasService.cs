@@ -130,6 +130,8 @@ namespace Tyted.API.Services
                     : ((esNc || esNd) ? "02" : (string.IsNullOrWhiteSpace(v.TipoTransaccion) ? "01" : v.TipoTransaccion));
                 var numDocNormal = !string.IsNullOrWhiteSpace(v.NumeroFactura) ? v.NumeroFactura : (v.IsAnulada ? "S/N" : "—");
                 var numFacturaAfectada = (esNc || esNd) ? (v.FacturaOrigen?.NumeroFactura ?? string.Empty) : string.Empty;
+                var baseIgtf = v.IsAnulada ? 0m : Math.Round(signo * v.BaseIgtfMonedaExt, 2);
+                var montoIgtf = v.IsAnulada ? 0m : Math.Round(signo * v.MontoIgtfMonedaExt, 2);
 
                 filas.Add(new LibroVentasRowDto
                 {
@@ -164,6 +166,8 @@ namespace Tyted.API.Services
                     EtiquetaTasa = etiquetaTasa,
                     VentasCuentaTerceros = baseTerceros,
                     IvaRetenido = 0m,
+                    BaseIgtf = baseIgtf,
+                    MontoIgtf = montoIgtf,
                     EsPeriodoAnterior = false,
                     AsientoContableId = v.AsientoContableId
                 });
@@ -171,6 +175,8 @@ namespace Tyted.API.Services
                 resumen.TotalVentasConIva += Math.Round(total, 2);
                 resumen.TotalVentasExentas += Math.Round(exento, 2);
                 resumen.VentasCuentaTerceros += baseTerceros;
+                resumen.BaseIgtf += baseIgtf;
+                resumen.MontoIgtf += montoIgtf;
                 if (esContrib)
                 {
                     resumen.TotalBaseImponibleContribuyente += Math.Round(baseGravada, 2);

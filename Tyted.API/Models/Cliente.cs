@@ -16,7 +16,10 @@ namespace Tyted.API.Models
         [Required, StringLength(200)]
         public string Nombre { get; set; } = string.Empty;
         
+        [StringLength(255)]
         public string? Direccion { get; set; }
+        [StringLength(2)]
+        public string Pais { get; set; } = "VE";
         public string? Telefono { get; set; }
         public string? Email { get; set; }
 

@@ -166,7 +166,8 @@ const TasaDeCambio = () => {
                 return;
             }
             const usuarioActual = user?.username || 'SISTEMA';
-            const esClinica = String(empresaActiva?.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA';
+            const perfil = String(empresaActiva?.tipoPerfil || '').toUpperCase();
+            const esOperativaPos = perfil === 'ERP_CLINICA' || perfil === 'ERP_COMERCIAL';
 
             for (const t of tasas) {
                 const factor = base ? (t.valor / base).toFixed(6) : "1";
@@ -186,15 +187,15 @@ const TasaDeCambio = () => {
                 if (!res.ok) throw new Error(await extraerErrorHttp(res, `Error guardando ${t.nombre}`));
             }
 
-            // En ERP_CLINICA prioriza valBCV (4 decimales); en otros perfiles mantiene base || valBCV || valEfectivo
-            const tasaActivaGlobal = esClinica
+            // En ERP_CLINICA / ERP_COMERCIAL prioriza valBCV (4 decimales); en otros perfiles mantiene base || valBCV || valEfectivo
+            const tasaActivaGlobal = esOperativaPos
                 ? (valBCV > 0 ? Number(valBCV.toFixed(4)) : (base || valEfectivo))
                 : (base || valBCV || valEfectivo);
             if (tasaActivaGlobal) {
                 setTasa(tasaActivaGlobal);
                 localStorage.setItem("tyted_tasa_activa", String(tasaActivaGlobal));
             }
-            if (esClinica && valBCV > 0) {
+            if (esOperativaPos && valBCV > 0) {
                 window.dispatchEvent(new CustomEvent('tyted-tasa-dia-actualizada'));
             }
 

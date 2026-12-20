@@ -73,6 +73,11 @@ public class UnidadesMedidaController : ControllerBase
             return BadRequest(new { message = "El nombre de la unidad es obligatorio." });
 
         unidad.NombreUnidad = unidad.NombreUnidad.Trim().ToUpperInvariant();
+        unidad.CodigoUnece = string.IsNullOrWhiteSpace(unidad.CodigoUnece)
+            ? Tyted.API.Helpers.CatalogoTfhkaHelper.ResolverCodigoUnece(null, unidad.NombreUnidad, false)
+            : unidad.CodigoUnece.Trim().ToUpperInvariant();
+        if (unidad.CodigoUnece.Length > 5) unidad.CodigoUnece = unidad.CodigoUnece[..5];
+
         if (await _context.UnidadesMedida.AnyAsync(u => u.NombreUnidad.ToUpper() == unidad.NombreUnidad))
             return Conflict(new { message = $"La unidad {unidad.NombreUnidad} ya existe." });
 
@@ -88,16 +93,31 @@ public class UnidadesMedidaController : ControllerBase
         await ValidarGestionUnidadesAsync(empresaId);
         if (id != unidad.IdUnidad) return BadRequest();
 
-        // REGLA: Verificar si la unidad ya está en uso en ProductosUnidad
-        bool tieneMovimientos = await _context.ProductosUnidad.AnyAsync(u => u.IdUnidad == id);
+        var existente = await _context.UnidadesMedida.FindAsync(id);
+        if (existente == null) return NotFound();
 
-        if (tieneMovimientos)
+        var nuevoNombre = (unidad.NombreUnidad ?? string.Empty).Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(nuevoNombre))
+            return BadRequest(new { message = "El nombre de la unidad es obligatorio." });
+
+        // REGLA: Si la unidad ya está en uso, no se permite renombrar NombreUnidad, pero SÍ actualizar CodigoUnece.
+        bool tieneMovimientos = await _context.ProductosUnidad.AnyAsync(u => u.IdUnidad == id);
+        if (tieneMovimientos && !string.Equals(existente.NombreUnidad, nuevoNombre, StringComparison.OrdinalIgnoreCase))
         {
-            return BadRequest("No se puede modificar la unidad porque ya está asociada a productos con precios y costos.");
+            return BadRequest("No se puede renombrar la unidad porque ya está asociada a productos con precios y costos (solo puede actualizar su Código UNECE).");
         }
 
-        unidad.NombreUnidad = (unidad.NombreUnidad ?? string.Empty).Trim().ToUpperInvariant();
-        _context.Entry(unidad).State = EntityState.Modified;
+        existente.NombreUnidad = nuevoNombre;
+        if (!string.IsNullOrWhiteSpace(unidad.CodigoUnece))
+        {
+            var unece = unidad.CodigoUnece.Trim().ToUpperInvariant();
+            existente.CodigoUnece = unece.Length > 5 ? unece[..5] : unece;
+        }
+        else if (string.IsNullOrWhiteSpace(existente.CodigoUnece))
+        {
+            existente.CodigoUnece = Tyted.API.Helpers.CatalogoTfhkaHelper.ResolverCodigoUnece(null, existente.NombreUnidad, false);
+        }
+
         await _context.SaveChangesAsync();
 
         return NoContent();

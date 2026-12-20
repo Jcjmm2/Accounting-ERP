@@ -1,0 +1,393 @@
+import { esClienteEventualDoc } from './identificacionFiscal';
+
+export const num = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+
+export const round2 = (v) => Math.round(num(v) * 100) / 100;
+export const fmt2 = (v) => num(v).toFixed(2);
+export const fmtBs = (v) =>
+  new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v));
+
+export const METODOS_LISTA = [
+  { codigo: 'EFECTIVO_USD', label: 'Efectivo USD ($)', moneda: 'USD', requiereBanco: false, requiereRef: false },
+  { codigo: 'EFECTIVO_VES', label: 'Efectivo Bs.', moneda: 'VES', requiereBanco: false, requiereRef: false },
+  { codigo: 'TRANSFERENCIA', label: 'Transferencia Bancaria (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: true },
+  { codigo: 'PAGO_MOVIL', label: 'Pago Móvil (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: true },
+  { codigo: 'PUNTO_VENTA', label: 'Punto de Venta (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: false },
+  { codigo: 'ZELLE', label: 'Zelle (USD $)', moneda: 'USD', requiereBanco: true, requiereRef: true }
+];
+
+export const infoMetodo = (cod) => METODOS_LISTA.find((m) => m.codigo === cod) || METODOS_LISTA[0];
+export const esMetodoUSD = (cod) => infoMetodo(cod).moneda === 'USD';
+
+export const nuevoUid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+
+export const crearFilaPago = (metodoPago = 'EFECTIVO_USD', monto = '') => ({
+  uid: nuevoUid(),
+  metodoPago,
+  monto,
+  cuentaBancariaId: '',
+  referencia: ''
+});
+
+export const incrementarControl = (controlBase, offset = 1) => {
+  const limpio = String(controlBase || '').trim();
+  const match = limpio.match(/^(.*?)(\d+)$/);
+  if (!match) return limpio ? `${limpio}-${offset + 1}` : '';
+  const [, prefijo, digitos] = match;
+  const siguiente = String(Number(digitos) + offset).padStart(digitos.length, '0');
+  return `${prefijo}${siguiente}`;
+};
+
+export const CATALOGO_UNECE_COMUN = [
+  { codigo: 'NIU', etiqueta: 'NIU — Unidad (Bienes)' },
+  { codigo: 'ZZ', etiqueta: 'ZZ — Servicio / Mutuamente definido' },
+  { codigo: 'KGM', etiqueta: 'KGM — Kilogramo' },
+  { codigo: 'GRM', etiqueta: 'GRM — Gramo' },
+  { codigo: 'LTR', etiqueta: 'LTR — Litro' },
+  { codigo: 'MLT', etiqueta: 'MLT — Mililitro' },
+  { codigo: 'BX', etiqueta: 'BX — Caja' },
+  { codigo: 'PK', etiqueta: 'PK — Paquete / Bulto' },
+  { codigo: 'MTR', etiqueta: 'MTR — Metro' },
+  { codigo: 'E48', etiqueta: 'E48 — Unidad de Servicio' }
+];
+
+/**
+ * Calcula totales por lote respetando multi-alícuota real (0%, 8%, 16%, 31%),
+ * agrupando bases por alícuota para evitar errores de redondeo vs backend.
+ */
+export const calcularTotalesLote = (items, categoriaDeFn, tasaVal) => {
+  const subExento = round2(
+    items.filter((l) => num(l.porcentajeIva) <= 0).reduce((a, l) => a + round2(l.precioMonedaBase * l.cantidad), 0)
+  );
+  const baseGrav = round2(
+    items.filter((l) => num(l.porcentajeIva) > 0).reduce((a, l) => a + round2(l.precioMonedaBase * l.cantidad), 0)
+  );
+  const subBase = round2(subExento + baseGrav);
+
+  const gruposBaseUsd = new Map();
+  const gruposBaseBs = new Map();
+  let subtotalExentoBs = 0;
+  let baseGravadaBs = 0;
+
+  for (const l of items) {
+    const pct = round2(num(l.porcentajeIva));
+    const subLineaUsd = round2(num(l.precioMonedaBase) * num(l.cantidad));
+    const pUnitBs = round2(num(l.precioMonedaBase) * num(tasaVal));
+    const subLineaBs = round2(pUnitBs * num(l.cantidad));
+
+    if (pct <= 0) {
+      subtotalExentoBs = round2(subtotalExentoBs + subLineaBs);
+    } else {
+      baseGravadaBs = round2(baseGravadaBs + subLineaBs);
+      gruposBaseUsd.set(pct, round2((gruposBaseUsd.get(pct) || 0) + subLineaUsd));
+      gruposBaseBs.set(pct, round2((gruposBaseBs.get(pct) || 0) + subLineaBs));
+    }
+  }
+
+  let ivaB = 0;
+  for (const [pct, baseUsd] of gruposBaseUsd.entries()) {
+    ivaB = round2(ivaB + round2(baseUsd * (pct / 100)));
+  }
+
+  let ivaExt = 0;
+  for (const [pct, baseBs] of gruposBaseBs.entries()) {
+    ivaExt = round2(ivaExt + round2(baseBs * (pct / 100)));
+  }
+
+  const totBase = round2(subBase + ivaB);
+  const subtotalExt = round2(subtotalExentoBs + baseGravadaBs);
+
+  return {
+    items,
+    contieneTerceros: typeof categoriaDeFn === 'function' ? items.some((l) => categoriaDeFn(l) === 'honorario') : false,
+    subtotalExento: subExento,
+    baseGravada: baseGrav,
+    subtotalBase: subBase,
+    ivaBase: ivaB,
+    totalBase: totBase,
+    subtotalExentoExt: subtotalExentoBs,
+    baseGravadaExt: baseGravadaBs,
+    subtotalExt,
+    ivaExt,
+    totalExt: round2(subtotalExt + ivaExt)
+  };
+};
+
+/**
+ * Valida requisitos obligatorios de Comprador para Facturación Digital (TFHKA v2.3).
+ */
+export const validarClienteParaEmisionDigital = (cliente, configDigital = null) => {
+  if (!cliente) return 'Debe seleccionar o registrar un cliente fiscal válido para emitir Factura Digital.';
+  if (esClienteEventualDoc(cliente.rif, cliente.nombre)) {
+    return 'En Facturación Digital no está permitido facturar a "CLIENTE EVENTUAL (V-00000000-0)". Registre o seleccione un cliente con Cédula o RIF real.';
+  }
+  if (!String(cliente.rif || '').trim()) {
+    return 'El cliente debe poseer Cédula o RIF válido para emitir Factura Digital.';
+  }
+  if (!String(cliente.direccion || '').trim()) {
+    return 'La dirección fiscal del cliente es obligatoria (máx. 255 caracteres) para emitir Factura Digital.';
+  }
+  const tel = String(cliente.telefono || '').trim();
+  const email = String(cliente.email || '').trim();
+  if (!tel && !email) {
+    return 'Indique al menos el Teléfono o Correo Electrónico del cliente para emitir Factura Digital.';
+  }
+  if (configDigital?.notificarCorreoAuto && !email) {
+    return 'La empresa tiene activo el envío automático de correo digital; el correo electrónico del cliente es obligatorio.';
+  }
+  return null;
+};
+
+/**
+ * Reparte anticipos y pagos de caja/banco hacia un monto objetivo USD sin descuadres de céntimos.
+ */
+export const crearAsignadorPagosLote = (pagosActivos, anticiposAplicados, tasaVal) => {
+  const bolsaAnticipos = (anticiposAplicados || [])
+    .filter((a) => num(a.montoUSD) > 0)
+    .map((a) => ({
+      anticipoPacienteId: a.anticipoPacienteId,
+      disponibleUsd: round2(a.montoUSD),
+      disponibleVes: round2(a.montoVES),
+      tasaDeCambio: a.tasaDeCambio || num(tasaVal)
+    }));
+
+  const bolsaPagos = (pagosActivos || []).map((p) => {
+    const esDolar = esMetodoUSD(p.metodoPago);
+    const val = num(p.monto);
+    const disponibleUsd = esDolar ? round2(val) : round2(val / num(tasaVal));
+    return {
+      metodoPago: p.metodoPago,
+      esDolar,
+      disponibleUsd,
+      cuentaBancariaId: p.cuentaBancariaId ? Number(p.cuentaBancariaId) : null,
+      referencia: String(p.referencia || '').trim() || null
+    };
+  });
+
+  return (montoObjetivoUsd) => {
+    let restante = round2(montoObjetivoUsd);
+    const apps = [];
+    for (const a of bolsaAnticipos) {
+      if (restante <= 0.004) break;
+      if (a.disponibleUsd <= 0.004) continue;
+      const tomarUsd = round2(Math.min(restante, a.disponibleUsd));
+      const tomarVes = Math.abs(tomarUsd - a.disponibleUsd) <= 0.005
+        ? a.disponibleVes
+        : round2(a.disponibleVes * (tomarUsd / a.disponibleUsd));
+      a.disponibleUsd = round2(a.disponibleUsd - tomarUsd);
+      a.disponibleVes = round2(Math.max(0, a.disponibleVes - tomarVes));
+      restante = round2(restante - tomarUsd);
+      apps.push({
+        anticipoPacienteId: a.anticipoPacienteId,
+        montoUSD: tomarUsd,
+        montoVES: tomarVes
+      });
+    }
+
+    const asignados = [];
+    for (const b of bolsaPagos) {
+      if (restante <= 0.004) break;
+      if (b.disponibleUsd <= 0.004) continue;
+      const tomarUsd = round2(Math.min(restante, b.disponibleUsd));
+      b.disponibleUsd = round2(b.disponibleUsd - tomarUsd);
+      restante = round2(restante - tomarUsd);
+      asignados.push({
+        metodoPago: b.metodoPago,
+        montoMonedaBase: tomarUsd,
+        montoMonedaExt: round2(tomarUsd * num(tasaVal)),
+        tasaDeCambio: b.esDolar ? 1 : num(tasaVal),
+        cuentaBancariaId: b.cuentaBancariaId,
+        referencia: b.referencia
+      });
+    }
+    return { apps, asignados };
+  };
+};
+
+export const badgeEstadoDigital = (estado) => {
+  const est = String(estado || '').trim().toUpperCase();
+  if (est === 'TIMBRADO') return { texto: 'TIMBRADO', bg: '#065f46', color: '#a7f3d0' };
+  if (est === 'RECHAZADO' || est === 'ANULADO_DIGITAL') return { texto: est, bg: '#7f1d1d', color: '#fecaca' };
+  if (est === 'ERROR_RED') return { texto: 'ERROR_RED', bg: '#92400e', color: '#fde68a' };
+  if (est === 'PENDIENTE') return { texto: 'PENDIENTE', bg: '#1e3a8a', color: '#bfdbfe' };
+  return { texto: est || 'NO_APLICA', bg: '#334155', color: '#cbd5e1' };
+};
+
+export const esContribuyenteEspecial = (tipoContribuyente) =>
+  String(tipoContribuyente || '').toLowerCase().includes('especial');
+
+export const esMetodoGravadoIgtf = (metodoPago) => {
+  const m = String(metodoPago || '').trim().toUpperCase();
+  return m === 'EFECTIVO_USD' || m === 'ZELLE';
+};
+
+export const LEYENDA_LEGAL_IGTF = 'Pago sujeto al IGTF (3%) según Providencia SNAT/2022/000013, G.O.N 42.339.';
+
+export const calcularIgtf = ({
+  tipoContribuyente,
+  exonerarIgtf = false,
+  totalConIvaUSD = 0,
+  totalConIvaBs = 0,
+  tasa = 1,
+  pagos = [],
+  anticiposUSD = 0
+}) => {
+  const totUsd = round2(Math.max(0, num(totalConIvaUSD)));
+  const totBs = round2(Math.max(0, num(totalConIvaBs)));
+  const tasaVal = num(tasa) > 0 ? num(tasa) : 1;
+
+  let pagosDivisasUSD = 0;
+  let pagosBsUSD = 0;
+  for (const p of (pagos || [])) {
+    const m = num(p.monto ?? p.montoMonedaBase);
+    if (m <= 0) continue;
+    const eqUsd = p.montoMonedaBase != null && p.monto == null
+      ? round2(num(p.montoMonedaBase))
+      : (esMetodoUSD(p.metodoPago) ? round2(m) : round2(m / tasaVal));
+    if (eqUsd <= 0) continue;
+    if (esMetodoGravadoIgtf(p.metodoPago)) pagosDivisasUSD = round2(pagosDivisasUSD + eqUsd);
+    else pagosBsUSD = round2(pagosBsUSD + eqUsd);
+  }
+
+  if (!esContribuyenteEspecial(tipoContribuyente) || exonerarIgtf || totUsd <= 0 || pagosDivisasUSD <= 0) {
+    return {
+      aplicaIgtf: false,
+      baseIgtfUSD: 0,
+      baseIgtfBs: 0,
+      porcentajeIgtf: 0,
+      montoIgtfUSD: 0,
+      montoIgtfBs: 0,
+      totalAPagarUSD: totUsd,
+      totalAPagarBs: totBs,
+      pagosDivisasUSD
+    };
+  }
+
+  const antUsd = round2(Math.max(0, num(anticiposUSD)));
+  const totalRecibidoUSD = round2(pagosDivisasUSD + pagosBsUSD + antUsd);
+  const baseDirecta = Math.min(pagosDivisasUSD, totUsd);
+  let baseIgtfUSD;
+  if (Math.abs(totalRecibidoUSD - (totUsd + round2(baseDirecta * 0.03))) <= 0.01) {
+    baseIgtfUSD = baseDirecta;
+  } else {
+    const remanente = Math.max(0, totUsd - pagosBsUSD - antUsd);
+    if (remanente > 0 && pagosDivisasUSD > remanente && Math.abs(totalRecibidoUSD - (totUsd + round2(remanente * 0.03))) <= 0.01) {
+      baseIgtfUSD = remanente;
+    } else {
+      baseIgtfUSD = baseDirecta;
+    }
+  }
+
+  baseIgtfUSD = round2(baseIgtfUSD);
+  if (baseIgtfUSD <= 0) {
+    return {
+      aplicaIgtf: false,
+      baseIgtfUSD: 0,
+      baseIgtfBs: 0,
+      porcentajeIgtf: 0,
+      montoIgtfUSD: 0,
+      montoIgtfBs: 0,
+      totalAPagarUSD: totUsd,
+      totalAPagarBs: totBs,
+      pagosDivisasUSD
+    };
+  }
+
+  const montoIgtfUSD = round2(baseIgtfUSD * 0.03);
+  const baseIgtfBs = round2(baseIgtfUSD * tasaVal);
+  const montoIgtfBs = round2(baseIgtfBs * 0.03);
+  return {
+    aplicaIgtf: montoIgtfUSD > 0 || montoIgtfBs > 0,
+    baseIgtfUSD,
+    baseIgtfBs,
+    porcentajeIgtf: 3.0,
+    montoIgtfUSD,
+    montoIgtfBs,
+    totalAPagarUSD: round2(totUsd + montoIgtfUSD),
+    totalAPagarBs: round2(totBs + montoIgtfBs),
+    pagosDivisasUSD
+  };
+};
+
+export const abrirPdfDigitalOficial = async ({ API_URL, headers, empresaId, ventaId }) => {
+  const hdrObj = typeof headers === 'function' ? headers() : (headers || {});
+  const fetchHeaders = {};
+  if (hdrObj.Authorization) fetchHeaders.Authorization = hdrObj.Authorization;
+
+  const res = await fetch(`${API_URL}/Ventas/${ventaId}/pdf-digital?empresaId=${empresaId}`, {
+    headers: fetchHeaders
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    let msg = txt;
+    try { msg = JSON.parse(txt)?.message || txt; } catch { /* */ }
+    throw new Error(msg || `No se pudo descargar el PDF oficial (HTTP ${res.status}).`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const w = window.open(url, '_blank');
+  if (!w) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `FacturaDigital_${ventaId}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+};
+
+export const reintentarTimbradoDigital = async ({ API_URL, headers, empresaId, ventaId }) => {
+  const hdrs = typeof headers === 'function' ? headers() : headers;
+  const res = await fetch(`${API_URL}/ImprentaDigital/reintentar/${ventaId}?empresaId=${empresaId}`, {
+    method: 'POST',
+    headers: hdrs
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 429) {
+    return {
+      ok: false,
+      enDelay30s: true,
+      segundosRestantes: data?.segundosRestantes ?? 30,
+      message: data?.message || 'Debe esperar al menos 30 segundos antes de reintentar.'
+    };
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      message: data?.message || `Error al reintentar timbrado (HTTP ${res.status}).`
+    };
+  }
+  return { ok: true, ...data };
+};
+
+export const enviarCorreoDigital = async ({ API_URL, headers, empresaId, ventaId, correoDefecto = '' }) => {
+  const entrada = window.prompt(
+    'Ingrese correo(s) destinatario(s) separados por coma para enviar el documento digital:',
+    correoDefecto || ''
+  );
+  if (entrada === null) return null;
+  const correos = entrada.split(',').map((c) => c.trim()).filter(Boolean);
+  const hdrs = typeof headers === 'function' ? headers() : headers;
+  const res = await fetch(`${API_URL}/ImprentaDigital/enviar-correo/${ventaId}?empresaId=${empresaId}`, {
+    method: 'POST',
+    headers: hdrs,
+    body: JSON.stringify({ correos })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.message || `Error al enviar correo (HTTP ${res.status}).`);
+  return data;
+};
+
+export const rastrearCorreoDigital = async ({ API_URL, headers, empresaId, ventaId }) => {
+  const hdrs = typeof headers === 'function' ? headers() : headers;
+  const res = await fetch(`${API_URL}/ImprentaDigital/rastreo-correo/${ventaId}?empresaId=${empresaId}`, {
+    headers: hdrs
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.message || `Error consultando rastreo (HTTP ${res.status}).`);
+  return data;
+};

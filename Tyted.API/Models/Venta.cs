@@ -217,6 +217,56 @@ namespace Tyted.API.Models
         /// <summary>ANTICIPO | REEMBOLSO (cuando una NC excede la CxC pendiente / factura de contado).</summary>
         [StringLength(20)]
         public string? DestinoExcedenteNC { get; set; }
+
+        // --- TRAZABILIDAD DE FACTURACIÓN DIGITAL (TFHKA v2.3) ---
+        [StringLength(20)]
+        public string? Serie { get; set; }
+
+        /// <summary>NO_APLICA | PENDIENTE | TIMBRADO | RECHAZADO | ERROR_RED</summary>
+        [StringLength(20)]
+        public string? EstadoTimbradoDigital { get; set; }
+
+        [StringLength(64)]
+        public string? TransaccionIdDigital { get; set; }
+
+        [StringLength(20)]
+        public string? FechaAsignacionControl { get; set; }
+
+        [StringLength(20)]
+        public string? HoraAsignacionControl { get; set; }
+
+        [NotMapped]
+        public string? MensajeTimbradoDigital { get; set; }
+
+        [NotMapped]
+        public string? EstadoCorreoDigital { get; set; }
+
+        // --- IGTF 3 % (SUJETOS PASIVOS ESPECIALES — PROVIDENCIA SNAT/2022/000013) ---
+        public bool AplicaIgtf { get; set; } = false;
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal BaseIgtfMonedaBase { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal BaseIgtfMonedaExt { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(5, 2)")]
+        public decimal PorcentajeIgtf { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoIgtfMonedaBase { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoIgtfMonedaExt { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal TotalAPagarMonedaBase { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal TotalAPagarMonedaExt { get; set; } = 0m;
+
+        [NotMapped]
+        public bool ExonerarIgtf { get; set; } = false;
     }
 
 }

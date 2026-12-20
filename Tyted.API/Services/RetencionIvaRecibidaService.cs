@@ -8,6 +8,7 @@ using Tyted.API.Data;
 using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Tyted.API.Models.DTOs;
+using Tyted.API.Services.ImprentaDigital;
 
 namespace Tyted.API.Services
 {
@@ -15,11 +16,16 @@ namespace Tyted.API.Services
     {
         private readonly TytedContext _context;
         private readonly MotorAsientosAutomaticos _motor;
+        private readonly ImprentaDigitalService? _imprentaService;
 
-        public RetencionIvaRecibidaService(TytedContext context, MotorAsientosAutomaticos motor)
+        public RetencionIvaRecibidaService(
+            TytedContext context,
+            MotorAsientosAutomaticos motor,
+            ImprentaDigitalService? imprentaService = null)
         {
             _context = context;
             _motor = motor;
+            _imprentaService = imprentaService;
         }
 
         public async Task<RetencionIvaRecibida?> GetPorIdAsync(int id)
@@ -266,6 +272,11 @@ namespace Tyted.API.Services
                 asiento = await _motor.GenerarAsientoRetencionIvaRecibidaAsync(retencion, contrapartida, usuarioId);
             }
 
+            if (_imprentaService != null)
+            {
+                await _imprentaService.SincronizarRetencionIvaAsync(retencion.Id, retencion.EmpresaId);
+            }
+
             await _context.Entry(retencion).Reference(r => r.Cliente).LoadAsync();
             return (retencion, asiento);
         }
@@ -302,6 +313,12 @@ namespace Tyted.API.Services
             retencion.FechaAnulacion = DateHelper.GetVenezuelaTime();
             retencion.MotivoAnulacion = string.IsNullOrWhiteSpace(motivo) ? "Anulación administrativa/fiscal" : motivo.Trim();
             await _context.SaveChangesAsync();
+
+            if (_imprentaService != null)
+            {
+                await _imprentaService.EliminarRetencionImprentaAsync(retencion.Id, retencion.EmpresaId);
+            }
+
             return retencion;
         }
     }

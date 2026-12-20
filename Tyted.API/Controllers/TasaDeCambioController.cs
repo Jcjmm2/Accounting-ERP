@@ -147,7 +147,8 @@ namespace Tyted.API.Controllers
             {
                 var empresa = await _context.Empresa.AsNoTracking()
                     .FirstOrDefaultAsync(e => e.Id == modelo.EmpresaId.Value);
-                if (empresa != null && string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+                if (empresa != null && (string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(empresa.TipoPerfil, "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase)))
                 {
                     var hoyStr = FechaVenezuelaHelper.HoyVenezuelaString();
                     var confHoy = await _context.ConfirmacionesTasasDiarias
@@ -245,7 +246,8 @@ namespace Tyted.API.Controllers
             if (empresa == null)
                 return NotFound(new { message = "Empresa no encontrada." });
 
-            if (!string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(empresa.TipoPerfil, "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase))
                 return Ok(new { aplicaControlDiario = false, requiereConfirmacion = false });
 
             var hoyVen = FechaVenezuelaHelper.HoyVenezuela();
@@ -364,8 +366,9 @@ namespace Tyted.API.Controllers
             var empresa = await _context.Empresa.AsNoTracking().FirstOrDefaultAsync(e => e.Id == dto.EmpresaId);
             if (empresa == null)
                 return NotFound(new { message = "Empresa no encontrada." });
-            if (!string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
-                return BadRequest(new { message = "La confirmación diaria guiada aplica únicamente a empresas ERP_CLINICA." });
+            if (!string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(empresa.TipoPerfil, "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase))
+                return BadRequest(new { message = "La confirmación diaria guiada aplica únicamente a empresas ERP_CLINICA o ERP_COMERCIAL." });
 
             var modo = string.IsNullOrWhiteSpace(dto.Modo) ? "BCV_AUTO" : dto.Modo.Trim().ToUpperInvariant();
             if (modo is not ("BCV_AUTO" or "MANUAL_4D" or "CONTINGENCIA_ULTIMA_BD"))

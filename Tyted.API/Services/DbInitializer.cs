@@ -47,14 +47,24 @@ namespace Tyted.API.Services
                 );
             }
 
-            // 2. Unidades de Medida
+            // 2. Unidades de Medida (incluye código UNECE Rec 20 por defecto)
             if (!context.UnidadesMedida.Any())
             {
                 context.UnidadesMedida.AddRange(
-                    new UnidadMedida { NombreUnidad = "UNIDAD" },
-                    new UnidadMedida { NombreUnidad = "BULTO" },
-                    new UnidadMedida { NombreUnidad = "KILO" }
+                    new UnidadMedida { NombreUnidad = "UNIDAD", CodigoUnece = "NIU" },
+                    new UnidadMedida { NombreUnidad = "BULTO", CodigoUnece = "PK" },
+                    new UnidadMedida { NombreUnidad = "KILO", CodigoUnece = "KGM" }
                 );
+            }
+            else
+            {
+                var sinUnece = context.UnidadesMedida.Where(u => string.IsNullOrEmpty(u.CodigoUnece)).ToList();
+                if (sinUnece.Count > 0)
+                {
+                    foreach (var u in sinUnece)
+                        u.CodigoUnece = Helpers.CatalogoTfhkaHelper.ResolverCodigoUnece(null, u.NombreUnidad, false);
+                    context.SaveChanges();
+                }
             }
 
             // 3. Empresa (Datos por defecto para el encabezado de reportes)
@@ -425,6 +435,15 @@ namespace Tyted.API.Services
             }
             context.SaveChanges();
 
+            var empresasClinicaSinFlag = context.Empresa
+                .Where(e => e.TipoPerfil == "ERP_CLINICA" && !e.HabilitarCashea)
+                .ToList();
+            if (empresasClinicaSinFlag.Count > 0)
+            {
+                foreach (var ec in empresasClinicaSinFlag) ec.HabilitarCashea = true;
+                context.SaveChanges();
+            }
+
             foreach (var emp in empresas.Where(e => string.Equals(e.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase)))
             {
                 var ctaHon = context.CuentasContables
@@ -461,6 +480,7 @@ namespace Tyted.API.Services
             {
                 ("2.1.4.01", "Anticipos de Pacientes / Clientes", "Pasivo", "C"),
                 ("2.1.4.02", "Reembolsos a Pacientes por Pagar", "Pasivo", "C"),
+                ("2.1.5.02", "IGTF Percibido por Enterar (3%)", "Pasivo", "C"),
                 ("1.1.4.02", "Anticipo ISLR Retenido POS por Compensar", "Activo", "D"),
                 ("1.1.5.03", "IVA Retenido por Clientes / Anticipo IVA Retenido", "Activo", "D"),
                 ("4.2.1.01", "Ganancia en Diferencial Cambiario", "Ingreso", "C"),
@@ -561,6 +581,7 @@ namespace Tyted.API.Services
                 ("GASTOS", "5.1.2"),
                 ("PROVEEDORES", "2.1.1.01"),
                 ("IVA_RETENCION", "2.1.5.01"),
+                ("IGTF_POR_PAGAR", "2.1.5.02"),
                 ("IVA_RETENIDO_CLIENTES", "1.1.5.03"),
                 ("HONORARIOS_MEDICOS_POR_PAGAR", "2.1.1.1.08"),
                 ("ANTICIPOS_PACIENTES", "2.1.4.01"),

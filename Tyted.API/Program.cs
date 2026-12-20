@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Tyted.API.Data; 
 using Tyted.API.Services;
+using Tyted.API.Services.ImprentaDigital;
 using System.Globalization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -37,6 +39,18 @@ builder.Services.AddDbContext<TytedContext>(options =>
 {
     var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
     options.UseNpgsql(connectionString);
+});
+
+// Persistencia de llaves de cifrado DataProtection en PostgreSQL (tabla DataProtectionKeys)
+// para que las claves API de Imprenta Digital sigan descifrándose tras redeploys en Docker/Coolify.
+builder.Services.AddDataProtection()
+    .SetApplicationName("TytedERP")
+    .PersistKeysToDbContext<TytedContext>();
+
+builder.Services.AddHttpClient("TFHKA", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(25);
+    client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
 });
 
 // =========================================================================
@@ -155,8 +169,12 @@ builder.Services.AddScoped<CasheaExcelParserService>();
 builder.Services.AddScoped<BcvTasaService>();
 builder.Services.AddScoped<IBcvVigenteProvider, BcvVigenteLiveService>();
 builder.Services.AddScoped<HistoriaClinicaService>();
+builder.Services.AddScoped<TfhkaImprentaProvider>();
+builder.Services.AddScoped<IImprentaDigitalProvider>(sp => sp.GetRequiredService<TfhkaImprentaProvider>());
+builder.Services.AddScoped<ImprentaDigitalService>();
 builder.Services.AddHostedService<BcvTasaBackgroundService>();
 builder.Services.AddHostedService<BcvSyncBackgroundService>();
+builder.Services.AddHostedService<ImprentaDigitalRetryService>();
 
 // =========================================================================
 // 4. CONFIGURACIÓN CORS (Actualizada)
