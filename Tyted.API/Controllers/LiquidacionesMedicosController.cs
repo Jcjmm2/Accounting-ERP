@@ -651,13 +651,19 @@ namespace Tyted.API.Controllers
             decimal tasa,
             int usuarioId)
         {
-            if (cuentaBancariaId.HasValue && cuentaBancariaId.Value > 0 && !cuentaContableBancoId.HasValue)
+            if (cuentaBancariaId.HasValue && cuentaBancariaId.Value > 0)
             {
-                cuentaContableBancoId = await _context.CuentasBancarias
+                var bancoCtaContableId = await _context.CuentasBancarias
                     .AsNoTracking()
                     .Where(b => b.Id == cuentaBancariaId.Value && b.EmpresaId == liq.EmpresaId)
                     .Select(b => (int?)b.CuentaContableId)
                     .FirstOrDefaultAsync();
+
+                if (!bancoCtaContableId.HasValue || bancoCtaContableId.Value <= 0)
+                    throw new InvalidOperationException("El banco emisor seleccionado no existe o no tiene una cuenta contable vinculada.");
+
+                // Cuando se paga desde un banco emisor, siempre se acredita su cuenta contable vinculada.
+                cuentaContableBancoId = bancoCtaContableId.Value;
             }
 
             liq.CuentaBancariaId = cuentaBancariaId;
