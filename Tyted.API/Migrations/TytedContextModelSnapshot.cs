@@ -4125,8 +4125,8 @@ namespace Tyted.API.Migrations
                         .HasColumnType("integer");
 
                     b.Property<string>("DestinoExcedenteNC")
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
 
                     b.Property<bool>("EmisionResumidaClinica")
                         .HasColumnType("boolean");
