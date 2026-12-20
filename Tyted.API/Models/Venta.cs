@@ -214,8 +214,8 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18, 4)")]
         public decimal MontoReembolsoUSD { get; set; } = 0m;
 
-        /// <summary>ANTICIPO | REEMBOLSO (cuando una NC excede la CxC pendiente / factura de contado).</summary>
-        [StringLength(20)]
+        /// <summary>ANTICIPO | REEMBOLSO | DEVOLUCION_CAJA_CONTADO (cuando una NC excede la CxC pendiente / factura de contado).</summary>
+        [StringLength(40)]
         public string? DestinoExcedenteNC { get; set; }
 
         // --- TRAZABILIDAD DE FACTURACIÓN DIGITAL (TFHKA v2.3) ---

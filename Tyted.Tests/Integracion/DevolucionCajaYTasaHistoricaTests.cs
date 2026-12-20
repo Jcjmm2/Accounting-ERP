@@ -369,6 +369,9 @@ public class DevolucionCajaYTasaHistoricaTests
 
         var nc = AssertOkVenta(await controller.EmitirNotaAjuste(dtoSinCaja));
         Assert.Equal("NC", nc.TipoDocumento);
+        Assert.Equal("DEVOLUCION_CAJA_CONTADO", nc.DestinoExcedenteNC);
+        var maxDestinoLen = context.Model.FindEntityType(typeof(Venta))!.FindProperty(nameof(Venta.DestinoExcedenteNC))!.GetMaxLength();
+        Assert.True(maxDestinoLen >= nc.DestinoExcedenteNC!.Length, $"DestinoExcedenteNC excede MaxLength ({nc.DestinoExcedenteNC.Length} > {maxDestinoLen})");
         Assert.Equal(50m, nc.TasaDeCambio); // Mantiene tasa histórica de la factura origen
         Assert.Equal(2500m, nc.TotalMonedaExt);
 
