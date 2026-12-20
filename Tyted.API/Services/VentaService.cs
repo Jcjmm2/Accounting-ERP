@@ -3148,6 +3148,16 @@ namespace Tyted.API.Services
 
                 if (tipoDoc == "NC")
                 {
+                    var ajustesPreviosDet = idsDetOrigen.Count > 0
+                        ? await _context.AjustesHonorariosMedicos
+                            .Where(a => a.EmpresaId == dto.EmpresaId
+                                && !a.YaEstabaLiquidado
+                                && a.DetalleFacturaOrigenId.HasValue
+                                && idsDetOrigen.Contains(a.DetalleFacturaOrigenId.Value)
+                                && a.Estado != "ANULADO")
+                            .ToListAsync()
+                        : new List<AjusteHonorarioMedico>();
+
                     foreach (var det in nota.Detalles.Where(d => d.EsCuentaDeTerceros && d.MedicoId.HasValue))
                     {
                         int liqIdPrev = 0;
@@ -3160,6 +3170,45 @@ namespace Tyted.API.Services
                         var brutoBs = Math.Round(det.SubtotalLineaMonedaExt, 2);
                         var netoUsd = Math.Round(brutoUsd * (1m - (pctCom / 100m)), 2);
                         var netoBs = Math.Round(brutoBs * (1m - (pctCom / 100m)), 2);
+
+                        string estadoAjuste = "PENDIENTE";
+                        string observacionAjuste;
+
+                        if (yaLiquidado)
+                        {
+                            estadoAjuste = "PENDIENTE";
+                            observacionAjuste = $"Débito por NC #{nota.NumeroFactura} (liquidación previa #{liqIdPrev} intacta)";
+                        }
+                        else
+                        {
+                            var detOrig = det.DetalleOrigenId.HasValue
+                                ? facturaOrigen.Detalles.FirstOrDefault(x => x.IdDetalle == det.DetalleOrigenId.Value)
+                                : null;
+                            var facturadoUsd = detOrig != null
+                                ? Math.Round(detOrig.SubtotalLineaMonedaBase > 0m ? detOrig.SubtotalLineaMonedaBase : detOrig.TotalLineaMonedaBase, 2)
+                                : brutoUsd;
+                            var prevsDet = det.DetalleOrigenId.HasValue
+                                ? ajustesPreviosDet.Where(a => a.DetalleFacturaOrigenId == det.DetalleOrigenId.Value).ToList()
+                                : new List<AjusteHonorarioMedico>();
+                            var sumNcPrevUsd = prevsDet.Where(a => a.TipoAjuste == "DEBITO_NC").Sum(a => a.MontoBrutoUSD);
+                            var sumNdReversoPrevUsd = prevsDet.Where(a => a.TipoAjuste == "CREDITO_ND").Sum(a => a.MontoBrutoUSD);
+                            var netoRestanteUsd = Math.Round(facturadoUsd - sumNcPrevUsd - brutoUsd + sumNdReversoPrevUsd, 2);
+
+                            if (tipoAjuste == "ANULACION_TOTAL" || netoRestanteUsd <= 0.005m)
+                            {
+                                estadoAjuste = "COMPENSADO_AUTO";
+                                observacionAjuste = $"Compensado automáticamente por NC #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura} (honorario no liquidado)";
+                                foreach (var prevParcial in prevsDet.Where(a => a.TipoAjuste == "DEBITO_NC" && (a.Estado == "APLICADO_EN_PENDIENTE" || a.Estado == "PENDIENTE")))
+                                {
+                                    prevParcial.Estado = "COMPENSADO_AUTO";
+                                }
+                            }
+                            else
+                            {
+                                estadoAjuste = "APLICADO_EN_PENDIENTE";
+                                observacionAjuste = $"Rebaja parcial por NC #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura} (netea pendiente)";
+                            }
+                        }
 
                         _context.AjustesHonorariosMedicos.Add(new AjusteHonorarioMedico
                         {
@@ -3180,12 +3229,10 @@ namespace Tyted.API.Services
                             PorcentajeComisionClinica = pctCom,
                             NetoMedicoUSD = netoUsd,
                             NetoMedicoBs = netoBs,
-                            Estado = "PENDIENTE",
+                            Estado = estadoAjuste,
                             UsuarioAutorizador = usuarioSupervisor,
                             FechaRegistro = nota.FechaVenta,
-                            Observacion = yaLiquidado
-                                ? $"Débito por NC #{nota.NumeroFactura} (liquidación previa #{liqIdPrev} intacta)"
-                                : $"Rebaja por NC #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura}"
+                            Observacion = observacionAjuste
                         });
                     }
                 }
@@ -3196,7 +3243,7 @@ namespace Tyted.API.Services
                         .ToListAsync();
                     foreach (var aj in ajustesPreviosNc)
                     {
-                        if (aj.Estado == "PENDIENTE")
+                        if (aj.Estado == "PENDIENTE" || aj.Estado == "COMPENSADO_AUTO" || aj.Estado == "APLICADO_EN_PENDIENTE")
                         {
                             aj.Estado = "ANULADO";
                         }

@@ -66,8 +66,8 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18, 4)")]
         public decimal NetoMedicoBs { get; set; }
 
-        /// <summary>PENDIENTE | APLICADO | ANULADO</summary>
-        [Required, StringLength(20)]
+        /// <summary>PENDIENTE | APLICADO_EN_PENDIENTE | COMPENSADO_AUTO | APLICADO | ANULADO</summary>
+        [Required, StringLength(30)]
         public string Estado { get; set; } = "PENDIENTE";
 
         public int? LiquidacionAplicadaId { get; set; }
