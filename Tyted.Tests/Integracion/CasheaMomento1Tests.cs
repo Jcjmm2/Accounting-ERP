@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Xml.Linq;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -395,5 +397,122 @@ public class CasheaMomento1Tests
         var cxc6 = await context.CuentasPorCobrar.FindAsync(o6Post.CuentaPorCobrarId);
         Assert.Equal("Parcial", cxc6!.Estado);
         Assert.Equal(205.88m, cxc6.SaldoPendienteUSD);
+    }
+
+    [Fact]
+    public async Task Caso3_ExcelConNumFmt164Duplicado_SeLeeSinErrorYExtraeOrdenesYMontosExactos()
+    {
+        await using var context = CrearContexto();
+        var (_, _, plan4Id, _) = await SembrarClinicaAsync(context);
+        // Orden emitida el 27/10/2026 (como en Órdenes_FCB del archivo real) aunque Reporte Semanal diga 14/12/2026..20/12/2026
+        await CrearOrdenAsync(context, plan4Id, "237000808", "000010", 100.00m, 40.00m, 60.00m, 930.0032m, new DateTime(2026, 10, 27));
+
+        using var wb = new XLWorkbook();
+        var ws1 = wb.Worksheets.Add("Reporte Semanal");
+        ws1.Cell(8, 2).Value = "Período: Del 14/12/2026 Hasta 20/12/2026";
+        ws1.Cell(12, 2).Value = "Ventas Totales (incluye IVA)"; ws1.Cell(12, 4).Value = 100.00m;
+        ws1.Cell(13, 2).Value = "(-) Monto Pagado en Caja"; ws1.Cell(13, 4).Value = 40.00m;
+        ws1.Cell(14, 2).Value = "Monto Financiado"; ws1.Cell(14, 4).Value = 60.00m;
+        ws1.Cell(15, 2).Value = "Porcentaje Financiado"; ws1.Cell(15, 4).Value = 0.60m;
+        ws1.Cell(18, 2).Value = "Servicios Prestados"; ws1.Cell(18, 4).Value = 4.00m;
+        ws1.Cell(19, 2).Value = "(+) IVA 16%"; ws1.Cell(19, 4).Value = 0.64m;
+        ws1.Cell(20, 2).Value = "(-) IVA retenido por aliado (75%)"; ws1.Cell(20, 4).Value = 0.00m;
+        ws1.Cell(21, 2).Value = "IVA a pagar a CASHEA"; ws1.Cell(21, 4).Value = 0.64m;
+        ws1.Cell(22, 2).Value = "(-) Total Servicios Tecnológicos"; ws1.Cell(22, 4).Value = 4.64m;
+        ws1.Cell(25, 2).Value = "Compra de Ordenes del periodo"; ws1.Cell(25, 4).Value = 60.00m;
+        ws1.Cell(26, 2).Value = "Monto financiado a desembolsar"; ws1.Cell(26, 4).Value = 60.00m;
+        ws1.Cell(27, 2).Value = "(-) Descuento sobre Monto financiado a desembolsar"; ws1.Cell(27, 4).Value = 2.40m;
+        ws1.Cell(28, 2).Value = "(+) Total a desembolsar de ordenes compradas"; ws1.Cell(28, 4).Value = 57.60m;
+        ws1.Cell(41, 2).Value = "Total a pagar Cashea a CLÍNICA CACER, C.A."; ws1.Cell(41, 4).Value = 52.96m;
+        ws1.Range("D12:D14").Style.NumberFormat.Format = "#,##0.00";
+
+        var ws2 = wb.Worksheets.Add("Servicios Prestados");
+        ws2.Cell(11, 2).Value = "Principal";
+        ws2.Cell(12, 2).Value = "Tienda"; ws2.Cell(12, 3).Value = 0.04m; ws2.Cell(12, 4).Value = 4.00m;
+
+        var ws3 = wb.Worksheets.Add("Órdenes_FCB");
+        ws3.Cell(10, 1).Value = "Fecha de Compra";
+        ws3.Cell(10, 2).Value = "Cédula de usuario";
+        ws3.Cell(10, 3).Value = "Aliado";
+        ws3.Cell(10, 4).Value = "Número de orden";
+        ws3.Cell(10, 5).Value = "Monto total de la orden";
+        ws3.Cell(10, 6).Value = "Monto Financiado";
+        for (int r = 11; r <= 13; r++)
+        {
+            ws3.Cell(r, 1).Value = "27/10/2026";
+            ws3.Cell(r, 2).Value = "27837454";
+            ws3.Cell(r, 3).Value = "CLÍNICA CACER, C.A.";
+            ws3.Cell(r, 4).Value = "237000808";
+            ws3.Cell(r, 5).Value = 100.00m;
+            ws3.Cell(r, 6).Value = 20.00m;
+        }
+
+        using var baseMs = new MemoryStream();
+        wb.SaveAs(baseMs);
+
+        // Inyectar explícitamente <numFmt numFmtId="164"/> duplicado en xl/styles.xml para reproducir Key: 164
+        using var corruptMs = new MemoryStream();
+        baseMs.Position = 0;
+        using (var srcZip = new ZipArchive(baseMs, ZipArchiveMode.Read, leaveOpen: true))
+        using (var dstZip = new ZipArchive(corruptMs, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var entry in srcZip.Entries)
+            {
+                var dstEntry = dstZip.CreateEntry(entry.FullName);
+                using var es = entry.Open();
+                using var ds = dstEntry.Open();
+                if (string.Equals(entry.FullName, "xl/styles.xml", StringComparison.OrdinalIgnoreCase))
+                {
+                    var doc = XDocument.Load(es);
+                    var ns = doc.Root!.Name.Namespace;
+                    var numFmts = doc.Root.Element(ns + "numFmts");
+                    if (numFmts == null)
+                    {
+                        numFmts = new XElement(ns + "numFmts");
+                        doc.Root.AddFirst(numFmts);
+                    }
+                    numFmts.Add(new XElement(ns + "numFmt", new XAttribute("numFmtId", "164"), new XAttribute("formatCode", "#,##0.00")));
+                    numFmts.Add(new XElement(ns + "numFmt", new XAttribute("numFmtId", "164"), new XAttribute("formatCode", "#,##0.00")));
+                    numFmts.SetAttributeValue("count", numFmts.Elements(ns + "numFmt").Count());
+                    doc.Save(ds);
+                }
+                else
+                {
+                    es.CopyTo(ds);
+                }
+            }
+        }
+
+        corruptMs.Position = 0;
+        // Confirmar que ClosedXML directo sí falla con Key: 164 antes de nuestro sanitizador
+        Assert.Throws<ArgumentException>(() => new XLWorkbook(new MemoryStream(corruptMs.ToArray())));
+
+        var parser = new CasheaExcelParserService(context);
+        corruptMs.Position = 0;
+        var res = await parser.AnalizarExcelAsync(corruptMs, "Reporte_Factoring Casa de Bolsa_112026 (1).xlsx", 6);
+
+        Assert.Equal(100.00m, res.VentasTotalesUSD);
+        Assert.Equal(40.00m, res.MontoPagadoCajaUSD);
+        Assert.Equal(60.00m, res.MontoFinanciadoUSD);
+        Assert.Equal(60.00m, res.MontoFinanciadoADesembolsarUSD);
+        Assert.Equal(0.00m, res.MontoFinanciadoDiferidoUSD);
+        Assert.Equal(4.00m, res.ServiciosPrestadosUSD);
+        Assert.Equal(0.64m, res.Iva16USD);
+        Assert.Equal(0.00m, res.IvaRetenidoAliadoUSD);
+        Assert.Equal(2.40m, res.DescuentoFactoringUSD);
+        Assert.Equal(52.96m, res.TotalAPagarCasheaNetoUSD);
+        Assert.True(res.CuadreServiciosTecnologicosOk);
+        Assert.False(res.RetencionesYaDescontadasPorCashea);
+        Assert.Equal(4.00m, res.TasaComisionEfectivaPct);
+        Assert.Equal(4.00m, res.TasaFactoringEfectivaPct);
+
+        var ord = Assert.Single(res.OrdenesAgrupadas);
+        Assert.Equal("237000808", ord.NumeroOrdenCashea);
+        Assert.Equal(3, ord.CantidadCuotas);
+        Assert.Equal(60.00m, ord.MontoFinanciadoUSD);
+
+        var cand = Assert.Single(res.CandidatosErp);
+        Assert.Equal("237000808", cand.NumeroOrdenCashea);
+        Assert.Equal("Coincide N° Orden Cashea", cand.MotivoSugerencia);
     }
 }

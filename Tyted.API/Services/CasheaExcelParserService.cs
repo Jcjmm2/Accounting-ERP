@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
@@ -135,6 +137,235 @@ namespace Tyted.API.Services
             return null;
         }
 
+        private static XLWorkbook AbrirWorkbookSeguro(Stream archivoStream)
+        {
+            using var buffer = new MemoryStream();
+            if (archivoStream.CanSeek)
+                archivoStream.Position = 0;
+            archivoStream.CopyTo(buffer);
+            var rawBytes = buffer.ToArray();
+
+            try
+            {
+                return new XLWorkbook(new MemoryStream(rawBytes, writable: false));
+            }
+            catch (ArgumentException)
+            {
+                // Cashea exporta ciertos .xlsx con numFmtId=164 (o IDs de dibujo/estilos) duplicados en xl/styles.xml,
+                // lo que provoca "An item with the same key has already been added. Key: 164" en ClosedXML.
+                try
+                {
+                    var sanitizedBytes = SanitizarXlsxDuplicateKeys(rawBytes);
+                    return new XLWorkbook(new MemoryStream(sanitizedBytes, writable: false));
+                }
+                catch
+                {
+                    return ReconstruirWorkbookDesdeOoxml(rawBytes);
+                }
+            }
+        }
+
+        private static byte[] SanitizarXlsxDuplicateKeys(byte[] rawBytes)
+        {
+            using var srcMs = new MemoryStream(rawBytes, writable: false);
+            using var dstMs = new MemoryStream();
+            using (var srcZip = new ZipArchive(srcMs, ZipArchiveMode.Read, leaveOpen: true))
+            using (var dstZip = new ZipArchive(dstMs, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                int nextDrawingId = 10000;
+                foreach (var entry in srcZip.Entries)
+                {
+                    var dstEntry = dstZip.CreateEntry(entry.FullName, CompressionLevel.Fastest);
+                    using var es = entry.Open();
+                    using var ds = dstEntry.Open();
+
+                    if (string.Equals(entry.FullName, "xl/styles.xml", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var doc = XDocument.Load(es);
+                        var ns = doc.Root?.Name.Namespace ?? XNamespace.None;
+                        var numFmts = doc.Root?.Element(ns + "numFmts");
+                        if (numFmts != null)
+                        {
+                            var vistos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            var quitar = new List<XElement>();
+                            foreach (var nf in numFmts.Elements(ns + "numFmt"))
+                            {
+                                var idAttr = nf.Attribute("numFmtId")?.Value;
+                                if (!string.IsNullOrEmpty(idAttr) && !vistos.Add(idAttr))
+                                    quitar.Add(nf);
+                            }
+                            foreach (var q in quitar) q.Remove();
+                            numFmts.SetAttributeValue("count", numFmts.Elements(ns + "numFmt").Count());
+                        }
+                        doc.Save(ds);
+                    }
+                    else if (entry.FullName.StartsWith("xl/drawings/", StringComparison.OrdinalIgnoreCase)
+                             && entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var doc = XDocument.Load(es);
+                        var vistosIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var cNvPr in doc.Descendants().Where(x => x.Name.LocalName == "cNvPr"))
+                        {
+                            var idAttr = cNvPr.Attribute("id");
+                            if (idAttr != null && !vistosIds.Add(idAttr.Value))
+                                idAttr.Value = (++nextDrawingId).ToString(CultureInfo.InvariantCulture);
+                        }
+                        doc.Save(ds);
+                    }
+                    else
+                    {
+                        es.CopyTo(ds);
+                    }
+                }
+            }
+            return dstMs.ToArray();
+        }
+
+        private static XLWorkbook ReconstruirWorkbookDesdeOoxml(byte[] rawBytes)
+        {
+            using var ms = new MemoryStream(rawBytes, writable: false);
+            using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
+
+            // 1. Shared strings
+            var sharedStrings = new List<string>();
+            var sstEntry = zip.GetEntry("xl/sharedStrings.xml");
+            if (sstEntry != null)
+            {
+                using var s = sstEntry.Open();
+                var sstDoc = XDocument.Load(s);
+                foreach (var si in sstDoc.Descendants().Where(x => x.Name.LocalName == "si"))
+                    sharedStrings.Add(string.Concat(si.Descendants().Where(x => x.Name.LocalName == "t").Select(t => t.Value)));
+            }
+
+            // 2. Mapear estilos para detectar fechas (numFmtId 14..22 o formatCode con d/m/y)
+            var styleIndexIsDate = new List<bool>();
+            var stylesEntry = zip.GetEntry("xl/styles.xml");
+            if (stylesEntry != null)
+            {
+                using var s = stylesEntry.Open();
+                var stylesDoc = XDocument.Load(s);
+                var customDateFmtIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var nf in stylesDoc.Descendants().Where(x => x.Name.LocalName == "numFmt"))
+                {
+                    var id = nf.Attribute("numFmtId")?.Value;
+                    var code = nf.Attribute("formatCode")?.Value ?? string.Empty;
+                    if (!string.IsNullOrEmpty(id)
+                        && (code.Contains('d', StringComparison.OrdinalIgnoreCase)
+                            || code.Contains('y', StringComparison.OrdinalIgnoreCase)))
+                    {
+                        customDateFmtIds.Add(id);
+                    }
+                }
+                var cellXfs = stylesDoc.Descendants().FirstOrDefault(x => x.Name.LocalName == "cellXfs");
+                if (cellXfs != null)
+                {
+                    foreach (var xf in cellXfs.Elements().Where(x => x.Name.LocalName == "xf"))
+                    {
+                        var nfId = xf.Attribute("numFmtId")?.Value ?? "0";
+                        var esFechaBuiltin = int.TryParse(nfId, out var idInt) && ((idInt >= 14 && idInt <= 22) || (idInt >= 45 && idInt <= 47));
+                        styleIndexIsDate.Add(esFechaBuiltin || customDateFmtIds.Contains(nfId));
+                    }
+                }
+            }
+
+            // 3. Relación workbook -> worksheets
+            var relMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var relsEntry = zip.GetEntry("xl/_rels/workbook.xml.rels");
+            if (relsEntry != null)
+            {
+                using var s = relsEntry.Open();
+                var relsDoc = XDocument.Load(s);
+                foreach (var rel in relsDoc.Descendants().Where(x => x.Name.LocalName == "Relationship"))
+                {
+                    var id = rel.Attribute("Id")?.Value;
+                    var target = rel.Attribute("Target")?.Value;
+                    if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(target))
+                        relMap[id] = target.TrimStart('/');
+                }
+            }
+
+            var wbEntry = zip.GetEntry("xl/workbook.xml")
+                ?? throw new InvalidOperationException("El archivo .xlsx no contiene xl/workbook.xml.");
+            using var wbs = wbEntry.Open();
+            var wbDoc = XDocument.Load(wbs);
+            var sheetDefs = wbDoc.Descendants()
+                .Where(x => x.Name.LocalName == "sheet")
+                .Select(x => (
+                    Name: x.Attribute("name")?.Value ?? "Hoja",
+                    RId: x.Attributes().FirstOrDefault(a => a.Name.LocalName == "id")?.Value ?? string.Empty))
+                .ToList();
+
+            var wb = new XLWorkbook();
+            int idxFallback = 1;
+            foreach (var (name, rId) in sheetDefs)
+            {
+                var target = relMap.TryGetValue(rId, out var tPath)
+                    ? (tPath.StartsWith("xl/", StringComparison.OrdinalIgnoreCase) ? tPath : $"xl/{tPath}")
+                    : $"xl/worksheets/sheet{idxFallback}.xml";
+                idxFallback++;
+
+                var ws = wb.Worksheets.Add(name.Length > 31 ? name[..31] : name);
+                var wsEntry = zip.GetEntry(target);
+                if (wsEntry == null) continue;
+
+                using var wss = wsEntry.Open();
+                var wsDoc = XDocument.Load(wss);
+                foreach (var c in wsDoc.Descendants().Where(x => x.Name.LocalName == "c"))
+                {
+                    var coord = c.Attribute("r")?.Value;
+                    if (string.IsNullOrWhiteSpace(coord)) continue;
+
+                    var t = c.Attribute("t")?.Value ?? string.Empty;
+                    var styleIdxAttr = c.Attribute("s")?.Value;
+                    var isDateStyle = int.TryParse(styleIdxAttr, out var sIdx)
+                        && sIdx >= 0 && sIdx < styleIndexIsDate.Count && styleIndexIsDate[sIdx];
+
+                    var vNode = c.Elements().FirstOrDefault(x => x.Name.LocalName == "v");
+                    if (t == "inlineStr")
+                    {
+                        var isTxt = string.Concat(c.Descendants().Where(x => x.Name.LocalName == "t").Select(x => x.Value));
+                        ws.Cell(coord).Value = isTxt;
+                    }
+                    else if (vNode != null)
+                    {
+                        var raw = vNode.Value;
+                        if (t == "s" && int.TryParse(raw, out var ssIdx) && ssIdx >= 0 && ssIdx < sharedStrings.Count)
+                        {
+                            ws.Cell(coord).Value = sharedStrings[ssIdx];
+                        }
+                        else if ((t == "str" || t == "e"))
+                        {
+                            ws.Cell(coord).Value = raw;
+                        }
+                        else if (t == "b")
+                        {
+                            ws.Cell(coord).Value = raw == "1" || string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase);
+                        }
+                        else if (decimal.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var numVal))
+                        {
+                            if (isDateStyle && numVal > 0m)
+                            {
+                                try { ws.Cell(coord).Value = DateTime.FromOADate((double)numVal); }
+                                catch { ws.Cell(coord).Value = (double)numVal; }
+                            }
+                            else
+                            {
+                                ws.Cell(coord).Value = (double)numVal;
+                            }
+                        }
+                        else
+                        {
+                            ws.Cell(coord).Value = raw;
+                        }
+                    }
+                }
+            }
+
+            if (wb.Worksheets.Count == 0)
+                throw new InvalidOperationException("El archivo .xlsx no contiene hojas legibles.");
+            return wb;
+        }
+
         public async Task<AnalisisExcelCasheaResponseDto> AnalizarExcelAsync(
             Stream archivoStream,
             string nombreArchivo,
@@ -149,7 +380,7 @@ namespace Tyted.API.Services
                 NombreArchivo = nombreArchivo ?? "Reporte_Cashea.xlsx"
             };
 
-            using var wb = new XLWorkbook(archivoStream);
+            using var wb = AbrirWorkbookSeguro(archivoStream);
 
             // -----------------------------------------------------------------
             // 1. HOJA "Reporte Semanal"
@@ -459,18 +690,39 @@ namespace Tyted.API.Services
             // -----------------------------------------------------------------
             // 6. CANDIDATOS DEL ERP PARA CONCILIACIÓN MANUAL (sin bloquear ni forzar match)
             // -----------------------------------------------------------------
-            var qOrdenes = _context.OrdenesCashea
+            DateTime? rangoIni = resultado.FechaInicioPeriodo?.AddDays(-Math.Max(0, margenDias));
+            DateTime? rangoFinExcl = resultado.FechaFinPeriodo?.AddDays(Math.Max(0, margenDias) + 1);
+            var fechasExcelOrdenes = resultado.OrdenesAgrupadas
+                .Where(x => x.FechaCompra.HasValue)
+                .Select(x => x.FechaCompra!.Value.Date)
+                .ToList();
+            DateTime? rangoOrdenIni = fechasExcelOrdenes.Count > 0 ? fechasExcelOrdenes.Min().AddDays(-Math.Max(0, margenDias)) : null;
+            DateTime? rangoOrdenFinExcl = fechasExcelOrdenes.Count > 0 ? fechasExcelOrdenes.Max().AddDays(Math.Max(0, margenDias) + 1) : null;
+            var ordenesExcelSet = resultado.OrdenesAgrupadas
+                .Select(x => x.NumeroOrdenCashea.Trim())
+                .Where(s => !string.IsNullOrEmpty(s))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var todasPendientes = await _context.OrdenesCashea
                 .AsNoTracking()
                 .Include(o => o.Venta)
                     .ThenInclude(v => v!.Cliente)
-                .Where(o => o.EmpresaId == empresaId && (o.Estado == "PENDIENTE_LIQUIDAR" || o.Estado == "AJUSTADA"));
+                .Where(o => o.EmpresaId == empresaId && (o.Estado == "PENDIENTE_LIQUIDAR" || o.Estado == "AJUSTADA"))
+                .OrderBy(o => o.FechaEmision)
+                .ThenBy(o => o.Id)
+                .ToListAsync();
 
-            DateTime? rangoIni = resultado.FechaInicioPeriodo?.AddDays(-Math.Max(0, margenDias));
-            DateTime? rangoFinExcl = resultado.FechaFinPeriodo?.AddDays(Math.Max(0, margenDias) + 1);
-            if (rangoIni.HasValue && rangoFinExcl.HasValue)
-                qOrdenes = qOrdenes.Where(o => o.FechaEmision >= rangoIni.Value && o.FechaEmision < rangoFinExcl.Value);
+            var ordenesErp = (rangoIni.HasValue && rangoFinExcl.HasValue)
+                ? todasPendientes.Where(o =>
+                    (o.FechaEmision >= rangoIni.Value && o.FechaEmision < rangoFinExcl.Value)
+                    || (rangoOrdenIni.HasValue && rangoOrdenFinExcl.HasValue && o.FechaEmision >= rangoOrdenIni.Value && o.FechaEmision < rangoOrdenFinExcl.Value)
+                    || (!string.IsNullOrWhiteSpace(o.NumeroOrdenCashea) && ordenesExcelSet.Contains(o.NumeroOrdenCashea.Trim())))
+                  .ToList()
+                : todasPendientes;
 
-            var ordenesErp = await qOrdenes.OrderBy(o => o.FechaEmision).ThenBy(o => o.Id).ToListAsync();
+            if (ordenesErp.Count == 0 && todasPendientes.Count > 0)
+                ordenesErp = todasPendientes;
+
             var ventaIdsYaCashea = ordenesErp.Select(o => o.VentaId).ToHashSet();
 
             foreach (var o in ordenesErp)
