@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { obtenerYImprimirDocumentoClinico } from '../../Utils/impresionClinica';
+import { formatearDocumentoVisual } from '../../Utils/identificacionFiscal';
+import SelectorCuentaContable from '../Common/SelectorCuentaContable';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const fmt2 = (v) => num(v).toFixed(2);
@@ -56,6 +58,8 @@ export default function ModalNotasYAnulacion({
   const [usernameSupervisor, setUsernameSupervisor] = useState('');
   const [claveSupervisor, setClaveSupervisor] = useState('');
   const [destinoExcedenteNC, setDestinoExcedenteNC] = useState('ANTICIPO');
+  const [cuentaContableExcedenteId, setCuentaContableExcedenteId] = useState('');
+  const [mostrarSelectorCuentaExcedente, setMostrarSelectorCuentaExcedente] = useState(false);
 
   const headersRef = useRef(headers);
   headersRef.current = headers;
@@ -73,6 +77,8 @@ export default function ModalNotasYAnulacion({
     setLineasNd([]);
     setBusqProdNd('');
     setDestinoExcedenteNC('ANTICIPO');
+    setCuentaContableExcedenteId('');
+    setMostrarSelectorCuentaExcedente(false);
     setTasaNd(num(tasaActualBcv) > 0 ? String(tasaActualBcv) : String(num(venta?.tasaDeCambio) || ''));
 
     if (modo === 'ANULAR_FISICA') {
@@ -145,6 +151,15 @@ export default function ModalNotasYAnulacion({
   const requiereSupervisorNc = Boolean(modo === 'NC' && (saldos?.tieneLoteCasheaCerrado || tocaHonorarioLiquidado));
   const tieneExcedenteSobreCxc = Boolean(
     modo === 'NC' && saldos && (saldos.tieneLoteCasheaCerrado || num(saldos.saldoDisponibleUSD) > num(saldos.saldoPendienteCxCUSD) + 0.01)
+  );
+  const cuentasSisList = saldos?.cuentasSistemaExcedente || [];
+  const ctaAnticipoSis = cuentasSisList.find((c) => c.claveSistema === 'ANTICIPOS_PACIENTES') || null;
+  const ctaReembolsoSis = cuentasSisList.find((c) => c.claveSistema === 'REEMBOLSOS_POR_PAGAR') || null;
+  const ctaDestinoActual = destinoExcedenteNC === 'REEMBOLSO' ? ctaReembolsoSis : ctaAnticipoSis;
+  const etiquetaCuentaSistema = (ctaSis) => (
+    ctaSis?.valida
+      ? `${ctaSis.codigoCuenta} · ${ctaSis.nombreCuenta}`
+      : '⚠️ Sin cuenta configurada en Conceptos SISTEMA'
   );
 
   const agregarProductoNd = (prod) => {
@@ -266,6 +281,10 @@ export default function ModalNotasYAnulacion({
         alert('Se requiere clave de supervisor porque esta NC afecta honorarios ya liquidados o un Lote Cashea cerrado.');
         return;
       }
+      if (tieneExcedenteSobreCxc && !ctaDestinoActual?.valida && !cuentaContableExcedenteId) {
+        alert(`No hay una cuenta contable válida asignada para '${destinoExcedenteNC === 'REEMBOLSO' ? 'REEMBOLSOS_POR_PAGAR' : 'ANTICIPOS_PACIENTES'}' en Conceptos → ⚙️ SISTEMA. Asígnela en Conceptos o selecciónela manualmente desde el Plan de Cuentas.`);
+        return;
+      }
 
       const payload = {
         empresaId,
@@ -279,6 +298,7 @@ export default function ModalNotasYAnulacion({
         tasaDeCambio: (modo === 'ND' && tipoAjuste === 'CARGO_ADICIONAL') ? num(tasaNd) : null,
         esDiferencialCambiario: false,
         destinoExcedenteNC: tieneExcedenteSobreCxc ? destinoExcedenteNC : null,
+        cuentaContableExcedenteId: tieneExcedenteSobreCxc && cuentaContableExcedenteId ? Number(cuentaContableExcedenteId) : null,
         usernameSupervisor: requiereSupervisorNc && usernameSupervisor.trim() ? usernameSupervisor.trim() : null,
         claveSupervisor: requiereSupervisorNc && claveSupervisor ? claveSupervisor : null,
         lineas: lineasPayload
@@ -365,7 +385,7 @@ export default function ModalNotasYAnulacion({
           <form onSubmit={ejecutarNotaAjuste} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {/* Herencia fiscal inmutable */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', fontSize: '0.76rem' }}>
-              <div><span style={{ color: C.mute }}>Cliente (Inmutable):</span><br /><b>{saldos.clienteNombre}</b><br /><span style={{ color: C.dim }}>{saldos.clienteRif || 'S/RIF'}</span></div>
+              <div><span style={{ color: C.mute }}>Cliente (Inmutable):</span><br /><b>{saldos.clienteNombre}</b><br /><span style={{ color: C.dim }}>{saldos.clienteRif ? formatearDocumentoVisual(saldos.clienteRif, saldos.clienteTipoIdentificacion) : 'S/RIF'}</span></div>
               <div><span style={{ color: C.mute }}>Factura Origen:</span><br /><b>#{saldos.numeroFactura}</b> · Ctrl: {saldos.numeroControl || 'DIGITAL'}<br /><span style={{ color: C.dim }}>Estado: {saldos.estadoFiscal}</span></div>
               <div><span style={{ color: C.mute }}>Tasa BCV Origen:</span><br /><b>{num(saldos.tasaDeCambio).toFixed(4)} Bs./$</b><br /><span style={{ color: C.verde }}>{(modo === 'NC' || tipoAjuste === 'REVERSO_NC') ? '🔒 Bloqueada a origen' : 'Editable para ND adicional'}</span></div>
               <div><span style={{ color: C.mute }}>Saldo Disponible Ajuste:</span><br /><b style={{ color: C.ambar }}>${fmt2(saldos.saldoDisponibleUSD)}</b><br /><span style={{ color: C.dim }}>{fmtBs(saldos.saldoDisponibleBs)} Bs.</span></div>
@@ -586,9 +606,44 @@ export default function ModalNotasYAnulacion({
                     : `💰 Excedente sobre factura cobrada (CxC pendiente $${fmt2(saldos.saldoPendienteCxCUSD)}): seleccione destino del saldo a favor:`}
                 </div>
                 <select value={destinoExcedenteNC} onChange={(e) => setDestinoExcedenteNC(e.target.value)} style={inputSt}>
-                  <option value="ANTICIPO">Generar Anticipo / Saldo a Favor del Paciente (2.1.4.01)</option>
-                  <option value="REEMBOLSO">Registrar Reembolso por Pagar al Paciente (2.1.4.02)</option>
+                  <option value="ANTICIPO">Generar Anticipo / Saldo a Favor — {etiquetaCuentaSistema(ctaAnticipoSis)}</option>
+                  <option value="REEMBOLSO">Registrar Reembolso por Pagar — {etiquetaCuentaSistema(ctaReembolsoSis)}</option>
                 </select>
+
+                {!ctaDestinoActual?.valida && !cuentaContableExcedenteId && (
+                  <div style={{ marginTop: '7px', padding: '7px 9px', borderRadius: '6px', background: '#451a03', border: '1px solid #f59e0b', color: '#fde68a', fontSize: '0.74rem' }}>
+                    ⚠️ La clave <b>{destinoExcedenteNC === 'REEMBOLSO' ? 'REEMBOLSOS_POR_PAGAR' : 'ANTICIPOS_PACIENTES'}</b> no tiene una cuenta activa y de movimiento configurada en <b>Conceptos → ⚙️ SISTEMA</b>. Configúrela allí o seleccione una cuenta manualmente abajo.
+                  </div>
+                )}
+
+                <div style={{ marginTop: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !mostrarSelectorCuentaExcedente;
+                      setMostrarSelectorCuentaExcedente(next);
+                      if (!next) setCuentaContableExcedenteId('');
+                    }}
+                    style={{ background: 'transparent', border: 'none', color: '#93c5fd', cursor: 'pointer', padding: 0, fontSize: '0.75rem', textDecoration: 'underline' }}
+                  >
+                    {mostrarSelectorCuentaExcedente
+                      ? '↩️ Usar cuenta predeterminada de Conceptos SISTEMA'
+                      : '⚙️ Cambiar cuenta contable (Plan de Cuentas)'}
+                  </button>
+                  {mostrarSelectorCuentaExcedente && (
+                    <div style={{ marginTop: '6px' }}>
+                      <SelectorCuentaContable
+                        empresaId={empresaId}
+                        API_URL={API_URL}
+                        getAuthHeaders={() => headersRef.current()}
+                        value={cuentaContableExcedenteId}
+                        onChange={(cta) => setCuentaContableExcedenteId(cta ? String(cta.id) : '')}
+                        modoFiltro="TODAS"
+                        placeholder="— Seleccione cuenta contable del Plan de Cuentas —"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

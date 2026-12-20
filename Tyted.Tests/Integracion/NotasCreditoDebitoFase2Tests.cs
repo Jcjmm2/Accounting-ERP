@@ -537,4 +537,121 @@ public class NotasCreditoDebitoFase2Tests
         Assert.Equal(266m, nc.MontoAnticipoGeneradoUSD);
         Assert.Equal(160m, (await context.CuentasPorCobrar.FindAsync(cxcCashea.Id))!.SaldoPendienteUSD); // CxC Cashea intacta
     }
+
+    [Fact]
+    public async Task SaldosAjuste_ReflejaCambioDinamicoDeConceptoSistema_YContabilizaEnNuevaCuenta()
+    {
+        await using var context = CrearContexto();
+        await SembrarBaseAsync(context);
+
+        var cuentaCustom = new CuentaContable
+        {
+            Id = 99,
+            EmpresaId = 6,
+            CodigoCuenta = "2.1.4.99",
+            NombreCuenta = "ANTICIPOS ESPECIALES CLINICA",
+            TipoCuenta = "Pasivo",
+            Naturaleza = "C",
+            EsMovimiento = true,
+            Nivel = 5,
+            Activa = true
+        };
+        context.CuentasContables.Add(cuentaCustom);
+
+        var conceptoAnt = await context.ConceptosOperacionales.FirstAsync(c => c.EmpresaId == 6 && c.NombreConcepto == "ANTICIPOS_PACIENTES");
+        conceptoAnt.CuentaContable = "2.1.4.99";
+        conceptoAnt.CuentaContableId = 99;
+        await context.SaveChangesAsync();
+
+        var ctrl = CrearVentasController(context);
+        var resSaldos = await ctrl.GetSaldosAjusteFactura(100, empresaId: 6);
+        var saldos = Assert.IsType<SaldoAjusteFacturaDto>(Assert.IsType<OkObjectResult>(resSaldos.Result).Value);
+
+        var ctaAnt = saldos.CuentasSistemaExcedente.Single(c => c.ClaveSistema == "ANTICIPOS_PACIENTES");
+        Assert.True(ctaAnt.Valida);
+        Assert.Equal(99, ctaAnt.CuentaContableId);
+        Assert.Equal("2.1.4.99", ctaAnt.CodigoCuenta);
+        Assert.Equal("ANTICIPOS ESPECIALES CLINICA", ctaAnt.NombreCuenta);
+
+        var resNc = await ctrl.EmitirNotaAjuste(new CrearNotaAjusteVentaDto
+        {
+            EmpresaId = 6,
+            FacturaOrigenId = 100,
+            TipoDocumento = "NC",
+            TipoAjuste = "ANULACION_TOTAL",
+            MotivoAjuste = "Prueba cuenta dinámica Conceptos SISTEMA",
+            NumeroControl = "00-000105",
+            DestinoExcedenteNC = "ANTICIPO"
+        });
+        var nc = Assert.IsType<Venta>(Assert.IsType<OkObjectResult>(resNc).Value);
+        var asiento = await context.AsientosContables.Include(a => a.Detalles).FirstAsync(a => a.Id == nc.AsientoContableId!.Value);
+        Assert.Equal(13300m, asiento.Detalles.Single(d => d.CuentaContableId == 99).Haber);
+    }
+
+    [Fact]
+    public async Task NotaCreditoExcedente_RechazaSiSistemaInvalido_YAceptaCuentaManualPlan()
+    {
+        // 1. Sin cuenta manual y con clave SISTEMA inválida -> BadRequest 400 claro
+        await using (var ctxErr = CrearContexto())
+        {
+            await SembrarBaseAsync(ctxErr);
+            var conceptoReem = await ctxErr.ConceptosOperacionales.FirstAsync(c => c.EmpresaId == 6 && c.NombreConcepto == "REEMBOLSOS_POR_PAGAR");
+            conceptoReem.CuentaContable = "2.1.9.99"; // No existe en el Plan de Cuentas
+            conceptoReem.CuentaContableId = null;
+            await ctxErr.SaveChangesAsync();
+
+            var ctrlErr = CrearVentasController(ctxErr);
+            var resErr = await ctrlErr.EmitirNotaAjuste(new CrearNotaAjusteVentaDto
+            {
+                EmpresaId = 6,
+                FacturaOrigenId = 100,
+                TipoDocumento = "NC",
+                TipoAjuste = "ANULACION_TOTAL",
+                MotivoAjuste = "Intento sin cuenta válida",
+                NumeroControl = "00-000106",
+                DestinoExcedenteNC = "REEMBOLSO"
+            });
+            var bad = Assert.IsType<BadRequestObjectResult>(resErr);
+            Assert.Contains("REEMBOLSOS_POR_PAGAR", bad.Value!.ToString()!);
+        }
+
+        // 2. Con selección manual de cuenta válida desde Plan de Cuentas -> Éxito
+        await using (var ctxOk = CrearContexto())
+        {
+            await SembrarBaseAsync(ctxOk);
+            var conceptoReem = await ctxOk.ConceptosOperacionales.FirstAsync(c => c.EmpresaId == 6 && c.NombreConcepto == "REEMBOLSOS_POR_PAGAR");
+            conceptoReem.CuentaContable = "2.1.9.99";
+            conceptoReem.CuentaContableId = null;
+
+            ctxOk.CuentasContables.Add(new CuentaContable
+            {
+                Id = 98,
+                EmpresaId = 6,
+                CodigoCuenta = "2.1.4.55",
+                NombreCuenta = "REEMBOLSOS ESPECIALES GERENCIA",
+                TipoCuenta = "Pasivo",
+                Naturaleza = "C",
+                EsMovimiento = true,
+                Nivel = 5,
+                Activa = true
+            });
+            await ctxOk.SaveChangesAsync();
+
+            var ctrlOk = CrearVentasController(ctxOk);
+            var resOk = await ctrlOk.EmitirNotaAjuste(new CrearNotaAjusteVentaDto
+            {
+                EmpresaId = 6,
+                FacturaOrigenId = 100,
+                TipoDocumento = "NC",
+                TipoAjuste = "ANULACION_TOTAL",
+                MotivoAjuste = "Reembolso con cuenta manual del Plan",
+                NumeroControl = "00-000106",
+                DestinoExcedenteNC = "REEMBOLSO",
+                CuentaContableExcedenteId = 98
+            });
+            var nc = Assert.IsType<Venta>(Assert.IsType<OkObjectResult>(resOk).Value);
+            var asiento = await ctxOk.AsientosContables.Include(a => a.Detalles).FirstAsync(a => a.Id == nc.AsientoContableId!.Value);
+            Assert.Equal(13300m, asiento.Detalles.Single(d => d.CuentaContableId == 98).Haber);
+        }
+    }
 }

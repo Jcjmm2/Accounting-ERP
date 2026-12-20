@@ -451,7 +451,8 @@ public class MotorAsientosAutomaticos
         decimal rebajaCxcCasheaBs,
         decimal anticipoGeneradoBs,
         decimal reembolsoBs,
-        int usuarioId = 1)
+        int usuarioId = 1,
+        int? cuentaContableExcedenteId = null)
     {
         if (nota.AsientoContableId.HasValue)
             return new MotorAsientosResponse
@@ -582,12 +583,12 @@ public class MotorAsientosAutomaticos
             }
             if (antBs > 0m)
             {
-                var ctaAnt = await BuscarCuentaActivaAsync(nota.EmpresaId, await ResolverCodigoCuentaAsync(nota.EmpresaId, "ANTICIPOS_PACIENTES", _mapping.AnticiposPacientes), faltantes);
+                var ctaAnt = await ResolverCuentaExcedenteNotaAsync(nota.EmpresaId, cuentaContableExcedenteId, "ANTICIPOS_PACIENTES", faltantes);
                 if (ctaAnt != null) lineas.Add(new AsientoDetalle { CuentaContableId = ctaAnt.Id, Debe = 0m, Haber = antBs, Referencia = nota.NumeroFactura });
             }
             if (reemBs > 0m)
             {
-                var ctaReem = await BuscarCuentaActivaAsync(nota.EmpresaId, await ResolverCodigoCuentaAsync(nota.EmpresaId, "REEMBOLSOS_POR_PAGAR", _mapping.ReembolsosPorPagar), faltantes);
+                var ctaReem = await ResolverCuentaExcedenteNotaAsync(nota.EmpresaId, cuentaContableExcedenteId, "REEMBOLSOS_POR_PAGAR", faltantes);
                 if (ctaReem != null) lineas.Add(new AsientoDetalle { CuentaContableId = ctaReem.Id, Debe = 0m, Haber = reemBs, Referencia = nota.NumeroFactura });
             }
         }
@@ -3239,6 +3240,75 @@ public class MotorAsientosAutomaticos
     /// se usa el mapping global (appsettings) como valor por defecto, de modo
     /// que ninguna empresa existente deja de contabilizar.
     /// </summary>
+    private async Task<CuentaContable?> ResolverCuentaExcedenteNotaAsync(
+        int empresaId,
+        int? cuentaContableExcedenteId,
+        string claveSistema,
+        List<string> faltantes)
+    {
+        if (cuentaContableExcedenteId.HasValue && cuentaContableExcedenteId.Value > 0)
+        {
+            var ctaManual = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == cuentaContableExcedenteId.Value && c.EmpresaId == empresaId);
+            if (ctaManual == null)
+            {
+                faltantes.Add($"Cuenta manual #{cuentaContableExcedenteId.Value} no existe en la empresa");
+                return null;
+            }
+            if (!ctaManual.Activa)
+            {
+                faltantes.Add($"{ctaManual.CodigoCuenta} ({ctaManual.NombreCuenta}) - cuenta inactiva");
+                return null;
+            }
+            if (!ctaManual.EsMovimiento)
+            {
+                faltantes.Add($"{ctaManual.CodigoCuenta} ({ctaManual.NombreCuenta}) - no es una cuenta de movimiento");
+                return null;
+            }
+            return ctaManual;
+        }
+
+        var concepto = await _context.ConceptosOperacionales
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.EmpresaId == empresaId
+                && c.TipoOperacion == "SISTEMA"
+                && c.NombreConcepto == claveSistema);
+
+        if (concepto == null || (string.IsNullOrWhiteSpace(concepto.CuentaContable) && !concepto.CuentaContableId.HasValue))
+        {
+            faltantes.Add($"Clave SISTEMA '{claveSistema}' sin cuenta asignada en Conceptos → ⚙️ SISTEMA");
+            return null;
+        }
+
+        CuentaContable? ctaSis = null;
+        if (concepto.CuentaContableId.HasValue)
+        {
+            ctaSis = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == concepto.CuentaContableId.Value && c.EmpresaId == empresaId);
+        }
+        if (ctaSis == null && !string.IsNullOrWhiteSpace(concepto.CuentaContable))
+        {
+            var codNorm = concepto.CuentaContable.Trim();
+            ctaSis = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.EmpresaId == empresaId && c.CodigoCuenta == codNorm);
+        }
+
+        if (ctaSis == null)
+        {
+            faltantes.Add($"Concepto SISTEMA '{claveSistema}' apunta a cuenta inexistente ({concepto.CuentaContable})");
+            return null;
+        }
+        if (!ctaSis.Activa || !ctaSis.EsMovimiento)
+        {
+            faltantes.Add($"Concepto SISTEMA '{claveSistema}' apunta a '{ctaSis.CodigoCuenta} · {ctaSis.NombreCuenta}' (inactiva o no es de movimiento)");
+            return null;
+        }
+        return ctaSis;
+    }
+
     private async Task<string> ResolverCodigoCuentaAsync(int empresaId, string claveSistema, string codigoMapping)
     {
         var concepto = await _context.ConceptosOperacionales
@@ -3246,6 +3316,17 @@ public class MotorAsientosAutomaticos
             .FirstOrDefaultAsync(c => c.EmpresaId == empresaId
                 && c.TipoOperacion == "SISTEMA"
                 && c.NombreConcepto == claveSistema);
+
+        if (concepto?.CuentaContableId.HasValue == true)
+        {
+            var ctaPorId = await _context.CuentasContables
+                .AsNoTracking()
+                .Where(c => c.Id == concepto.CuentaContableId.Value && c.EmpresaId == empresaId)
+                .Select(c => c.CodigoCuenta)
+                .FirstOrDefaultAsync();
+            if (!string.IsNullOrWhiteSpace(ctaPorId))
+                return ctaPorId.Trim();
+        }
 
         var codigo = concepto?.CuentaContable?.Trim();
         return string.IsNullOrWhiteSpace(codigo) ? codigoMapping : codigo;
