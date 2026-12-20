@@ -1735,6 +1735,41 @@ namespace Tyted.API.Services
                 .Where(c => c.EmpresaId == empresaId && c.VentaId == facturaId && c.Estado != "Anulada")
                 .SumAsync(c => (decimal?)c.SaldoPendienteUSD) ?? 0m;
 
+            var clavesSistema = new[] { "ANTICIPOS_PACIENTES", "REEMBOLSOS_POR_PAGAR", "DEVOLUCIONES_DESCUENTOS_VENTAS" };
+            var conceptosSis = await _context.ConceptosOperacionales
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId && c.TipoOperacion == "SISTEMA" && clavesSistema.Contains(c.NombreConcepto))
+                .ToListAsync();
+            var cuentasEmpresa = await _context.CuentasContables
+                .AsNoTracking()
+                .Where(c => c.EmpresaId == empresaId)
+                .ToListAsync();
+            var cuentasPorId = cuentasEmpresa.ToDictionary(c => c.Id);
+            var cuentasPorCod = cuentasEmpresa
+                .GroupBy(c => (c.CodigoCuenta ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var cuentasSistemaExcedente = clavesSistema.Select(clave =>
+            {
+                var con = conceptosSis.FirstOrDefault(x => string.Equals(x.NombreConcepto, clave, StringComparison.OrdinalIgnoreCase));
+                CuentaContable? cta = null;
+                if (con != null)
+                {
+                    if (con.CuentaContableId.HasValue)
+                        cuentasPorId.TryGetValue(con.CuentaContableId.Value, out cta);
+                    if (cta == null && !string.IsNullOrWhiteSpace(con.CuentaContable))
+                        cuentasPorCod.TryGetValue(con.CuentaContable.Trim(), out cta);
+                }
+                return new CuentaSistemaExcedenteDto
+                {
+                    ClaveSistema = clave,
+                    CuentaContableId = cta?.Id ?? con?.CuentaContableId,
+                    CodigoCuenta = cta?.CodigoCuenta ?? con?.CuentaContable,
+                    NombreCuenta = cta?.NombreCuenta,
+                    Valida = cta != null && cta.Activa && cta.EsMovimiento
+                };
+            }).ToList();
+
             return new SaldoAjusteFacturaDto
             {
                 VentaId = factura.VentaId,
@@ -1759,6 +1794,7 @@ namespace Tyted.API.Services
                 ClienteId = factura.ClienteId,
                 ClienteNombre = factura.Cliente?.Nombre ?? string.Empty,
                 ClienteRif = factura.Cliente?.Rif,
+                ClienteTipoIdentificacion = factura.Cliente?.TipoIdentificacion,
                 ClienteDireccion = factura.Cliente?.Direccion,
                 Paciente = factura.Paciente,
                 CedulaHistoria = factura.CedulaHistoria,
@@ -1768,6 +1804,7 @@ namespace Tyted.API.Services
                 SaldoPendienteCxCUSD = Math.Round(saldoCxcUsd, 2),
                 TieneHonorariosLiquidados = tieneHonLiq,
                 TieneLoteCasheaCerrado = tieneLoteCasheaCerrado,
+                CuentasSistemaExcedente = cuentasSistemaExcedente,
                 Detalles = detallesDto,
                 NotasPrevias = notasPrevias.Select(n => new NotaAjusteResumenDto
                 {
@@ -2426,6 +2463,37 @@ namespace Tyted.API.Services
                         var destino = string.IsNullOrWhiteSpace(dto.DestinoExcedenteNC)
                             ? "ANTICIPO"
                             : dto.DestinoExcedenteNC.Trim().ToUpperInvariant();
+                        var claveRequerida = destino == "REEMBOLSO" ? "REEMBOLSOS_POR_PAGAR" : "ANTICIPOS_PACIENTES";
+
+                        if (dto.CuentaContableExcedenteId.HasValue && dto.CuentaContableExcedenteId.Value > 0)
+                        {
+                            var ctaManual = await _context.CuentasContables
+                                .AsNoTracking()
+                                .FirstOrDefaultAsync(c => c.Id == dto.CuentaContableExcedenteId.Value && c.EmpresaId == dto.EmpresaId);
+                            if (ctaManual == null || !ctaManual.Activa || !ctaManual.EsMovimiento)
+                                throw new InvalidOperationException("La cuenta contable seleccionada para el excedente no existe en esta empresa, está inactiva o no es de movimiento.");
+                        }
+                        else
+                        {
+                            var conSis = await _context.ConceptosOperacionales
+                                .AsNoTracking()
+                                .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId
+                                    && c.TipoOperacion == "SISTEMA"
+                                    && c.NombreConcepto == claveRequerida);
+                            CuentaContable? ctaSis = null;
+                            if (conSis != null)
+                            {
+                                if (conSis.CuentaContableId.HasValue)
+                                    ctaSis = await _context.CuentasContables.AsNoTracking()
+                                        .FirstOrDefaultAsync(c => c.Id == conSis.CuentaContableId.Value && c.EmpresaId == dto.EmpresaId);
+                                if (ctaSis == null && !string.IsNullOrWhiteSpace(conSis.CuentaContable))
+                                    ctaSis = await _context.CuentasContables.AsNoTracking()
+                                        .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId && c.CodigoCuenta == conSis.CuentaContable.Trim());
+                            }
+                            if (ctaSis == null || !ctaSis.Activa || !ctaSis.EsMovimiento)
+                                throw new InvalidOperationException($"Configure una cuenta contable válida (activa y de movimiento) para '{claveRequerida}' en Conceptos → ⚙️ SISTEMA, o seleccione una cuenta desde el Plan de Cuentas.");
+                        }
+
                         if (destino == "REEMBOLSO")
                         {
                             reembolsoUsd = porAplicarUsd;
@@ -2617,7 +2685,8 @@ namespace Tyted.API.Services
                     Math.Round(rebajaCxcCasheaUsd * tasaAplicada, 2),
                     Math.Round(anticipoUsd * tasaAplicada, 2),
                     Math.Round(reembolsoUsd * tasaAplicada, 2),
-                    usuarioId);
+                    usuarioId,
+                    dto.CuentaContableExcedenteId);
                 if (!resAsiento.Generada)
                 {
                     var detErr = resAsiento.Advertencia ?? resAsiento.Mensaje;

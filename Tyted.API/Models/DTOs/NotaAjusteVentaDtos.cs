@@ -61,6 +61,15 @@ namespace Tyted.API.Models.DTOs
         public bool FueRevertida { get; set; }
     }
 
+    public class CuentaSistemaExcedenteDto
+    {
+        public string ClaveSistema { get; set; } = string.Empty;
+        public int? CuentaContableId { get; set; }
+        public string? CodigoCuenta { get; set; }
+        public string? NombreCuenta { get; set; }
+        public bool Valida { get; set; }
+    }
+
     public class SaldoAjusteFacturaDto
     {
         public int VentaId { get; set; }
@@ -85,6 +94,7 @@ namespace Tyted.API.Models.DTOs
         public int ClienteId { get; set; }
         public string ClienteNombre { get; set; } = string.Empty;
         public string? ClienteRif { get; set; }
+        public string? ClienteTipoIdentificacion { get; set; }
         public string? ClienteDireccion { get; set; }
         public string? Paciente { get; set; }
         public string? CedulaHistoria { get; set; }
@@ -94,6 +104,7 @@ namespace Tyted.API.Models.DTOs
         public decimal SaldoPendienteCxCUSD { get; set; }
         public bool TieneHonorariosLiquidados { get; set; }
         public bool TieneLoteCasheaCerrado { get; set; }
+        public List<CuentaSistemaExcedenteDto> CuentasSistemaExcedente { get; set; } = new();
         public List<SaldoAjusteDetalleDto> Detalles { get; set; } = new();
         public List<NotaAjusteResumenDto> NotasPrevias { get; set; } = new();
     }
@@ -129,6 +140,7 @@ namespace Tyted.API.Models.DTOs
         public string? Usuario { get; set; }
         /// <summary>ANTICIPO (default) | REEMBOLSO (para excedente de NC sobre factura cobrada o Cashea en lote cerrado).</summary>
         public string? DestinoExcedenteNC { get; set; }
+        public int? CuentaContableExcedenteId { get; set; }
         public string? ClaveSupervisor { get; set; }
         public string? UsernameSupervisor { get; set; }
         public List<CrearNotaAjusteLineaDto> Lineas { get; set; } = new();
