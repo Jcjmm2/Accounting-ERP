@@ -207,15 +207,18 @@ namespace Tyted.API.Services
                     resultado.MontoPagadoCajaUSD = Math.Round(Math.Abs(v), 2);
                 else if (etiqueta.Contains("PORCENTAJE FINANCIADO") || etiqueta.Contains("% FINANCIADO"))
                     resultado.PorcentajeFinanciado = v > 0m && v <= 1m ? Math.Round(v * 100m, 2) : Math.Round(Math.Abs(v), 2);
+                else if (etiqueta.Contains("DESCUENTO SOBRE MONTO FINANCIADO A DESEMBOLSAR")
+                    || etiqueta.Contains("DESCUENTO SOBRE MONTO FINANCIADO")
+                    || etiqueta.Contains("DESCUENTO FACTORING"))
+                    resultado.DescuentoFactoringUSD = Math.Round(Math.Abs(v), 2);
                 else if (etiqueta.Contains("MONTO FINANCIADO A DESEMBOLSAR"))
                     resultado.MontoFinanciadoADesembolsarUSD = Math.Round(Math.Abs(v), 2);
-                else if (etiqueta.Contains("DESCUENTO SOBRE MONTO FINANCIADO"))
-                    resultado.DescuentoFactoringUSD = Math.Round(Math.Abs(v), 2);
                 else if (etiqueta.Contains("MONTO FINANCIADO"))
                     resultado.MontoFinanciadoUSD = Math.Round(Math.Abs(v), 2);
                 else if (etiqueta.Contains("SERVICIOS PRESTADOS") && !etiqueta.Contains("TOTAL"))
                     resultado.ServiciosPrestadosUSD = Math.Round(Math.Abs(v), 2);
-                else if (etiqueta.Contains("IVA 16") || etiqueta == "IVA" || etiqueta.Contains("IVA (16%)"))
+                else if ((etiqueta.Contains("IVA 16") || etiqueta == "IVA" || etiqueta.Contains("IVA (16%)"))
+                    && !etiqueta.Contains("RETENIDO") && !etiqueta.Contains("PAGAR"))
                     resultado.Iva16USD = Math.Round(Math.Abs(v), 2);
                 else if (etiqueta.Contains("IVA RETENIDO POR ALIADO") || etiqueta.Contains("IVA RETENIDO"))
                     resultado.IvaRetenidoAliadoUSD = Math.Round(Math.Abs(v), 2);
@@ -239,11 +242,21 @@ namespace Tyted.API.Services
                     resultado.TotalAPagarCasheaNetoUSD = Math.Round(Math.Abs(v), 2);
             }
 
+            if (resultado.MontoFinanciadoUSD <= 0m && resultado.CompraOrdenesPeriodoUSD > 0m)
+                resultado.MontoFinanciadoUSD = resultado.CompraOrdenesPeriodoUSD;
+
             if (resultado.PorcentajeFinanciado <= 0m && resultado.VentasTotalesUSD > 0m && resultado.MontoFinanciadoUSD > 0m)
                 resultado.PorcentajeFinanciado = Math.Round((resultado.MontoFinanciadoUSD / resultado.VentasTotalesUSD) * 100m, 2);
 
             if (resultado.MontoFinanciadoADesembolsarUSD <= 0m && resultado.MontoFinanciadoUSD > 0m)
                 resultado.MontoFinanciadoADesembolsarUSD = resultado.MontoFinanciadoUSD;
+
+            resultado.MontoFinanciadoDiferidoUSD = Math.Max(0m, Math.Round(resultado.MontoFinanciadoUSD - resultado.MontoFinanciadoADesembolsarUSD, 2));
+            if (resultado.MontoFinanciadoDiferidoUSD > 0.005m)
+            {
+                resultado.AlertasOperativas.Add(
+                    $"Desembolso parcial detectado: de ${resultado.MontoFinanciadoUSD:0.00} financiado total, se desembolsan ${resultado.MontoFinanciadoADesembolsarUSD:0.00} hoy y ${resultado.MontoFinanciadoDiferidoUSD:0.00} (cuotas futuras) permanecerán pendientes en CxC Cashea.");
+            }
 
             // Cuadre obligatorio Servicios Tecnológicos con tolerancia $0,01 (ignora "IVA a pagar a CASHEA")
             var esperadoServicios = Math.Round(
@@ -295,10 +308,9 @@ namespace Tyted.API.Services
                 }
             }
 
-            resultado.TasaComisionEfectivaPct = tasaHojaServicios
-                ?? (resultado.VentasTotalesUSD > 0m
-                    ? Math.Round((resultado.ServiciosPrestadosUSD / resultado.VentasTotalesUSD) * 100m, 2)
-                    : 0m);
+            resultado.TasaComisionEfectivaPct = resultado.VentasTotalesUSD > 0m
+                ? Math.Round((resultado.ServiciosPrestadosUSD / resultado.VentasTotalesUSD) * 100m, 2)
+                : (tasaHojaServicios ?? 0m);
             resultado.TasaFactoringEfectivaPct = resultado.MontoFinanciadoADesembolsarUSD > 0m
                 ? Math.Round((resultado.DescuentoFactoringUSD / resultado.MontoFinanciadoADesembolsarUSD) * 100m, 2)
                 : 0m;
@@ -369,15 +381,22 @@ namespace Tyted.API.Services
                             var inicial = Math.Max(0m, Math.Round(totalOrden - financiado, 2));
                             var pctIni = totalOrden > 0m ? Math.Round((inicial / totalOrden) * 100m, 2) : 0m;
                             var pctFin = totalOrden > 0m ? Math.Round((financiado / totalOrden) * 100m, 2) : 0m;
+                            var cantCuotas = g.Count();
+                            var esParcial = cantCuotas > 3;
+                            var desembolsableEst = esParcial
+                                ? Math.Round(financiado * (3m / cantCuotas), 2)
+                                : financiado;
                             return new OrdenAgrupadaExcelDto
                             {
                                 NumeroOrdenCashea = g.Key,
                                 FechaCompra = g.Select(x => x.Fecha).FirstOrDefault(f => f.HasValue),
                                 CedulaUsuario = g.Select(x => x.Cedula).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? string.Empty,
-                                CantidadCuotas = g.Count(),
+                                CantidadCuotas = cantCuotas,
                                 MontoTotalOrdenUSD = totalOrden,
                                 MontoInicialUSD = inicial,
                                 MontoFinanciadoUSD = financiado,
+                                MontoDesembolsableEstimadoUSD = desembolsableEst,
+                                EsDesembolsoParcial = esParcial,
                                 PorcentajeInicial = pctIni,
                                 PorcentajeFinanciado = pctFin
                             };

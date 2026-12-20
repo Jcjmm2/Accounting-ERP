@@ -130,9 +130,11 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18, 4)")]
         public decimal PorcentajeFinanciado { get; set; } = 60m;
 
-        /// <summary>% comisión tecnológica Cashea sobre venta total (ej. 4.0%).</summary>
+        /// <summary>% comisión tecnológica Cashea sobre venta total (ej. 5.0%).</summary>
         [Column(TypeName = "decimal(18, 4)")]
         public decimal PorcentajeComisionTec { get; set; } = 4m;
+
+        public bool ComisionSobreVentaTotal { get; set; } = true;
 
         public bool AplicaIvaComision { get; set; } = true;
 
@@ -282,6 +284,9 @@ namespace Tyted.API.Models
 
         [Column(TypeName = "decimal(18, 4)")]
         public decimal MontoBrutoFinanciadoUSD { get; set; }
+
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoFinanciadoADesembolsarUSD { get; set; }
 
         [Column(TypeName = "decimal(18, 4)")]
         public decimal MontoComisionTecUSD { get; set; }

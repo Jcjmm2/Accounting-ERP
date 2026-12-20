@@ -2409,6 +2409,9 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("MontoErroresBancariosUSD")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<decimal>("MontoFinanciadoADesembolsarUSD")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<decimal>("MontoIslrRetenidoBs")
                         .HasColumnType("decimal(18, 4)");
 
@@ -3157,6 +3160,9 @@ namespace Tyted.API.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<bool>("AplicaIvaComision")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ComisionSobreVentaTotal")
                         .HasColumnType("boolean");
 
                     b.Property<int>("EmpresaId")
