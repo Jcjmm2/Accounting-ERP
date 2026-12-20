@@ -3,6 +3,7 @@ import { ConfigContext } from '../Context/ConfigContext';
 import ArqueoCaja from './ArqueoCaja';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
 import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
+import BannerRefacturacionNC from './Common/BannerRefacturacionNC';
 import {
   formatearDocumentoVisual,
   normalizarMayusculas,
@@ -13,6 +14,7 @@ import {
 import {
   num,
   round2,
+  esFechaAnteriorAVen,
   fmt2,
   fmtBs,
   METODOS_LISTA,
@@ -29,7 +31,8 @@ import {
   enviarCorreoDigital,
   rastrearCorreoDigital,
   esContribuyenteEspecial,
-  calcularIgtf
+  calcularIgtf,
+  construirRefacturacionDesdeNC
 } from '../Utils/posCore';
 import { imprimirFacturaClinica, obtenerYImprimirDocumentoClinico } from '../Utils/impresionClinica';
 
@@ -87,6 +90,10 @@ export default function FacturacionPOS() {
   const [numeroOrdenCashea, setNumeroOrdenCashea] = useState('');
   const [casheaSinInicial, setCasheaSinInicial] = useState(false);
   const [exonerarIgtf, setExonerarIgtf] = useState(false);
+  const [notaCreditoReemplazo, setNotaCreditoReemplazo] = useState(null);
+  const [usarTasaHistoricaOrigen, setUsarTasaHistoricaOrigen] = useState(false);
+  const [usernameSupTasa, setUsernameSupTasa] = useState('');
+  const [claveSupTasa, setClaveSupTasa] = useState('');
   const [pagosLista, setPagosLista] = useState(() => [crearFilaPago('EFECTIVO_USD', '')]);
   const [cuentaCajaId, setCuentaCajaId] = useState('');
 
@@ -300,9 +307,13 @@ export default function FacturacionPOS() {
     setMostrarResultados(false);
   };
 
+  const tasaEfectiva = (notaCreditoReemplazo && usarTasaHistoricaOrigen && num(notaCreditoReemplazo.tasaOrigen) > 0)
+    ? num(notaCreditoReemplazo.tasaOrigen)
+    : num(tasa);
+
   const loteCalculado = useMemo(
-    () => calcularTotalesLote(carrito, null, num(tasa)),
-    [carrito, tasa]
+    () => calcularTotalesLote(carrito, null, tasaEfectiva),
+    [carrito, tasaEfectiva]
   );
 
   const esMixto = condicion === 'mixto';
@@ -319,12 +330,12 @@ export default function FacturacionPOS() {
   );
 
   const totalPagosUSD = useMemo(() => {
-    const tVal = num(tasa);
+    const tVal = tasaEfectiva;
     return round2(pagosActivos.reduce((s, r) => {
       const m = num(r.monto);
       return s + (esMetodoUSD(r.metodoPago) ? m : (tVal > 0 ? m / tVal : 0));
     }, 0));
-  }, [pagosActivos, tasa]);
+  }, [pagosActivos, tasaEfectiva]);
 
   const totalAnticiposUSD = useMemo(
     () => round2(anticiposAplicados.reduce((s, a) => s + num(a.montoUSD), 0)),
@@ -337,7 +348,7 @@ export default function FacturacionPOS() {
     exonerarIgtf,
     totalConIvaUSD: totalBase,
     totalConIvaBs: totalExt,
-    tasa: num(tasa),
+    tasa: tasaEfectiva,
     pagos: (sinInicialCashea || esCredito) ? [] : pagosActivos,
     anticiposUSD: totalAnticiposUSD
   });
@@ -481,7 +492,11 @@ export default function FacturacionPOS() {
       setMostrarControlCaja(true);
       return;
     }
-    if (!(num(tasa) > 0)) { alert('No hay tasa BCV vigente.'); return; }
+    if (!(tasaEfectiva > 0)) { alert('No hay tasa BCV vigente.'); return; }
+    if (notaCreditoReemplazo && usarTasaHistoricaOrigen && esFechaAnteriorAVen(notaCreditoReemplazo.fechaOrigen) && !esSupervisor && !claveSupTasa.trim()) {
+      alert('Se requiere clave de supervisor para aplicar tasa histórica de un documento de fecha anterior.');
+      return;
+    }
 
     const clienteSeleccionado = clienteFiscal || buscarClienteEventual();
     if (!clienteSeleccionado) { alert('Seleccione o registre un cliente antes de facturar.'); return; }
@@ -531,7 +546,7 @@ export default function FacturacionPOS() {
       if (!controlConfirmado) { alert('Confirme la alineación física de la Forma Libre.'); return; }
     }
 
-    const asignarPagos = crearAsignadorPagosLote(pagosActivos, anticiposAplicados, num(tasa));
+    const asignarPagos = crearAsignadorPagosLote(pagosActivos, anticiposAplicados, tasaEfectiva);
     const inicialObj = (esCredito || sinInicialCashea)
       ? 0
       : (esMixto ? round2(Math.min(totalAPagarUSD, totalPagadoBase)) : totalAPagarUSD);
@@ -541,7 +556,7 @@ export default function FacturacionPOS() {
     const financiadoUSD = esMixto ? round2(Math.max(0, totalBase - inicialNetaFactura)) : 0;
 
     const controlAsignado = modoEmision === 'FORMA_LIBRE' ? numeroControlInicial.trim() : null;
-    const tasaVal = num(tasa);
+    const tasaVal = tasaEfectiva;
     const metodos = asignados.map((p) => p.metodoPago);
     const metodoPagoCab = esCredito
       ? 'CREDITO'
@@ -582,6 +597,10 @@ export default function FacturacionPOS() {
       montoInicialCasheaUSD: esCashea ? (sinInicialCashea ? 0 : inicialNetaFactura) : 0,
       montoFinanciadoCasheaUSD: esCashea ? (sinInicialCashea ? totalBase : financiadoUSD) : 0,
       exonerarIgtf: Boolean(exonerarIgtf),
+      notaCreditoReemplazoId: notaCreditoReemplazo?.ventaId || null,
+      usarTasaHistoricaOrigen: Boolean(notaCreditoReemplazo && usarTasaHistoricaOrigen),
+      usernameSupervisor: (notaCreditoReemplazo && usarTasaHistoricaOrigen && usernameSupTasa.trim()) ? usernameSupTasa.trim() : null,
+      claveSupervisor: (notaCreditoReemplazo && usarTasaHistoricaOrigen && claveSupTasa) ? claveSupTasa : null,
       aplicacionesAnticipo: sinInicialCashea ? [] : apps,
       pagos: sinInicialCashea ? [] : asignados,
       detalles: carrito.map((l) => {
@@ -671,6 +690,10 @@ export default function FacturacionPOS() {
       setNumeroOrdenCashea('');
       setCasheaSinInicial(false);
       setExonerarIgtf(false);
+      setNotaCreditoReemplazo(null);
+      setUsarTasaHistoricaOrigen(false);
+      setUsernameSupTasa('');
+      setClaveSupTasa('');
       setPedidoActivoId(null);
     } catch {
       alert('Error de conexión al finalizar venta.');
@@ -712,6 +735,32 @@ export default function FacturacionPOS() {
           </button>
         </div>
       </div>
+
+      <BannerRefacturacionNC
+        notaCredito={notaCreditoReemplazo}
+        tasaDia={tasa}
+        usarTasaHistorica={usarTasaHistoricaOrigen}
+        onChangeUsarTasaHistorica={(flag) => {
+          setUsarTasaHistoricaOrigen(flag);
+          if (notaCreditoReemplazo && !esMetodoUSD(notaCreditoReemplazo.metodoPago) && pagosLista.length === 1) {
+            const nuevaTasa = flag ? num(notaCreditoReemplazo.tasaOrigen) : num(tasa);
+            if (nuevaTasa > 0) {
+              setPagosLista([crearFilaPago(notaCreditoReemplazo.metodoPago, String(round2(notaCreditoReemplazo.montoUSD * nuevaTasa)))]);
+            }
+          }
+        }}
+        esSupervisor={esSupervisor}
+        usernameSupervisor={usernameSupTasa}
+        onChangeUsernameSupervisor={setUsernameSupTasa}
+        claveSupervisor={claveSupTasa}
+        onChangeClaveSupervisor={setClaveSupTasa}
+        onDesvincular={() => {
+          setNotaCreditoReemplazo(null);
+          setUsarTasaHistoricaOrigen(false);
+          setUsernameSupTasa('');
+          setClaveSupTasa('');
+        }}
+      />
 
       {/* Grilla principal */}
       <div style={{ display: 'grid', gridTemplateColumns: '1.45fr 1fr', gap: '14px', alignItems: 'start' }}>
@@ -815,7 +864,7 @@ export default function FacturacionPOS() {
                   {carrito.length === 0 ? (
                     <tr><td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: C.dim }}>Carrito vacío. Pulse F2 para buscar ítems.</td></tr>
                   ) : carrito.map((l) => {
-                    const pBs = round2(num(l.precioMonedaBase) * num(tasa));
+                    const pBs = round2(num(l.precioMonedaBase) * tasaEfectiva);
                     const subBs = round2(pBs * num(l.cantidad));
                     return (
                       <tr key={l.uid} style={{ borderBottom: '1px solid ' + C.border }}>
@@ -1158,6 +1207,29 @@ export default function FacturacionPOS() {
               setControlConfirmado(false);
             }
             setModalNotaAjuste(null);
+            if (res?.tipo === 'REFACTURAR_NC') {
+              const refact = construirRefacturacionDesdeNC({
+                nuevaNota: res.nuevaNota,
+                saldos: res.saldos,
+                metodoPagoDevolucion: res.metodoPagoDevolucion,
+                productos,
+                clientes,
+                tasaHoy: num(tasa)
+              });
+              setNotaCreditoReemplazo(refact.notaCredito);
+              setUsarTasaHistoricaOrigen(false);
+              setUsernameSupTasa('');
+              setClaveSupTasa('');
+              setClienteFiscal(refact.clienteObj);
+              setCarrito(refact.lineasCarrito);
+              setPagosLista(refact.pagosIniciales);
+              setCondicion('contado');
+              setFinanciadorTipo('PACIENTE');
+              setCasheaSinInicial(false);
+              setPedidoActivoId(null);
+              setMostrarHistorial(false);
+              return;
+            }
             await abrirHistorialPOS();
           }}
         />

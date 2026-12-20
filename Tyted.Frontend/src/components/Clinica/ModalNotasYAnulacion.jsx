@@ -61,6 +61,9 @@ export default function ModalNotasYAnulacion({
   const [destinoExcedenteNC, setDestinoExcedenteNC] = useState('ANTICIPO');
   const [cuentaContableExcedenteId, setCuentaContableExcedenteId] = useState('');
   const [mostrarSelectorCuentaExcedente, setMostrarSelectorCuentaExcedente] = useState(false);
+  const [usarTasaHistoricaOrigen, setUsarTasaHistoricaOrigen] = useState(true);
+  const [metodoPagoDevolucion, setMetodoPagoDevolucion] = useState('EFECTIVO_USD');
+  const [ncDevolucionEmitida, setNcDevolucionEmitida] = useState(null);
 
   const headersRef = useRef(headers);
   headersRef.current = headers;
@@ -80,6 +83,9 @@ export default function ModalNotasYAnulacion({
     setDestinoExcedenteNC('ANTICIPO');
     setCuentaContableExcedenteId('');
     setMostrarSelectorCuentaExcedente(false);
+    setUsarTasaHistoricaOrigen(true);
+    setMetodoPagoDevolucion('EFECTIVO_USD');
+    setNcDevolucionEmitida(null);
     setTasaNd(num(tasaActualBcv) > 0 ? String(tasaActualBcv) : String(num(venta?.tasaDeCambio) || ''));
 
     if (modo === 'ANULAR_FISICA') {
@@ -103,6 +109,8 @@ export default function ModalNotasYAnulacion({
         setSaldos(data);
         const usdSugDif = num(data.saldoDisponibleUSD) > 0.005 ? num(data.saldoDisponibleUSD) : num(venta?.totalMonedaBase);
         setUsdBaseDiferencial(usdSugDif > 0 ? String(usdSugDif.toFixed(2)) : '');
+        const metOrig = data.metodosPagoOriginales?.[0]?.metodoPago;
+        if (metOrig) setMetodoPagoDevolucion(metOrig);
 
         const estadoF = String(data.estadoFiscal || 'EMITIDA').toUpperCase();
         if (modo === 'ND') {
@@ -113,6 +121,8 @@ export default function ModalNotasYAnulacion({
           } else {
             setTipoAjuste('CARGO_ADICIONAL');
           }
+          setUsarTasaHistoricaOrigen(true);
+          if (num(data.tasaDeCambio) > 0) setTasaNd(String(num(data.tasaDeCambio)));
         } else {
           setTipoAjuste('ANULACION_TOTAL');
         }
@@ -159,7 +169,14 @@ export default function ModalNotasYAnulacion({
   const cuentasSisList = saldos?.cuentasSistemaExcedente || [];
   const ctaAnticipoSis = cuentasSisList.find((c) => c.claveSistema === 'ANTICIPOS_PACIENTES') || null;
   const ctaReembolsoSis = cuentasSisList.find((c) => c.claveSistema === 'REEMBOLSOS_POR_PAGAR') || null;
-  const ctaDestinoActual = destinoExcedenteNC === 'REEMBOLSO' ? ctaReembolsoSis : ctaAnticipoSis;
+  const ctaDevCajaSis = cuentasSisList.find((c) => c.claveSistema === 'DEVOLUCION_CONTADO_CAJA') || null;
+  const ctaDestinoActual = destinoExcedenteNC === 'REEMBOLSO'
+    ? ctaReembolsoSis
+    : (destinoExcedenteNC === 'DEVOLUCION_CAJA_CONTADO' ? ctaDevCajaSis : ctaAnticipoSis);
+  const claveRequeridaDestino = destinoExcedenteNC === 'REEMBOLSO'
+    ? 'REEMBOLSOS_POR_PAGAR'
+    : (destinoExcedenteNC === 'DEVOLUCION_CAJA_CONTADO' ? 'DEVOLUCION_CONTADO_CAJA' : 'ANTICIPOS_PACIENTES');
+  const faltaCajaParaDevolucion = Boolean(tieneExcedenteSobreCxc && destinoExcedenteNC === 'DEVOLUCION_CAJA_CONTADO' && !saldos?.cajaAbierta);
   const etiquetaCuentaSistema = (ctaSis) => (
     ctaSis?.valida
       ? `${ctaSis.codigoCuenta} · ${ctaSis.nombreCuenta}`
@@ -291,8 +308,12 @@ export default function ModalNotasYAnulacion({
         alert('Se requiere clave de supervisor porque esta NC afecta honorarios ya liquidados o un Lote Cashea cerrado.');
         return;
       }
+      if (faltaCajaParaDevolucion) {
+        alert('Debe abrir su turno en Control de Caja antes de emitir una NC con Devolución a Caja.');
+        return;
+      }
       if (tieneExcedenteSobreCxc && !ctaDestinoActual?.valida && !cuentaContableExcedenteId) {
-        alert(`No hay una cuenta contable válida asignada para '${destinoExcedenteNC === 'REEMBOLSO' ? 'REEMBOLSOS_POR_PAGAR' : 'ANTICIPOS_PACIENTES'}' en Conceptos → ⚙️ SISTEMA. Asígnela en Conceptos o selecciónela manualmente desde el Plan de Cuentas.`);
+        alert(`No hay una cuenta contable válida asignada para '${claveRequeridaDestino}' en Conceptos → ⚙️ SISTEMA. Asígnela en Conceptos o selecciónela manualmente desde el Plan de Cuentas.`);
         return;
       }
 
@@ -306,11 +327,13 @@ export default function ModalNotasYAnulacion({
         numeroControl: esFormaLibre ? String(numeroControl || '').trim() : null,
         formatoEmision: modoEmision,
         tasaDeCambio: (modo === 'ND' && (tipoAjuste === 'CARGO_ADICIONAL' || tipoAjuste === 'DIFERENCIAL_CAMBIARIO')) ? num(tasaNd) : null,
+        usarTasaHistoricaOrigen: (modo === 'ND' && tipoAjuste === 'CARGO_ADICIONAL') ? Boolean(usarTasaHistoricaOrigen) : null,
         esDiferencialCambiario: modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO',
         usdBaseDiferencial: (modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO') ? num(usdBaseDiferencial) : null,
         tasaPagoDiferencial: (modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO') ? num(tasaNd) : null,
         destinoExcedenteNC: tieneExcedenteSobreCxc ? destinoExcedenteNC : null,
         cuentaContableExcedenteId: tieneExcedenteSobreCxc && cuentaContableExcedenteId ? Number(cuentaContableExcedenteId) : null,
+        metodoPagoDevolucion: (tieneExcedenteSobreCxc && destinoExcedenteNC === 'DEVOLUCION_CAJA_CONTADO') ? metodoPagoDevolucion : null,
         usernameSupervisor: requiereSupervisorNc && usernameSupervisor.trim() ? usernameSupervisor.trim() : null,
         claveSupervisor: requiereSupervisorNc && claveSupervisor ? claveSupervisor : null,
         lineas: lineasPayload
@@ -351,7 +374,17 @@ export default function ModalNotasYAnulacion({
         }
         alert(`✅ ${modo === 'NC' ? 'Nota de Crédito' : 'Nota de Débito'} N° ${data.numeroFactura} emitida correctamente.`);
       }
-      await onCompletado({ tipo: modo, nuevaNota: data, controlUsado: esFormaLibre ? String(numeroControl || '').trim() : null });
+      const ctrlUsado = esFormaLibre ? String(numeroControl || '').trim() : null;
+      if (modo === 'NC' && tieneExcedenteSobreCxc && destinoExcedenteNC === 'DEVOLUCION_CAJA_CONTADO') {
+        setNcDevolucionEmitida({
+          nuevaNota: data,
+          saldos,
+          metodoPagoDevolucion,
+          controlUsado: ctrlUsado
+        });
+        return;
+      }
+      await onCompletado({ tipo: modo, nuevaNota: data, controlUsado: ctrlUsado });
     } catch {
       alert('Error de conexión al emitir el documento de ajuste.');
     } finally {
@@ -419,6 +452,39 @@ export default function ModalNotasYAnulacion({
           </form>
         ) : cargando ? (
           <div style={{ padding: '28px', textAlign: 'center', color: C.mute }}>⏳ Cargando saldos acreditables de la factura…</div>
+        ) : ncDevolucionEmitida ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '8px 0' }}>
+            <div style={{ background: '#052e16', border: '1px solid #16a34a', borderRadius: '8px', padding: '14px', fontSize: '0.84rem', lineHeight: 1.5 }}>
+              <div style={{ fontWeight: 'bold', color: C.verde, fontSize: '0.96rem', marginBottom: '4px' }}>
+                ✅ Nota de Crédito N° {ncDevolucionEmitida.nuevaNota?.numeroFactura} emitida con Devolución a Caja
+              </div>
+              <div>
+                Se registró un <b>EGRESO</b> en tu turno de Caja abierto por <b>${fmt2(ncDevolucionEmitida.nuevaNota?.totalMonedaBase)} USD ({fmtBs(ncDevolucionEmitida.nuevaNota?.totalMonedaExt)} Bs.)</b> mediante <b>{ncDevolucionEmitida.metodoPagoDevolucion}</b> (Tasa histórica {num(ncDevolucionEmitida.saldos?.tasaDeCambio).toFixed(4)} Bs./$).
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => onCompletado({ tipo: 'NC', nuevaNota: ncDevolucionEmitida.nuevaNota, controlUsado: ncDevolucionEmitida.controlUsado })}
+                style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '9px 14px', cursor: 'pointer' }}
+              >
+                Cerrar (Solo emitir NC)
+              </button>
+              <button
+                type="button"
+                onClick={() => onCompletado({
+                  tipo: 'REFACTURAR_NC',
+                  nuevaNota: ncDevolucionEmitida.nuevaNota,
+                  saldos: ncDevolucionEmitida.saldos,
+                  metodoPagoDevolucion: ncDevolucionEmitida.metodoPagoDevolucion,
+                  controlUsado: ncDevolucionEmitida.controlUsado
+                })}
+                style={{ background: C.verde, color: '#0b1220', fontWeight: 'bold', border: 'none', borderRadius: '6px', padding: '9px 18px', cursor: 'pointer' }}
+              >
+                🔁 Re-facturar ahora usando saldo en Caja (NC #{ncDevolucionEmitida.nuevaNota?.numeroFactura})
+              </button>
+            </div>
+          </div>
         ) : saldos && (
           <form onSubmit={ejecutarNotaAjuste} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {/* Herencia fiscal inmutable */}
@@ -433,7 +499,20 @@ export default function ModalNotasYAnulacion({
             <div style={{ display: 'grid', gridTemplateColumns: modo === 'ND' && (tipoAjuste === 'CARGO_ADICIONAL' || tipoAjuste === 'DIFERENCIAL_CAMBIARIO') ? '1fr 1fr' : '1fr', gap: '10px' }}>
               <div>
                 <label style={{ fontSize: '0.74rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Escenario del Ajuste</label>
-                <select value={tipoAjuste} onChange={(e) => setTipoAjuste(e.target.value)} style={inputSt}>
+                <select
+                  value={tipoAjuste}
+                  onChange={(e) => {
+                    const nextTipo = e.target.value;
+                    setTipoAjuste(nextTipo);
+                    if (nextTipo === 'DIFERENCIAL_CAMBIARIO') {
+                      setTasaNd(num(tasaActualBcv) > 0 ? String(tasaActualBcv) : String(num(saldos.tasaDeCambio)));
+                    } else if (nextTipo === 'CARGO_ADICIONAL') {
+                      const tDef = usarTasaHistoricaOrigen ? num(saldos.tasaDeCambio) : num(tasaActualBcv || saldos.tasaDeCambio);
+                      setTasaNd(tDef > 0 ? String(tDef) : '');
+                    }
+                  }}
+                  style={inputSt}
+                >
                   {modo === 'NC' ? (
                     <>
                       <option value="ANULACION_TOTAL">NC — Anulación Total del saldo disponible (100%)</option>
@@ -452,9 +531,59 @@ export default function ModalNotasYAnulacion({
               {modo === 'ND' && (tipoAjuste === 'CARGO_ADICIONAL' || tipoAjuste === 'DIFERENCIAL_CAMBIARIO') && (
                 <div>
                   <label style={{ fontSize: '0.74rem', color: C.mute, display: 'block', marginBottom: '4px' }}>
-                    {tipoAjuste === 'DIFERENCIAL_CAMBIARIO' ? 'Tasa BCV de Pago / Liquidación (Bs./USD)' : 'Tasa BCV aplicable a la ND (Bs./USD)'}
+                    {tipoAjuste === 'DIFERENCIAL_CAMBIARIO' ? 'Tasa BCV de Pago / Liquidación (Bs./USD)' : 'Política de Tasa BCV en ND (Bs./USD)'}
                   </label>
-                  <input type="number" step="0.0001" value={tasaNd} onChange={(e) => setTasaNd(e.target.value)} style={inputSt} required />
+                  {tipoAjuste === 'CARGO_ADICIONAL' && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginBottom: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUsarTasaHistoricaOrigen(true);
+                          setTasaNd(String(num(saldos.tasaDeCambio)));
+                        }}
+                        style={{
+                          ...inputSt,
+                          cursor: 'pointer',
+                          fontSize: '0.71rem',
+                          fontWeight: 'bold',
+                          textAlign: 'left',
+                          background: usarTasaHistoricaOrigen ? '#172554' : C.panel2,
+                          border: '1px solid ' + (usarTasaHistoricaOrigen ? C.azul : C.border),
+                          color: usarTasaHistoricaOrigen ? '#93c5fd' : C.mute
+                        }}
+                      >
+                        🔒 Tasa Histórica Origen ({num(saldos.tasaDeCambio).toFixed(4)})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUsarTasaHistoricaOrigen(false);
+                          setTasaNd(String(num(tasaActualBcv) > 0 ? num(tasaActualBcv) : num(saldos.tasaDeCambio)));
+                        }}
+                        style={{
+                          ...inputSt,
+                          cursor: 'pointer',
+                          fontSize: '0.71rem',
+                          fontWeight: 'bold',
+                          textAlign: 'left',
+                          background: !usarTasaHistoricaOrigen ? '#052e16' : C.panel2,
+                          border: '1px solid ' + (!usarTasaHistoricaOrigen ? C.verde : C.border),
+                          color: !usarTasaHistoricaOrigen ? C.verde : C.mute
+                        }}
+                      >
+                        📅 Tasa BCV Vigente ({num(tasaActualBcv || saldos.tasaDeCambio).toFixed(4)})
+                      </button>
+                    </div>
+                  )}
+                  <input
+                    type="number"
+                    step="0.0001"
+                    value={tasaNd}
+                    readOnly={tipoAjuste === 'CARGO_ADICIONAL' && usarTasaHistoricaOrigen}
+                    onChange={(e) => setTasaNd(e.target.value)}
+                    style={{ ...inputSt, opacity: (tipoAjuste === 'CARGO_ADICIONAL' && usarTasaHistoricaOrigen) ? 0.8 : 1 }}
+                    required
+                  />
                 </div>
               )}
             </div>
@@ -669,11 +798,37 @@ export default function ModalNotasYAnulacion({
                 <select value={destinoExcedenteNC} onChange={(e) => setDestinoExcedenteNC(e.target.value)} style={inputSt}>
                   <option value="ANTICIPO">Generar Anticipo / Saldo a Favor — {etiquetaCuentaSistema(ctaAnticipoSis)}</option>
                   <option value="REEMBOLSO">Registrar Reembolso por Pagar — {etiquetaCuentaSistema(ctaReembolsoSis)}</option>
+                  <option value="DEVOLUCION_CAJA_CONTADO">Devolución a Caja (Venta de Contado — Re-facturar) — {etiquetaCuentaSistema(ctaDevCajaSis)}</option>
                 </select>
+
+                {destinoExcedenteNC === 'DEVOLUCION_CAJA_CONTADO' && (
+                  <div style={{ marginTop: '8px', display: 'grid', gap: '6px' }}>
+                    {!saldos?.cajaAbierta && (
+                      <div style={{ padding: '8px', borderRadius: '6px', background: '#450a0a', border: '1px solid #ef4444', color: '#fecaca', fontSize: '0.74rem', fontWeight: 'bold' }}>
+                        🚫 Su turno de caja está cerrado. Abra primero su turno en Control de Caja para registrar el egreso de devolución a caja.
+                      </div>
+                    )}
+                    <div>
+                      <label style={{ fontSize: '0.72rem', color: '#93c5fd', display: 'block', marginBottom: '3px' }}>
+                        Método espejo de compensación en Caja (EGRESO):
+                      </label>
+                      <select value={metodoPagoDevolucion} onChange={(e) => setMetodoPagoDevolucion(e.target.value)} style={inputSt}>
+                        {(saldos?.metodosPagoOriginales || []).map((mp, idx) => (
+                          <option key={`${mp.metodoPago}-${idx}`} value={mp.metodoPago}>
+                            Original: {mp.metodoPago} ({mp.moneda === 'USD' ? `$${fmt2(mp.montoUSD)}` : `${fmtBs(mp.montoVES)} Bs.`})
+                          </option>
+                        ))}
+                        {['EFECTIVO_USD', 'EFECTIVO_VES', 'TRANSFERENCIA', 'PAGO_MOVIL', 'PUNTO_VENTA', 'ZELLE']
+                          .filter((m) => !(saldos?.metodosPagoOriginales || []).some((x) => x.metodoPago === m))
+                          .map((m) => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                )}
 
                 {!ctaDestinoActual?.valida && !cuentaContableExcedenteId && (
                   <div style={{ marginTop: '7px', padding: '7px 9px', borderRadius: '6px', background: '#451a03', border: '1px solid #f59e0b', color: '#fde68a', fontSize: '0.74rem' }}>
-                    ⚠️ La clave <b>{destinoExcedenteNC === 'REEMBOLSO' ? 'REEMBOLSOS_POR_PAGAR' : 'ANTICIPOS_PACIENTES'}</b> no tiene una cuenta activa y de movimiento configurada en <b>Conceptos → ⚙️ SISTEMA</b>. Configúrela allí o seleccione una cuenta manualmente abajo.
+                    ⚠️ La clave <b>{claveRequeridaDestino}</b> no tiene una cuenta activa y de movimiento configurada en <b>Conceptos → ⚙️ SISTEMA</b>. Configúrela allí o seleccione una cuenta manualmente abajo.
                   </div>
                 )}
 
@@ -749,8 +904,8 @@ export default function ModalNotasYAnulacion({
               <button type="button" onClick={onClose} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 16px', cursor: 'pointer' }}>Cancelar</button>
               <button
                 type="submit"
-                disabled={enviando || (modo === 'ND' && tipoAjuste === 'REVERSO_NC' && notasNcRevertibles.length === 0)}
-                style={{ background: modo === 'NC' ? C.ambar : C.azul, color: '#0b1220', fontWeight: 'bold', border: 'none', borderRadius: '6px', padding: '8px 18px', cursor: 'pointer' }}
+                disabled={enviando || faltaCajaParaDevolucion || (modo === 'ND' && tipoAjuste === 'REVERSO_NC' && notasNcRevertibles.length === 0)}
+                style={{ background: modo === 'NC' ? C.ambar : C.azul, color: '#0b1220', fontWeight: 'bold', border: 'none', borderRadius: '6px', padding: '8px 18px', cursor: (enviando || faltaCajaParaDevolucion) ? 'not-allowed' : 'pointer', opacity: faltaCajaParaDevolucion ? 0.5 : 1 }}
               >
                 {enviando ? '⏳ Emitiendo…' : (modo === 'NC' ? 'Emitir Nota de Crédito' : 'Emitir Nota de Débito')}
               </button>

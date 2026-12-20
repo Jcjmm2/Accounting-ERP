@@ -58,7 +58,18 @@ namespace Tyted.API.Models.DTOs
         public decimal TotalMonedaBase { get; set; }
         public decimal TotalMonedaExt { get; set; }
         public string? MotivoAjuste { get; set; }
+        public string? DestinoExcedenteNC { get; set; }
         public bool FueRevertida { get; set; }
+    }
+
+    public class MetodoPagoOriginalDto
+    {
+        public string MetodoPago { get; set; } = string.Empty;
+        public string Moneda { get; set; } = "USD";
+        public decimal MontoUSD { get; set; }
+        public decimal MontoVES { get; set; }
+        public int? CuentaBancariaId { get; set; }
+        public string? Referencia { get; set; }
     }
 
     public class CuentaSistemaExcedenteDto
@@ -104,6 +115,8 @@ namespace Tyted.API.Models.DTOs
         public decimal SaldoPendienteCxCUSD { get; set; }
         public bool TieneHonorariosLiquidados { get; set; }
         public bool TieneLoteCasheaCerrado { get; set; }
+        public bool CajaAbierta { get; set; }
+        public List<MetodoPagoOriginalDto> MetodosPagoOriginales { get; set; } = new();
         public List<CuentaSistemaExcedenteDto> CuentasSistemaExcedente { get; set; } = new();
         public List<SaldoAjusteDetalleDto> Detalles { get; set; } = new();
         public List<NotaAjusteResumenDto> NotasPrevias { get; set; } = new();
@@ -141,9 +154,11 @@ namespace Tyted.API.Models.DTOs
         public decimal? MontoDiferencialBs { get; set; }
         public int? CajaSesionId { get; set; }
         public string? Usuario { get; set; }
-        /// <summary>ANTICIPO (default) | REEMBOLSO (para excedente de NC sobre factura cobrada o Cashea en lote cerrado).</summary>
+        /// <summary>ANTICIPO (default) | REEMBOLSO | DEVOLUCION_CAJA_CONTADO</summary>
         public string? DestinoExcedenteNC { get; set; }
         public int? CuentaContableExcedenteId { get; set; }
+        public bool? UsarTasaHistoricaOrigen { get; set; }
+        public string? MetodoPagoDevolucion { get; set; }
         public string? ClaveSupervisor { get; set; }
         public string? UsernameSupervisor { get; set; }
         public List<CrearNotaAjusteLineaDto> Lineas { get; set; } = new();

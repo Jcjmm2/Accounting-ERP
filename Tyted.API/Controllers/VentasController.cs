@@ -155,6 +155,57 @@ namespace Tyted.API.Controllers
             if (venta.FechaVenta == default)
                 venta.FechaVenta = DateHelper.GetVenezuelaTime();
 
+            venta.UsaTasaHistoricaOrigen = venta.UsaTasaHistoricaOrigen || venta.UsarTasaHistoricaOrigen;
+            if (venta.NotaCreditoReemplazoId.HasValue && venta.NotaCreditoReemplazoId.Value > 0)
+            {
+                var ncOrig = await _context.Ventas
+                    .AsNoTracking()
+                    .Include(n => n.FacturaOrigen)
+                    .FirstOrDefaultAsync(n => n.VentaId == venta.NotaCreditoReemplazoId.Value && n.EmpresaId == venta.EmpresaId);
+                if (ncOrig == null
+                    || !string.Equals(ncOrig.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase)
+                    || ncOrig.IsAnulada
+                    || !string.Equals(ncOrig.DestinoExcedenteNC, "DEVOLUCION_CAJA_CONTADO", StringComparison.OrdinalIgnoreCase))
+                {
+                    return BadRequest("La Nota de Crédito seleccionada para re-facturación no es válida o no generó devolución a caja.");
+                }
+
+                var yaConsumida = await _context.Ventas.AsNoTracking()
+                    .AnyAsync(v => v.EmpresaId == venta.EmpresaId && !v.IsAnulada && v.NotaCreditoReemplazoId == ncOrig.VentaId);
+                if (yaConsumida)
+                    return BadRequest($"La Nota de Crédito #{ncOrig.NumeroFactura} ya fue consumida por otra re-facturación.");
+
+                if (venta.UsaTasaHistoricaOrigen)
+                {
+                    var fechaHoyVen = FechaVenezuelaHelper.HoyVenezuela();
+                    var fechaOrigVen = DateOnly.FromDateTime(ncOrig.FacturaOrigen?.FechaVenta ?? ncOrig.FechaVenta);
+                    if (fechaHoyVen != fechaOrigVen)
+                    {
+                        try
+                        {
+                            venta.SupervisorAutorizadorTasa = await SupervisorAuthHelper.ValidarAutorizacionSupervisorAsync(
+                                _context,
+                                _access,
+                                venta.EmpresaId,
+                                User,
+                                venta.ClaveSupervisor,
+                                venta.UsernameSupervisor,
+                                "Se requiere autorización de supervisor (AdminEmpresa o AdministradorSistema) para re-facturar con tasa histórica de una fecha anterior.");
+                        }
+                        catch (InvalidOperationException ex)
+                        {
+                            return BadRequest(ex.Message);
+                        }
+                    }
+
+                    if (ncOrig.TasaDeCambio > 0m)
+                    {
+                        venta.TasaDeCambio = ncOrig.TasaDeCambio;
+                        venta.TasaDia = ncOrig.TasaDeCambio;
+                    }
+                }
+            }
+
             // Validación de período contable (mensual/anual): si existe y está cerrado, 400.
             var periodoMensual = await _context.PeriodosContables
                 .AsNoTracking()
@@ -622,7 +673,7 @@ namespace Tyted.API.Controllers
 
             try
             {
-                var saldos = await _ventaService.ObtenerSaldosAjusteFacturaAsync(id, empresaId);
+                var saldos = await _ventaService.ObtenerSaldosAjusteFacturaAsync(id, empresaId, ObtenerUsuarioAutenticado());
                 return Ok(saldos);
             }
             catch (InvalidOperationException ex)
@@ -967,25 +1018,45 @@ namespace Tyted.API.Controllers
                         && a.Estado != "ANULADO")
                     .ToListAsync();
 
+            var egresosTurno = sesionActiva == null
+                ? new List<MovimientoCaja>()
+                : await _context.MovimientosCaja
+                    .AsNoTracking()
+                    .Where(m => m.EmpresaId == arqueo.EmpresaId
+                        && m.CajaSesionId == sesionActiva.Id
+                        && m.Tipo == "EGRESO"
+                        && m.EstadoLiquidacion != "ANULADO")
+                    .ToListAsync();
+
             var pagosContado = ventasContado.SelectMany(v => v.Pagos).ToList();
             decimal sysUSD = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_USD")).Sum(p => p.MontoMonedaBase)
-                + anticiposTurno.Where(a => a.MetodoPago == "EFECTIVO_USD").Sum(a => a.MontoUSD);
+                + anticiposTurno.Where(a => a.MetodoPago == "EFECTIVO_USD").Sum(a => a.MontoUSD)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("EFECTIVO_USD")).Sum(e => e.MontoUSD);
             decimal sysVES = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("EFECTIVO_VES")).Sum(p => p.MontoMonedaExt)
-                + anticiposTurno.Where(a => a.MetodoPago == "EFECTIVO_VES").Sum(a => a.MontoVES);
+                + anticiposTurno.Where(a => a.MetodoPago == "EFECTIVO_VES").Sum(a => a.MontoVES)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("EFECTIVO_VES")).Sum(e => e.MontoVES);
             decimal sysPM = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PAGO_MOVIL")).Sum(p => p.MontoMonedaExt)
-                + anticiposTurno.Where(a => a.MetodoPago == "PAGO_MOVIL").Sum(a => a.MontoVES);
+                + anticiposTurno.Where(a => a.MetodoPago == "PAGO_MOVIL").Sum(a => a.MontoVES)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("PAGO_MOVIL")).Sum(e => e.MontoVES);
             decimal sysTransferencia = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("TRANSFERENCIA")).Sum(p => p.MontoMonedaExt)
-                + anticiposTurno.Where(a => a.MetodoPago == "TRANSFERENCIA").Sum(a => a.MontoVES);
-            decimal sysBDV = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BDV")).Sum(p => p.MontoMonedaExt);
-            decimal sysBancamiga = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BANCAMIGA")).Sum(p => p.MontoMonedaExt);
-            decimal sysMetal = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("METAL")).Sum(p => p.MontoMonedaBase);
+                + anticiposTurno.Where(a => a.MetodoPago == "TRANSFERENCIA").Sum(a => a.MontoVES)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("TRANSFERENCIA")).Sum(e => e.MontoVES);
+            decimal sysBDV = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BDV")).Sum(p => p.MontoMonedaExt)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("PUNTO_BDV")).Sum(e => e.MontoVES);
+            decimal sysBancamiga = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_BANCAMIGA")).Sum(p => p.MontoMonedaExt)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("PUNTO_BANCAMIGA")).Sum(e => e.MontoVES);
+            decimal sysMetal = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("METAL")).Sum(p => p.MontoMonedaBase)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("METAL")).Sum(e => e.MontoUSD);
             decimal sysPuntoVenta = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("PUNTO_VENTA")).Sum(p => p.MontoMonedaExt)
-                + anticiposTurno.Where(a => a.MetodoPago == "PUNTO_VENTA").Sum(a => a.MontoVES);
+                + anticiposTurno.Where(a => a.MetodoPago == "PUNTO_VENTA").Sum(a => a.MontoVES)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("PUNTO_VENTA")).Sum(e => e.MontoVES);
             // Zelle se captura y reconcilia en USD (MontoMonedaBase) + su equivalente histórico en Bs.
             decimal sysZelleUSD = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("ZELLE")).Sum(p => p.MontoMonedaBase)
-                + anticiposTurno.Where(a => a.MetodoPago == "ZELLE").Sum(a => a.MontoUSD);
+                + anticiposTurno.Where(a => a.MetodoPago == "ZELLE").Sum(a => a.MontoUSD)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("ZELLE")).Sum(e => e.MontoUSD);
             decimal sysZelleVES = pagosContado.Where(p => p.MetodoPago.ToUpper().Contains("ZELLE")).Sum(p => p.MontoMonedaExt)
-                + anticiposTurno.Where(a => a.MetodoPago == "ZELLE").Sum(a => a.MontoVES);
+                + anticiposTurno.Where(a => a.MetodoPago == "ZELLE").Sum(a => a.MontoVES)
+                - egresosTurno.Where(e => e.MetodoPago.ToUpper().Contains("ZELLE")).Sum(e => e.MontoVES);
 
             // Diferencias individuales (Declarado - Sistema)
             decimal difUSD = arqueo.EfectivoUSDDeclarado - sysUSD;
@@ -1035,7 +1106,7 @@ namespace Tyted.API.Controllers
                     .Include(m => m.CuentaBancariaSugerida)
                     .Where(m => m.EmpresaId == arqueo.EmpresaId
                         && m.CajaSesionId == sesionActiva.Id
-                        && m.Tipo == "INGRESO"
+                        && (m.Tipo == "INGRESO" || m.Tipo == "EGRESO")
                         && (m.EstadoLiquidacion == "PENDIENTE_CIERRE" || m.EstadoLiquidacion == "PENDIENTE_DEPOSITO"))
                     .OrderBy(m => m.Fecha)
                     .ToListAsync();
@@ -1058,12 +1129,13 @@ namespace Tyted.API.Controllers
                         bancoSugerido = g.Key.BancoNombre,
                         moneda = g.Key.Moneda,
                         cantidad = g.Count(),
-                        totalUSD = Math.Round(g.Sum(x => x.MontoUSD), 2),
-                        totalVES = Math.Round(g.Sum(x => x.MontoVES), 2),
+                        totalUSD = Math.Round(g.Sum(x => (x.Tipo == "EGRESO" ? -1m : 1m) * x.MontoUSD), 2),
+                        totalVES = Math.Round(g.Sum(x => (x.Tipo == "EGRESO" ? -1m : 1m) * x.MontoVES), 2),
                         movimientoCajaIds = g.Select(x => x.Id).ToList(),
                         items = g.Select(x => new
                         {
                             x.Id,
+                            x.Tipo,
                             x.Fecha,
                             x.OrigenModulo,
                             x.OrigenId,

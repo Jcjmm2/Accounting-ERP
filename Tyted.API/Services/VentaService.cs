@@ -55,6 +55,67 @@ namespace Tyted.API.Services
                     .AsNoTracking()
                     .FirstOrDefaultAsync(e => e.Id == venta.EmpresaId);
                 var esEmpresaClinica = string.Equals(empresa?.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase);
+
+                // --- RE-FACTURACIÓN VINCULADA A NC CON DEVOLUCIÓN A CAJA + POLÍTICA DE TASA ---
+                venta.UsaTasaHistoricaOrigen = venta.UsaTasaHistoricaOrigen || venta.UsarTasaHistoricaOrigen;
+                Venta? ncReemplazoOrigen = null;
+                if (venta.NotaCreditoReemplazoId.HasValue && venta.NotaCreditoReemplazoId.Value > 0)
+                {
+                    ncReemplazoOrigen = await _context.Ventas
+                        .AsNoTracking()
+                        .Include(n => n.FacturaOrigen)
+                        .FirstOrDefaultAsync(n => n.VentaId == venta.NotaCreditoReemplazoId.Value && n.EmpresaId == venta.EmpresaId);
+                    if (ncReemplazoOrigen == null
+                        || !string.Equals(ncReemplazoOrigen.TipoDocumento, "NC", StringComparison.OrdinalIgnoreCase)
+                        || ncReemplazoOrigen.IsAnulada
+                        || !string.Equals(ncReemplazoOrigen.DestinoExcedenteNC, "DEVOLUCION_CAJA_CONTADO", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException("La Nota de Crédito de reemplazo no es válida o no generó devolución a caja.");
+                    }
+
+                    var yaConsumida = await _context.Ventas
+                        .AsNoTracking()
+                        .AnyAsync(v => v.EmpresaId == venta.EmpresaId
+                            && !v.IsAnulada
+                            && v.NotaCreditoReemplazoId == ncReemplazoOrigen.VentaId);
+                    if (yaConsumida)
+                        throw new InvalidOperationException($"La Nota de Crédito #{ncReemplazoOrigen.NumeroFactura} ya fue consumida por otra re-facturación.");
+
+                    if (venta.UsaTasaHistoricaOrigen)
+                    {
+                        var fechaHoyVen = (venta.FechaVenta == default ? FechaVenezuelaHelper.AhoraVenezuela() : venta.FechaVenta).Date;
+                        var fechaOrigVen = (ncReemplazoOrigen.FacturaOrigen?.FechaVenta ?? ncReemplazoOrigen.FechaVenta).Date;
+                        if (fechaHoyVen != fechaOrigVen && string.IsNullOrWhiteSpace(venta.SupervisorAutorizadorTasa))
+                        {
+                            if (string.IsNullOrWhiteSpace(venta.ClaveSupervisor))
+                                throw new InvalidOperationException("Se requiere autorización de supervisor (AdminEmpresa o AdministradorSistema) para aplicar la tasa histórica de un documento de fecha anterior.");
+
+                            var idsSupEmp = await _context.UsuariosEmpresas.AsNoTracking()
+                                .Where(ue => ue.EmpresaId == venta.EmpresaId && ue.Activo
+                                    && (ue.RolEnEmpresa == "AdminEmpresa" || ue.RolEnEmpresa == "Administrador" || ue.RolEnEmpresa == "AdministradorSistema"))
+                                .Select(ue => ue.UsuarioId)
+                                .ToListAsync();
+                            var cands = await _context.Usuarios.AsNoTracking()
+                                .Where(u => u.Activo
+                                    && (string.IsNullOrWhiteSpace(venta.UsernameSupervisor) || u.Username == venta.UsernameSupervisor.Trim())
+                                    && (u.Rol == "AdministradorSistema" || idsSupEmp.Contains(u.Id)))
+                                .ToListAsync();
+                            var autorizador = cands.FirstOrDefault(u =>
+                                !string.IsNullOrEmpty(u.PasswordHash) && BCrypt.Net.BCrypt.Verify(venta.ClaveSupervisor, u.PasswordHash))
+                                ?? throw new InvalidOperationException("Credenciales de supervisor inválidas para autorizar la tasa histórica.");
+                            venta.SupervisorAutorizadorTasa = autorizador.Username;
+                        }
+
+                        venta.TasaDeCambio = ncReemplazoOrigen.TasaDeCambio > 0m ? ncReemplazoOrigen.TasaDeCambio : venta.TasaDeCambio;
+                        venta.TasaDia = venta.TasaDeCambio;
+                    }
+                }
+                else
+                {
+                    venta.UsaTasaHistoricaOrigen = false;
+                    venta.SupervisorAutorizadorTasa = null;
+                }
+
                 var tasasIvaPorcentaje = await _context.TasasIVA
                     .AsNoTracking()
                     .ToDictionaryAsync(t => t.IdTasaIVA, t => t.Porcentaje);
@@ -378,6 +439,34 @@ namespace Tyted.API.Services
                 venta.TotalAPagarMonedaBase = calcIgtf.TotalAPagarMonedaBase;
                 venta.TotalAPagarMonedaExt = calcIgtf.TotalAPagarMonedaExt;
 
+                decimal difCompPorAplicarCaja = 0m;
+                if (ncReemplazoOrigen != null && !venta.UsaTasaHistoricaOrigen && ncReemplazoOrigen.TasaDeCambio > 0m
+                    && Math.Abs(venta.TasaDeCambio - ncReemplazoOrigen.TasaDeCambio) > 0.0001m)
+                {
+                    var ncDivisasUsd = await _context.MovimientosCaja
+                        .AsNoTracking()
+                        .Where(m => m.EmpresaId == venta.EmpresaId
+                            && m.OrigenModulo == "VENTA"
+                            && m.OrigenId == ncReemplazoOrigen.VentaId
+                            && m.Tipo == "EGRESO"
+                            && m.EstadoLiquidacion != "ANULADO"
+                            && (m.MetodoPago == "EFECTIVO_USD" || m.MetodoPago == "ZELLE"))
+                        .SumAsync(m => (decimal?)m.MontoUSD) ?? 0m;
+
+                    var ventaDivisasUsd = Math.Round((venta.Pagos ?? Array.Empty<VentaPago>())
+                        .Where(p => IgtfHelper.EsMetodoGravadoIgtf(p.MetodoPago))
+                        .Sum(p => p.MontoMonedaBase > 0m ? p.MontoMonedaBase : Math.Round(p.MontoMonedaExt / venta.TasaDeCambio, 2)), 2);
+
+                    var montoCompUsd = Math.Min(Math.Round(ncDivisasUsd, 2), ventaDivisasUsd);
+                    if (montoCompUsd > 0.005m)
+                    {
+                        var montoBsHoy = Math.Round(montoCompUsd * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
+                        var montoBsOrig = Math.Round(montoCompUsd * ncReemplazoOrigen.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
+                        venta.DiferencialCambiarioCompensacionBs = Math.Round(montoBsHoy - montoBsOrig, 2, MidpointRounding.AwayFromZero);
+                        difCompPorAplicarCaja = venta.DiferencialCambiarioCompensacionBs;
+                    }
+                }
+
                 // Validación Cashea (Pago Mixto: Tramo A en Caja + Tramo B Subrogado a Cashea)
                 PlanCashea? planCashea = null;
                 CasheaConfigEmpresa? configCashea = null;
@@ -522,8 +611,18 @@ namespace Tyted.API.Services
                                 ? pago.MontoMonedaBase
                                 : Math.Round(pago.MontoMonedaExt / tasaEfec, 2);
                             var montoVes = pago.MontoMonedaExt > 0m
+                                && !(esMonedaUsd && tasaEfec > 1.01m && Math.Abs(pago.MontoMonedaExt - montoUsd) <= 0.01m)
                                 ? pago.MontoMonedaExt
                                 : Math.Round(montoUsd * tasaEfec, 2);
+                            if (difCompPorAplicarCaja != 0m && IgtfHelper.EsMetodoGravadoIgtf(metodoNorm))
+                            {
+                                var ajustado = Math.Round(montoVes - difCompPorAplicarCaja, 2, MidpointRounding.AwayFromZero);
+                                if (ajustado >= 0m)
+                                {
+                                    montoVes = ajustado;
+                                    difCompPorAplicarCaja = 0m;
+                                }
+                            }
                             if (montoUsd <= 0m && montoVes <= 0m) continue;
 
                             _context.MovimientosCaja.Add(new MovimientoCaja
@@ -1588,6 +1687,7 @@ namespace Tyted.API.Services
                                 ? pago.MontoMonedaBase
                                 : Math.Round(pago.MontoMonedaExt / tasaEfec, 2);
                             var montoVes = pago.MontoMonedaExt > 0m
+                                && !(esMonedaUsd && tasaEfec > 1.01m && Math.Abs(pago.MontoMonedaExt - montoUsd) <= 0.01m)
                                 ? pago.MontoMonedaExt
                                 : Math.Round(montoUsd * tasaEfec, 2);
                             if (montoUsd <= 0m && montoVes <= 0m) continue;
@@ -1687,11 +1787,15 @@ namespace Tyted.API.Services
             }
         }
 
-        public async Task<SaldoAjusteFacturaDto> ObtenerSaldosAjusteFacturaAsync(int facturaId, int empresaId)
+        public async Task<SaldoAjusteFacturaDto> ObtenerSaldosAjusteFacturaAsync(
+            int facturaId,
+            int empresaId,
+            string? usuarioActual = null)
         {
             var factura = await _context.Ventas
                 .AsNoTracking()
                 .Include(v => v.Cliente)
+                .Include(v => v.Pagos)
                 .Include(v => v.Detalles)
                     .ThenInclude(d => d.Producto)
                 .FirstOrDefaultAsync(v => v.VentaId == facturaId && v.EmpresaId == empresaId);
@@ -1843,11 +1947,49 @@ namespace Tyted.API.Services
                 .Where(c => c.EmpresaId == empresaId && c.VentaId == facturaId && c.Estado != "Anulada")
                 .SumAsync(c => (decimal?)c.SaldoPendienteUSD) ?? 0m;
 
-            var clavesSistema = new[] { "ANTICIPOS_PACIENTES", "REEMBOLSOS_POR_PAGAR", "DEVOLUCIONES_DESCUENTOS_VENTAS" };
+            var clavesSistema = new[] { "ANTICIPOS_PACIENTES", "REEMBOLSOS_POR_PAGAR", "DEVOLUCIONES_DESCUENTOS_VENTAS", "DEVOLUCION_CONTADO_CAJA" };
             var conceptosSis = await _context.ConceptosOperacionales
                 .AsNoTracking()
                 .Where(c => c.EmpresaId == empresaId && c.TipoOperacion == "SISTEMA" && clavesSistema.Contains(c.NombreConcepto))
                 .ToListAsync();
+            var cajaAbierta = await _context.CajaSesiones
+                .AsNoTracking()
+                .AnyAsync(s => s.IsAbierta
+                    && s.EmpresaId == empresaId
+                    && (string.IsNullOrWhiteSpace(usuarioActual) || s.Usuario == usuarioActual));
+
+            var metodosOriginales = new List<MetodoPagoOriginalDto>();
+            if (factura.Pagos != null && factura.Pagos.Count > 0)
+            {
+                foreach (var p in factura.Pagos)
+                {
+                    var mNorm = string.IsNullOrWhiteSpace(p.MetodoPago) ? "EFECTIVO_USD" : p.MetodoPago.Trim().ToUpperInvariant();
+                    var esUsd = IgtfHelper.EsMetodoGravadoIgtf(mNorm);
+                    metodosOriginales.Add(new MetodoPagoOriginalDto
+                    {
+                        MetodoPago = mNorm,
+                        Moneda = esUsd ? "USD" : "VES",
+                        MontoUSD = Math.Round(p.MontoMonedaBase, 2),
+                        MontoVES = Math.Round(p.MontoMonedaExt, 2),
+                        CuentaBancariaId = p.CuentaBancariaId,
+                        Referencia = p.Referencia
+                    });
+                }
+            }
+            else if (!factura.EsCredito)
+            {
+                var mDef = !string.IsNullOrWhiteSpace(factura.MetodoPago)
+                    ? factura.MetodoPago.Trim().ToUpperInvariant()
+                    : "EFECTIVO_USD";
+                var esUsd = IgtfHelper.EsMetodoGravadoIgtf(mDef) || !mDef.Contains("VES");
+                metodosOriginales.Add(new MetodoPagoOriginalDto
+                {
+                    MetodoPago = mDef,
+                    Moneda = esUsd ? "USD" : "VES",
+                    MontoUSD = Math.Round(factura.TotalMonedaBase, 2),
+                    MontoVES = Math.Round(factura.TotalMonedaExt, 2)
+                });
+            }
             var cuentasEmpresa = await _context.CuentasContables
                 .AsNoTracking()
                 .Where(c => c.EmpresaId == empresaId)
@@ -1912,6 +2054,8 @@ namespace Tyted.API.Services
                 SaldoPendienteCxCUSD = Math.Round(saldoCxcUsd, 2),
                 TieneHonorariosLiquidados = tieneHonLiq,
                 TieneLoteCasheaCerrado = tieneLoteCasheaCerrado,
+                CajaAbierta = cajaAbierta,
+                MetodosPagoOriginales = metodosOriginales,
                 CuentasSistemaExcedente = cuentasSistemaExcedente,
                 Detalles = detallesDto,
                 NotasPrevias = notasPrevias.Select(n => new NotaAjusteResumenDto
@@ -1925,6 +2069,7 @@ namespace Tyted.API.Services
                     TotalMonedaBase = n.TotalMonedaBase,
                     TotalMonedaExt = n.TotalMonedaExt,
                     MotivoAjuste = n.MotivoAjuste,
+                    DestinoExcedenteNC = n.DestinoExcedenteNC,
                     FueRevertida = n.TipoDocumento == "NC" && idsNcRevertidas.Contains(n.VentaId)
                 }).ToList()
             };
@@ -1960,6 +2105,7 @@ namespace Tyted.API.Services
             {
                 var facturaOrigen = await _context.Ventas
                     .Include(v => v.Cliente)
+                    .Include(v => v.Pagos)
                     .Include(v => v.Detalles)
                     .FirstOrDefaultAsync(v => v.VentaId == dto.FacturaOrigenId && v.EmpresaId == dto.EmpresaId);
 
@@ -2002,16 +2148,47 @@ namespace Tyted.API.Services
                         throw new InvalidOperationException($"El N° de Control '{numeroControlNorm}' ya fue utilizado en otro documento fiscal de esta empresa.");
                 }
 
-                var saldos = await ObtenerSaldosAjusteFacturaAsync(facturaOrigen.VentaId, dto.EmpresaId);
+                var saldos = await ObtenerSaldosAjusteFacturaAsync(facturaOrigen.VentaId, dto.EmpresaId, usuarioNombre);
                 var saldosPorDetalle = saldos.Detalles.ToDictionary(d => d.IdDetalle);
                 var detallesOrigenMap = facturaOrigen.Detalles.ToDictionary(d => d.IdDetalle);
 
-                // Tasa BCV: NC y ND Reverso bloquean obligatoriamente la tasa de la factura origen; DIFERENCIAL_CAMBIARIO registra la tasa de pago/nueva tasa.
-                var tasaAplicada = (tipoDoc == "NC" || tipoAjuste == "REVERSO_NC")
-                    ? (facturaOrigen.TasaDeCambio > 0m ? facturaOrigen.TasaDeCambio : 1m)
-                    : (dto.TasaPagoDiferencial.HasValue && dto.TasaPagoDiferencial.Value > 0m
+                // Tasa BCV: NC y ND Reverso bloquean obligatoriamente la tasa de la factura origen;
+                // ND CARGO_ADICIONAL permite usar la tasa histórica (default true) o la tasa del día.
+                bool usaTasaHistorica;
+                decimal tasaAplicada;
+                if (tipoDoc == "NC" || tipoAjuste == "REVERSO_NC")
+                {
+                    usaTasaHistorica = true;
+                    tasaAplicada = facturaOrigen.TasaDeCambio > 0m ? facturaOrigen.TasaDeCambio : 1m;
+                }
+                else if (tipoAjuste == "DIFERENCIAL_CAMBIARIO")
+                {
+                    usaTasaHistorica = false;
+                    tasaAplicada = dto.TasaPagoDiferencial.HasValue && dto.TasaPagoDiferencial.Value > 0m
                         ? dto.TasaPagoDiferencial.Value
-                        : (dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m ? dto.TasaDeCambio.Value : facturaOrigen.TasaDeCambio));
+                        : (dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m ? dto.TasaDeCambio.Value : facturaOrigen.TasaDeCambio);
+                }
+                else
+                {
+                    usaTasaHistorica = dto.UsarTasaHistoricaOrigen ?? true;
+                    if (usaTasaHistorica)
+                    {
+                        tasaAplicada = facturaOrigen.TasaDeCambio > 0m ? facturaOrigen.TasaDeCambio : 1m;
+                    }
+                    else
+                    {
+                        tasaAplicada = dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m
+                            ? dto.TasaDeCambio.Value
+                            : await _context.TasaDeCambio.AsNoTracking()
+                                .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES" && (t.EmpresaId == dto.EmpresaId || t.EmpresaId == null))
+                                .OrderByDescending(t => t.EmpresaId == dto.EmpresaId)
+                                .ThenByDescending(t => t.FechaVigencia)
+                                .Select(t => t.Tasa)
+                                .FirstOrDefaultAsync();
+                        if (tasaAplicada <= 0m)
+                            tasaAplicada = facturaOrigen.TasaDeCambio > 0m ? facturaOrigen.TasaDeCambio : 1m;
+                    }
+                }
                 if (tasaAplicada <= 0m) tasaAplicada = 1m;
 
                 Venta? notaRevertida = null;
@@ -2493,6 +2670,7 @@ namespace Tyted.API.Services
                     TipoMoneda = "USD",
                     TasaDeCambio = tasaAplicada,
                     TasaDia = tasaAplicada,
+                    UsaTasaHistoricaOrigen = usaTasaHistorica,
                     SubtotalMonedaBase = subtotalUsd,
                     IvaMonedaBase = ivaUsdTotal,
                     TotalMonedaBase = totalUsd,
@@ -2549,6 +2727,20 @@ namespace Tyted.API.Services
 
                     var snap = await ConstruirSnapshotFiscalClinicoAsync(nota, prodsMap, catsMap, medsMap);
                     nota.SnapshotFiscalJson = System.Text.Json.JsonSerializer.Serialize(snap);
+                }
+
+                if (tipoDoc == "NC"
+                    && string.Equals(dto.DestinoExcedenteNC?.Trim(), "DEVOLUCION_CAJA_CONTADO", StringComparison.OrdinalIgnoreCase))
+                {
+                    var usuarioCajaPre = string.IsNullOrWhiteSpace(usuarioNombre) ? dto.Usuario : usuarioNombre;
+                    var sesionPre = dto.CajaSesionId.HasValue && dto.CajaSesionId.Value > 0
+                        ? await _context.CajaSesiones.AsNoTracking().FirstOrDefaultAsync(s => s.Id == dto.CajaSesionId.Value && s.EmpresaId == dto.EmpresaId && s.IsAbierta)
+                        : await _context.CajaSesiones.AsNoTracking()
+                            .OrderByDescending(s => s.FechaApertura)
+                            .FirstOrDefaultAsync(s => s.IsAbierta && s.EmpresaId == dto.EmpresaId
+                                && (string.IsNullOrWhiteSpace(usuarioCajaPre) || s.Usuario == usuarioCajaPre));
+                    if (sesionPre == null)
+                        throw new InvalidOperationException("No existe un turno de caja abierto para este usuario. Abra el turno en Control de Caja antes de emitir una NC con devolución a caja.");
                 }
 
                 _context.Ventas.Add(nota);
@@ -2686,8 +2878,9 @@ namespace Tyted.API.Services
                     }
                 }
 
-                // --- FASE 2B: CXC, ANTICIPOS (CONTADO), REEMBOLSOS Y BLINDAJE CASHEA ---
-                decimal rebajaCxcPacUsd = 0m, rebajaCxcCasheaUsd = 0m, anticipoUsd = 0m, reembolsoUsd = 0m;
+                // --- FASE 2B: CXC, ANTICIPOS (CONTADO), REEMBOLSOS, DEVOLUCIÓN A CAJA Y BLINDAJE CASHEA ---
+                decimal rebajaCxcPacUsd = 0m, rebajaCxcCasheaUsd = 0m, anticipoUsd = 0m, reembolsoUsd = 0m, devolucionCajaUsd = 0m;
+                decimal devolucionCajaBs = 0m;
 
                 if (tipoDoc == "NC")
                 {
@@ -2749,14 +2942,34 @@ namespace Tyted.API.Services
                         var destino = string.IsNullOrWhiteSpace(dto.DestinoExcedenteNC)
                             ? "ANTICIPO"
                             : dto.DestinoExcedenteNC.Trim().ToUpperInvariant();
-                        var claveRequerida = destino == "REEMBOLSO" ? "REEMBOLSOS_POR_PAGAR" : "ANTICIPOS_PACIENTES";
+                        var claveRequerida = destino switch
+                        {
+                            "REEMBOLSO" => "REEMBOLSOS_POR_PAGAR",
+                            "DEVOLUCION_CAJA_CONTADO" => "DEVOLUCION_CONTADO_CAJA",
+                            _ => "ANTICIPOS_PACIENTES"
+                        };
 
+                        CajaSesion? sesionAbiertaDev = null;
+                        if (destino == "DEVOLUCION_CAJA_CONTADO")
+                        {
+                            var usuarioCaja = string.IsNullOrWhiteSpace(usuarioNombre) ? dto.Usuario : usuarioNombre;
+                            sesionAbiertaDev = dto.CajaSesionId.HasValue && dto.CajaSesionId.Value > 0
+                                ? await _context.CajaSesiones.AsNoTracking().FirstOrDefaultAsync(s => s.Id == dto.CajaSesionId.Value && s.EmpresaId == dto.EmpresaId && s.IsAbierta)
+                                : await _context.CajaSesiones.AsNoTracking()
+                                    .OrderByDescending(s => s.FechaApertura)
+                                    .FirstOrDefaultAsync(s => s.IsAbierta && s.EmpresaId == dto.EmpresaId
+                                        && (string.IsNullOrWhiteSpace(usuarioCaja) || s.Usuario == usuarioCaja));
+                            if (sesionAbiertaDev == null)
+                                throw new InvalidOperationException("No existe un turno de caja abierto para este usuario. Abra el turno en Control de Caja antes de emitir una NC con devolución a caja.");
+                        }
+
+                        CuentaContable? ctaResueltaExcedente;
                         if (dto.CuentaContableExcedenteId.HasValue && dto.CuentaContableExcedenteId.Value > 0)
                         {
-                            var ctaManual = await _context.CuentasContables
+                            ctaResueltaExcedente = await _context.CuentasContables
                                 .AsNoTracking()
                                 .FirstOrDefaultAsync(c => c.Id == dto.CuentaContableExcedenteId.Value && c.EmpresaId == dto.EmpresaId);
-                            if (ctaManual == null || !ctaManual.Activa || !ctaManual.EsMovimiento)
+                            if (ctaResueltaExcedente == null || !ctaResueltaExcedente.Activa || !ctaResueltaExcedente.EsMovimiento)
                                 throw new InvalidOperationException("La cuenta contable seleccionada para el excedente no existe en esta empresa, está inactiva o no es de movimiento.");
                         }
                         else
@@ -2766,17 +2979,17 @@ namespace Tyted.API.Services
                                 .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId
                                     && c.TipoOperacion == "SISTEMA"
                                     && c.NombreConcepto == claveRequerida);
-                            CuentaContable? ctaSis = null;
+                            ctaResueltaExcedente = null;
                             if (conSis != null)
                             {
                                 if (conSis.CuentaContableId.HasValue)
-                                    ctaSis = await _context.CuentasContables.AsNoTracking()
+                                    ctaResueltaExcedente = await _context.CuentasContables.AsNoTracking()
                                         .FirstOrDefaultAsync(c => c.Id == conSis.CuentaContableId.Value && c.EmpresaId == dto.EmpresaId);
-                                if (ctaSis == null && !string.IsNullOrWhiteSpace(conSis.CuentaContable))
-                                    ctaSis = await _context.CuentasContables.AsNoTracking()
+                                if (ctaResueltaExcedente == null && !string.IsNullOrWhiteSpace(conSis.CuentaContable))
+                                    ctaResueltaExcedente = await _context.CuentasContables.AsNoTracking()
                                         .FirstOrDefaultAsync(c => c.EmpresaId == dto.EmpresaId && c.CodigoCuenta == conSis.CuentaContable.Trim());
                             }
-                            if (ctaSis == null || !ctaSis.Activa || !ctaSis.EsMovimiento)
+                            if (ctaResueltaExcedente == null || !ctaResueltaExcedente.Activa || !ctaResueltaExcedente.EsMovimiento)
                                 throw new InvalidOperationException($"Configure una cuenta contable válida (activa y de movimiento) para '{claveRequerida}' en Conceptos → ⚙️ SISTEMA, o seleccione una cuenta desde el Plan de Cuentas.");
                         }
 
@@ -2785,6 +2998,49 @@ namespace Tyted.API.Services
                             reembolsoUsd = porAplicarUsd;
                             nota.DestinoExcedenteNC = "REEMBOLSO";
                             nota.MontoReembolsoUSD = reembolsoUsd;
+                        }
+                        else if (destino == "DEVOLUCION_CAJA_CONTADO")
+                        {
+                            devolucionCajaUsd = Math.Round(porAplicarUsd, 2, MidpointRounding.AwayFromZero);
+                            devolucionCajaBs = Math.Round(devolucionCajaUsd * tasaAplicada, 2, MidpointRounding.AwayFromZero);
+                            if (Math.Abs(devolucionCajaUsd - facturaOrigen.TotalMonedaBase) <= 0.01m
+                                && Math.Abs(devolucionCajaBs - facturaOrigen.TotalMonedaExt) <= 0.05m)
+                            {
+                                devolucionCajaBs = Math.Round(facturaOrigen.TotalMonedaExt, 2, MidpointRounding.AwayFromZero);
+                            }
+
+                            var pagoOrigMirror = !string.IsNullOrWhiteSpace(dto.MetodoPagoDevolucion)
+                                ? facturaOrigen.Pagos.FirstOrDefault(p => string.Equals(p.MetodoPago, dto.MetodoPagoDevolucion.Trim(), StringComparison.OrdinalIgnoreCase))
+                                : facturaOrigen.Pagos.FirstOrDefault();
+
+                            var metodoEspejo = !string.IsNullOrWhiteSpace(dto.MetodoPagoDevolucion)
+                                ? dto.MetodoPagoDevolucion.Trim().ToUpperInvariant()
+                                : (pagoOrigMirror?.MetodoPago?.Trim().ToUpperInvariant()
+                                    ?? (!string.IsNullOrWhiteSpace(facturaOrigen.MetodoPago) ? facturaOrigen.MetodoPago.Trim().ToUpperInvariant() : "EFECTIVO_USD"));
+                            var esMonUsd = metodoEspejo.Contains("USD") || metodoEspejo.Contains("ZELLE") || metodoEspejo.Contains("METAL");
+
+                            nota.DestinoExcedenteNC = "DEVOLUCION_CAJA_CONTADO";
+                            nota.CajaSesionId = sesionAbiertaDev!.Id;
+
+                            _context.MovimientosCaja.Add(new MovimientoCaja
+                            {
+                                EmpresaId = dto.EmpresaId,
+                                CajaSesionId = sesionAbiertaDev.Id,
+                                Tipo = "EGRESO",
+                                MetodoPago = metodoEspejo,
+                                Moneda = esMonUsd ? "USD" : "VES",
+                                MontoUSD = devolucionCajaUsd,
+                                MontoVES = devolucionCajaBs,
+                                Referencia = $"NC-{nota.NumeroFactura}",
+                                OrigenModulo = "VENTA",
+                                OrigenId = nota.VentaId,
+                                CuentaContableCajaId = ctaResueltaExcedente.Id,
+                                CuentaBancariaSugeridaId = pagoOrigMirror?.CuentaBancariaId,
+                                EstadoLiquidacion = "PENDIENTE_CIERRE",
+                                Concepto = $"Devolución a Caja por NC #{nota.NumeroFactura} s/Fact #{facturaOrigen.NumeroFactura}",
+                                Fecha = nota.FechaVenta,
+                                Usuario = nota.Usuario
+                            });
                         }
                         else
                         {
@@ -3014,7 +3270,8 @@ namespace Tyted.API.Services
                     Math.Round(anticipoUsd * tasaAplicada, 2),
                     Math.Round(reembolsoUsd * tasaAplicada, 2),
                     usuarioId,
-                    dto.CuentaContableExcedenteId);
+                    dto.CuentaContableExcedenteId,
+                    devolucionCajaBs);
                 if (!resAsiento.Generada)
                 {
                     var detErr = resAsiento.Advertencia ?? resAsiento.Mensaje;

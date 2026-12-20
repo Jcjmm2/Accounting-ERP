@@ -3,6 +3,7 @@ import { ConfigContext } from '../Context/ConfigContext';
 import ArqueoCaja from './ArqueoCaja';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
 import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
+import BannerRefacturacionNC from './Common/BannerRefacturacionNC';
 import {
   formatearDocumentoVisual,
   normalizarMayusculas,
@@ -19,6 +20,7 @@ import {
 import {
   num,
   round2,
+  esFechaAnteriorAVen,
   fmt2,
   fmtBs,
   METODOS_LISTA,
@@ -36,7 +38,8 @@ import {
   enviarCorreoDigital,
   rastrearCorreoDigital,
   esContribuyenteEspecial,
-  calcularIgtf
+  calcularIgtf,
+  construirRefacturacionDesdeNC
 } from '../Utils/posCore';
 
 const C = {
@@ -189,6 +192,10 @@ export default function FacturacionClinica() {
   const [numeroOrdenCashea, setNumeroOrdenCashea] = useState('');
   const [casheaSinInicial, setCasheaSinInicial] = useState(false);
   const [exonerarIgtf, setExonerarIgtf] = useState(false);
+  const [notaCreditoReemplazo, setNotaCreditoReemplazo] = useState(null);
+  const [usarTasaHistoricaOrigen, setUsarTasaHistoricaOrigen] = useState(false);
+  const [usernameSupTasa, setUsernameSupTasa] = useState('');
+  const [claveSupTasa, setClaveSupTasa] = useState('');
   const [pagosLista, setPagosLista] = useState(() => [crearFilaPago('EFECTIVO_USD', '')]);
   const [cuentaCajaId, setCuentaCajaId] = useState('');
 
@@ -531,12 +538,15 @@ export default function FacturacionClinica() {
   const subtotalBase = round2(subtotalExento + baseGravada);
   const ivaBase = round2(carrito.reduce((a, l) => a + lineaIvaBase(l), 0));
   const totalBase = round2(subtotalBase + ivaBase);
+  const tasaEfectiva = (notaCreditoReemplazo && usarTasaHistoricaOrigen && num(notaCreditoReemplazo.tasaOrigen) > 0)
+    ? num(notaCreditoReemplazo.tasaOrigen)
+    : num(tasa);
   const subtotalExentoExt = round2(carrito
     .filter((l) => num(l.porcentajeIva) <= 0)
-    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * num(tasa)) * l.cantidad), 0));
+    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * tasaEfectiva) * l.cantidad), 0));
   const baseGravadaExt = round2(carrito
     .filter((l) => num(l.porcentajeIva) > 0)
-    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * num(tasa)) * l.cantidad), 0));
+    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * tasaEfectiva) * l.cantidad), 0));
   const subtotalExt = round2(subtotalExentoExt + baseGravadaExt);
   const ivaExt = round2(baseGravadaExt * 0.16);
   const totalExt = round2(subtotalExt + ivaExt);
@@ -544,12 +554,12 @@ export default function FacturacionClinica() {
   const pagosActivos = pagosLista.filter((p) => num(p.monto) > 0);
   const totalPagosDirectosBase = round2(pagosActivos.reduce((a, r) => {
     const val = num(r.monto);
-    return a + (esMetodoUSD(r.metodoPago) ? val : (num(tasa) > 0 ? val / num(tasa) : 0));
+    return a + (esMetodoUSD(r.metodoPago) ? val : (tasaEfectiva > 0 ? val / tasaEfectiva : 0));
   }, 0));
   const totalAnticiposBase = round2(anticiposAplicados.reduce((a, x) => a + num(x.montoUSD), 0));
   const totalPagadoBase = round2(totalPagosDirectosBase + totalAnticiposBase);
-  const facturasPlanificadas = particionarCarritoEnFacturas(carrito, categoriaDe, num(tasa));
-  const pesoLineasFormaLibre = calcularPesoLineasFormaLibre(carrito, categoriaDe, num(tasa), Boolean(esClinica && emisionResumida));
+  const facturasPlanificadas = particionarCarritoEnFacturas(carrito, categoriaDe, tasaEfectiva);
+  const pesoLineasFormaLibre = calcularPesoLineasFormaLibre(carrito, categoriaDe, tasaEfectiva, Boolean(esClinica && emisionResumida));
   const desbordaFormaLibre = modoEmision === 'FORMA_LIBRE' && !emisionResumida && carrito.length > 0 && pesoLineasFormaLibre > CAPACIDAD_LINEAS_FORMA_LIBRE;
   const esControlValido = modoEmision === 'DIGITAL' || /^\d{2}-\d{6,8}$/.test(numeroControlInicial.trim());
   const extraerLenControl = (ctrl) => {
@@ -572,7 +582,7 @@ export default function FacturacionClinica() {
     exonerarIgtf,
     totalConIvaUSD: totalBase,
     totalConIvaBs: totalExt,
-    tasa: num(tasa),
+    tasa: tasaEfectiva,
     pagos: (condicion === 'credito' || (esCashea && casheaSinInicial)) ? [] : pagosActivos,
     anticiposUSD: totalAnticiposBase
   });
@@ -1115,7 +1125,11 @@ export default function FacturacionClinica() {
       return;
     }
     if (!cajaAbierta) { alert('La caja está cerrada. Abra el turno en Control de Caja antes de finalizar la venta.'); setMostrarControlCaja(true); return; }
-    if (!(num(tasa) > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
+    if (!(tasaEfectiva > 0)) { alert('No hay tasa de cambio BCV vigente.'); return; }
+    if (notaCreditoReemplazo && usarTasaHistoricaOrigen && esFechaAnteriorAVen(notaCreditoReemplazo.fechaOrigen) && !esSupervisor && !claveSupTasa.trim()) {
+      alert('Se requiere clave de supervisor para aplicar tasa histórica de un documento de fecha anterior.');
+      return;
+    }
     const esCredito = condicion === 'credito';
     const sinInicialCashea = esCashea && (casheaSinInicial || totalPagadoBase <= 0.005);
     const clienteEventual = buscarClienteEventual();
@@ -1215,7 +1229,7 @@ export default function FacturacionClinica() {
       }
     }
 
-    const emitirAsignacionLote = crearAsignadorPagosLote(pagosActivos, anticiposAplicados, num(tasa));
+    const emitirAsignacionLote = crearAsignadorPagosLote(pagosActivos, anticiposAplicados, tasaEfectiva);
 
     setEnviando(true);
     const facturasEmitidas = [];
@@ -1251,7 +1265,7 @@ export default function FacturacionClinica() {
               ? (aplicacionesLote.length > 0 ? 'ANTICIPO' : 'EFECTIVO_USD')
               : (metodosLote.length === 1 ? metodosLote[0] : 'MIXTO'))));
 
-      const tasaVal = num(tasa);
+      const tasaVal = tasaEfectiva;
       const detallesPayload = lote.items.map((l) => {
         const esTerceros = esCuentaDeTerceros(l);
         const precioBase = round2(l.precioMonedaBase);
@@ -1300,8 +1314,8 @@ export default function FacturacionClinica() {
         fechaVenta: new Date().toISOString(),
         fechaVencimiento: (esCredito || esMixto) ? new Date(Date.now() + 15 * 86400000).toISOString() : null,
         tipoMoneda: 'USD',
-        tasaDia: num(tasa),
-        tasaDeCambio: num(tasa),
+        tasaDia: tasaEfectiva,
+        tasaDeCambio: tasaEfectiva,
         metodoPago: metodoPagoLote,
         isAnulada: false,
         numeroControl: controlAsignado,
@@ -1330,6 +1344,10 @@ export default function FacturacionClinica() {
         montoInicialCasheaUSD: esCashea ? (sinInicialCashea ? 0 : inicialNetoFacturaUSD) : 0,
         montoFinanciadoCasheaUSD: esCashea ? (sinInicialCashea ? lote.totalBase : financiadoLoteUSD) : 0,
         exonerarIgtf: Boolean(exonerarIgtf),
+        notaCreditoReemplazoId: notaCreditoReemplazo?.ventaId || null,
+        usarTasaHistoricaOrigen: Boolean(notaCreditoReemplazo && usarTasaHistoricaOrigen),
+        usernameSupervisor: (notaCreditoReemplazo && usarTasaHistoricaOrigen && usernameSupTasa.trim()) ? usernameSupTasa.trim() : null,
+        claveSupervisor: (notaCreditoReemplazo && usarTasaHistoricaOrigen && claveSupTasa) ? claveSupTasa : null,
         aplicacionesAnticipo: sinInicialCashea ? [] : aplicacionesLote,
         pagos: sinInicialCashea ? [] : pagosLote,
         detalles: detallesPayload
@@ -1361,7 +1379,7 @@ export default function FacturacionClinica() {
         medicoTratanteNombre,
         cartaAval,
         cliente: clienteSeleccionado,
-        tasaDeCambio: num(tasa),
+        tasaDeCambio: tasaEfectiva,
         esCredito,
         esMixto,
         esCashea,
@@ -1403,6 +1421,10 @@ export default function FacturacionClinica() {
       setNumeroOrdenCashea('');
       setCasheaSinInicial(false);
       setExonerarIgtf(false);
+      setNotaCreditoReemplazo(null);
+      setUsarTasaHistoricaOrigen(false);
+      setUsernameSupTasa('');
+      setClaveSupTasa('');
       setPedidoActivoId(null);
       setFinanciadorTipo('PACIENTE');
       setCondicion('contado');
@@ -1650,6 +1672,32 @@ export default function FacturacionClinica() {
         </div>
       </div>
 
+      <BannerRefacturacionNC
+        notaCredito={notaCreditoReemplazo}
+        tasaDia={tasa}
+        usarTasaHistorica={usarTasaHistoricaOrigen}
+        onChangeUsarTasaHistorica={(flag) => {
+          setUsarTasaHistoricaOrigen(flag);
+          if (notaCreditoReemplazo && !esMetodoUSD(notaCreditoReemplazo.metodoPago) && pagosLista.length === 1) {
+            const nuevaTasa = flag ? num(notaCreditoReemplazo.tasaOrigen) : num(tasa);
+            if (nuevaTasa > 0) {
+              setPagosLista([crearFilaPago(notaCreditoReemplazo.metodoPago, String(round2(notaCreditoReemplazo.montoUSD * nuevaTasa)))]);
+            }
+          }
+        }}
+        esSupervisor={esSupervisor}
+        usernameSupervisor={usernameSupTasa}
+        onChangeUsernameSupervisor={setUsernameSupTasa}
+        claveSupervisor={claveSupTasa}
+        onChangeClaveSupervisor={setClaveSupTasa}
+        onDesvincular={() => {
+          setNotaCreditoReemplazo(null);
+          setUsarTasaHistoricaOrigen(false);
+          setUsernameSupTasa('');
+          setClaveSupTasa('');
+        }}
+      />
+
       {/* CABECERA CLINICA COMPACTA (2 FILAS / COLAPSABLE) */}
       <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: cabeceraColapsada ? '7px 12px' : '9px 12px', marginBottom: '10px' }}>
         {cabeceraColapsada ? (
@@ -1835,7 +1883,7 @@ export default function FacturacionClinica() {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
                         <span style={{ fontWeight: 'bold', fontVariantNumeric: 'tabular-nums' }}>
-                          ${fmt2(p.precioMonedaBase)} <span style={{ color: C.mute, fontWeight: 'normal', fontSize: '0.71rem' }}>/ {fmtBs(p.precioMonedaBase * num(tasa))} Bs</span>
+                          ${fmt2(p.precioMonedaBase)} <span style={{ color: C.mute, fontWeight: 'normal', fontSize: '0.71rem' }}>/ {fmtBs(p.precioMonedaBase * tasaEfectiva)} Bs</span>
                         </span>
                         <span style={{ fontSize: '0.67rem', background: badge[1] + '22', color: badge[1], padding: '1px 6px', borderRadius: '4px', fontWeight: 'bold', minWidth: '82px', textAlign: 'center' }}>{badge[0]}</span>
                       </div>
@@ -1951,7 +1999,7 @@ export default function FacturacionClinica() {
                         </td>
                         <td style={{ padding: '5px 8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                           <div style={{ fontWeight: 'bold' }}>${fmt2(totalLineaUsd)}</div>
-                          <div style={{ fontSize: '0.68rem', color: C.mute }}>{fmtBs(totalLineaUsd * num(tasa))} Bs</div>
+                          <div style={{ fontSize: '0.68rem', color: C.mute }}>{fmtBs(totalLineaUsd * tasaEfectiva)} Bs</div>
                         </td>
                         <td style={{ padding: '5px', textAlign: 'center' }}><button onClick={() => quitarLinea(l.uid)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer', fontSize: '0.95rem' }}>✕</button></td>
                       </tr>
@@ -2144,11 +2192,11 @@ export default function FacturacionClinica() {
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: C.verde }}>
                   <span>Inicial neta factura hoy (pagos + ant.):</span>
-                  <b>${fmt2((esCashea && casheaSinInicial) ? 0 : pagadoNetoFacturaUSD)} ({fmtBs(((esCashea && casheaSinInicial) ? 0 : pagadoNetoFacturaUSD) * num(tasa))} Bs)</b>
+                  <b>${fmt2((esCashea && casheaSinInicial) ? 0 : pagadoNetoFacturaUSD)} ({fmtBs(((esCashea && casheaSinInicial) ? 0 : pagadoNetoFacturaUSD) * tasaEfectiva)} Bs)</b>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: C.morado }}>
                   <span>Saldo enviado a CxC ({financiadorTipo}):</span>
-                  <b>${fmt2((esCashea && casheaSinInicial) ? totalBase : saldoFinanciadoMixtoUSD)} ({fmtBs(((esCashea && casheaSinInicial) ? totalBase : saldoFinanciadoMixtoUSD) * num(tasa))} Bs)</b>
+                  <b>${fmt2((esCashea && casheaSinInicial) ? totalBase : saldoFinanciadoMixtoUSD)} ({fmtBs(((esCashea && casheaSinInicial) ? totalBase : saldoFinanciadoMixtoUSD) * tasaEfectiva)} Bs)</b>
                 </div>
               </div>
             )}
@@ -2199,9 +2247,9 @@ export default function FacturacionClinica() {
                         )}
                       </div>
 
-                      {montoVal > 0 && num(tasa) > 0 && (
+                      {montoVal > 0 && tasaEfectiva > 0 && (
                         <div style={{ textAlign: 'right', fontSize: '0.68rem', color: C.azul }}>
-                          {esUsd ? `≈ ${fmtBs(montoVal * num(tasa))} Bs.` : `≈ $${fmt2(montoVal / num(tasa))} USD`}
+                          {esUsd ? `≈ ${fmtBs(montoVal * tasaEfectiva)} Bs.` : `≈ $${fmt2(montoVal / tasaEfectiva)} USD`}
                         </div>
                       )}
 
@@ -2241,7 +2289,7 @@ export default function FacturacionClinica() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.73rem', marginTop: '3px', padding: '3px 2px', borderTop: '1px solid ' + C.border }}>
                   <span style={{ color: C.mute }}>Total aplicado + recibido:</span>
                   <b style={{ color: totalPagadoBase >= totalAPagarUSD - 0.005 ? C.verde : C.ambar }}>
-                    ${fmt2(totalPagadoBase)} USD ({fmtBs(totalPagadoBase * num(tasa))} Bs.)
+                    ${fmt2(totalPagadoBase)} USD ({fmtBs(totalPagadoBase * tasaEfectiva)} Bs.)
                   </b>
                 </div>
 
@@ -2303,7 +2351,7 @@ export default function FacturacionClinica() {
                   <b>Emitir Factura Resumida + Anexo No Fiscal</b> (Opción A · SNAT 0071)
                   {emisionResumida && carrito.length > 0 && (
                     <span style={{ display: 'block', fontSize: '0.67rem', color: C.azul }}>
-                      Resumen fiscal: {agruparLineasResumenClinico(carrito, categoriaDe, num(tasa)).length} línea(s) vs {carrito.length} ítems en Anexo
+                      Resumen fiscal: {agruparLineasResumenClinico(carrito, categoriaDe, tasaEfectiva).length} línea(s) vs {carrito.length} ítems en Anexo
                     </span>
                   )}
                 </span>
@@ -2947,6 +2995,33 @@ export default function FacturacionClinica() {
               setControlConfirmado(false);
             }
             setModalNotaAjuste(null);
+            if (res?.tipo === 'REFACTURAR_NC') {
+              const refact = construirRefacturacionDesdeNC({
+                nuevaNota: res.nuevaNota,
+                saldos: res.saldos,
+                metodoPagoDevolucion: res.metodoPagoDevolucion,
+                productos,
+                clientes,
+                tasaHoy: num(tasa)
+              });
+              setNotaCreditoReemplazo(refact.notaCredito);
+              setUsarTasaHistoricaOrigen(false);
+              setUsernameSupTasa('');
+              setClaveSupTasa('');
+              setClienteFiscal(refact.clienteObj);
+              if (res.saldos?.paciente || refact.clienteObj) {
+                setPaciente(res.saldos?.paciente || refact.clienteObj?.nombre || '');
+                setCedulaHistoria(res.saldos?.cedulaHistoria || refact.clienteObj?.numeroHistoriaClinica || refact.clienteObj?.rif || '');
+              }
+              setCarrito(refact.lineasCarrito);
+              setPagosLista(refact.pagosIniciales);
+              setCondicion('contado');
+              setFinanciadorTipo('PACIENTE');
+              setCasheaSinInicial(false);
+              setPedidoActivoId(null);
+              setMostrarHistorial(false);
+              return;
+            }
             await abrirHistorialPOS();
           }}
         />

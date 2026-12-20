@@ -6,6 +6,17 @@ export const num = (v) => {
 };
 
 export const round2 = (v) => Math.round(num(v) * 100) / 100;
+
+const fechaVenStr = (val) => {
+  const d = val ? new Date(val) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/Caracas' });
+};
+
+export const esFechaAnteriorAVen = (fechaOrigen) => {
+  if (!fechaOrigen) return false;
+  return fechaVenStr(fechaOrigen) !== fechaVenStr(Date.now());
+};
 export const fmt2 = (v) => num(v).toFixed(2);
 export const fmtBs = (v) =>
   new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v));
@@ -390,4 +401,87 @@ export const rastrearCorreoDigital = async ({ API_URL, headers, empresaId, venta
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.message || `Error consultando rastreo (HTTP ${res.status}).`);
   return data;
+};
+
+export const construirRefacturacionDesdeNC = ({
+  nuevaNota,
+  saldos,
+  metodoPagoDevolucion,
+  productos = [],
+  clientes = [],
+  tasaHoy = 1
+}) => {
+  const notaId = nuevaNota?.ventaId ?? nuevaNota?.id ?? null;
+  const clienteIdTarget = saldos?.clienteId ?? nuevaNota?.clienteId;
+  const clienteObj = clientes.find((c) => Number(c.id) === Number(clienteIdTarget)) || null;
+
+  const rawDets = Array.isArray(nuevaNota?.detalles)
+    ? nuevaNota.detalles
+    : (nuevaNota?.detalles?.$values || []);
+  const fuenteDets = rawDets.length > 0 ? rawDets : (saldos?.detalles || []);
+
+  const lineasCarrito = fuenteDets
+    .filter((d) => num(d.cantidad ?? d.cantidadFacturada) > 0)
+    .map((d) => {
+      const catProd = productos.find((p) =>
+        (d.idProductoUnidad && Number(p.idProductoUnidad) === Number(d.idProductoUnidad))
+        || (d.codigoProd && String(p.codigoProd).trim().toUpperCase() === String(d.codigoProd).trim().toUpperCase())
+      ) || {};
+      const cant = round2(num(d.cantidad ?? d.cantidadFacturada ?? 1));
+      const pUsd = round2(num(d.precioUnitarioMonedaBase ?? d.precioUnitarioUSD ?? catProd.precioMonedaBase));
+      return {
+        uid: nuevoUid(),
+        idProductoUnidad: d.idProductoUnidad ?? catProd.idProductoUnidad ?? null,
+        codigoProd: d.codigoProd ?? catProd.codigoProd ?? '',
+        descripcion: d.descripcionSnapshot ?? d.descripcion ?? catProd.descripcion ?? d.codigoProd ?? 'Ítem',
+        unidad: d.nombreUnidad ?? catProd.unidad ?? 'UNIDAD',
+        esServicio: Boolean(catProd.esServicio),
+        conceptoOperacionalId: d.conceptoOperacionalId ?? catProd.conceptoOperacionalId ?? null,
+        naturalezaItem: d.naturalezaItem ?? catProd.naturalezaItem ?? 'PRODUCTO',
+        idCategoria: catProd.idCategoria ?? null,
+        categoriaId: catProd.categoriaId ?? catProd.idCategoria ?? null,
+        categoriaNombre: catProd.categoriaNombre ?? null,
+        modoImpresionFiscal: catProd.modoImpresionFiscal ?? null,
+        etiquetaFiscalResumen: catProd.etiquetaFiscalResumen ?? null,
+        categoriaPadreFiscalId: catProd.categoriaPadreFiscalId ?? null,
+        categoriaPadreNombre: catProd.categoriaPadreNombre ?? null,
+        categoriaPadreEtiqueta: catProd.categoriaPadreEtiqueta ?? null,
+        categoriaFiscalClinica: d.categoriaFiscalClinica ?? catProd.categoriaFiscalClinica ?? null,
+        esInsumoDescartable: Boolean(d.esInsumoDescartable ?? catProd.esInsumoDescartable),
+        costoServicioBase: num(catProd.costoServicioBase),
+        porcentajeMargen: num(catProd.porcentajeMargen),
+        precioMonedaBase: pUsd,
+        precioTexto: pUsd > 0 ? String(pUsd) : '',
+        porcentajeIva: num(d.tasaIVA ?? catProd.porcentajeIva),
+        cantidad: cant,
+        cantidadTexto: String(cant),
+        medicoId: d.medicoId ?? '',
+        medicoNombre: d.medicoNombre ?? '',
+        medicoRif: d.medicoRif ?? '',
+        porcentajeComisionClinica: num(d.porcentajeComisionClinica)
+      };
+    });
+
+  const metodo = metodoPagoDevolucion || saldos?.metodosPagoOriginales?.[0]?.metodoPago || 'EFECTIVO_USD';
+  const montoUSD = round2(num(nuevaNota?.totalMonedaBase ?? saldos?.totalMonedaBase));
+  const montoVES = round2(num(nuevaNota?.totalMonedaExt ?? saldos?.totalMonedaExt));
+  const tasaOrig = num(saldos?.tasaDeCambio ?? nuevaNota?.tasaDeCambio);
+  const montoInicialPago = esMetodoUSD(metodo)
+    ? montoUSD
+    : round2(montoUSD * (num(tasaHoy) > 0 ? num(tasaHoy) : tasaOrig));
+
+  return {
+    notaCredito: {
+      ventaId: notaId,
+      numeroFactura: nuevaNota?.numeroFactura || '',
+      montoUSD,
+      montoVES,
+      tasaOrigen: tasaOrig,
+      fechaOrigen: saldos?.fechaVenta || nuevaNota?.fechaVenta || null,
+      metodoPago: metodo
+    },
+    clienteObj,
+    lineasCarrito,
+    pagosIniciales: [crearFilaPago(metodo, montoInicialPago > 0 ? String(montoInicialPago) : '')]
+  };
 };
