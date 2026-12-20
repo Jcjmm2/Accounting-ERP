@@ -345,7 +345,7 @@ export default function ModalNotasYAnulacion({
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.78)', zIndex: 110, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '14px' }}>
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.78)', zIndex: 1050, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '14px' }}>
       <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '18px', width: '920px', maxWidth: '100%', maxHeight: '92vh', overflowY: 'auto', color: C.text }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid ' + C.border, paddingBottom: '10px', marginBottom: '12px' }}>
           <h3 style={{ margin: 0, color: modo === 'ANULAR_FISICA' ? C.rojo : (modo === 'NC' ? C.ambar : C.azul) }}>
