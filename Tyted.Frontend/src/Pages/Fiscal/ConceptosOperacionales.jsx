@@ -36,7 +36,8 @@ const CLAVES_SISTEMA = [
   { clave: 'COMPRAS', etiqueta: 'COMPRAS — Compras (Debe en compras de mercancía)' },
   { clave: 'GASTOS', etiqueta: 'GASTOS — Gastos (Debe en gastos y compras de servicio)' },
   { clave: 'PROVEEDORES', etiqueta: 'PROVEEDORES — Proveedores (Haber en compras a crédito)' },
-  { clave: 'IVA_RETENIDO_CLIENTES', etiqueta: 'IVA_RETENIDO_CLIENTES — IVA Retenido por Clientes / Anticipo IVA Retenido (Activo 1.1.x)' }
+  { clave: 'IVA_RETENIDO_CLIENTES', etiqueta: 'IVA_RETENIDO_CLIENTES — IVA Retenido por Clientes / Anticipo IVA Retenido (Activo 1.1.x)' },
+  { clave: 'IGTF_POR_PAGAR', etiqueta: 'IGTF_POR_PAGAR — IGTF Percibido por Enterar 3% (Pasivo 2.1.x)' }
 ];
 
 const inputChico = {

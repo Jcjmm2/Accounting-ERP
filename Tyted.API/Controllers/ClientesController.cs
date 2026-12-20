@@ -59,6 +59,11 @@ namespace Tyted.API.Controllers
 
             cliente.Nombre = IdentificacionFiscalHelper.NormalizarTextoMaestro(cliente.Nombre);
             cliente.Direccion = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(cliente.Direccion);
+            if (cliente.Direccion?.Length > 255) cliente.Direccion = cliente.Direccion[..255];
+            cliente.Email = string.IsNullOrWhiteSpace(cliente.Email) ? null : cliente.Email.Trim();
+            cliente.Telefono = string.IsNullOrWhiteSpace(cliente.Telefono) ? null : cliente.Telefono.Trim();
+            cliente.Pais = string.IsNullOrWhiteSpace(cliente.Pais) ? "VE" : cliente.Pais.Trim().ToUpperInvariant();
+            if (cliente.Pais.Length > 2) cliente.Pais = cliente.Pais[..2];
 
             if (string.IsNullOrWhiteSpace(cliente.Nombre))
                 return BadRequest(new { message = "El nombre o razón social es obligatorio." });
@@ -136,8 +141,14 @@ namespace Tyted.API.Controllers
             if (!string.IsNullOrWhiteSpace(cliente.Nombre))
                 existente.Nombre = IdentificacionFiscalHelper.NormalizarTextoMaestro(cliente.Nombre);
             existente.Direccion = IdentificacionFiscalHelper.NormalizarTextoMaestroNullable(cliente.Direccion);
-            existente.Telefono = cliente.Telefono?.Trim();
-            existente.Email = cliente.Email?.Trim();
+            if (existente.Direccion?.Length > 255) existente.Direccion = existente.Direccion[..255];
+            existente.Telefono = string.IsNullOrWhiteSpace(cliente.Telefono) ? null : cliente.Telefono.Trim();
+            existente.Email = string.IsNullOrWhiteSpace(cliente.Email) ? null : cliente.Email.Trim();
+            if (!string.IsNullOrWhiteSpace(cliente.Pais))
+            {
+                var p = cliente.Pais.Trim().ToUpperInvariant();
+                existente.Pais = p.Length > 2 ? p[..2] : p;
+            }
             existente.PermitirCredito = cliente.PermitirCredito;
             existente.LimiteCreditoUSD = cliente.LimiteCreditoUSD;
 

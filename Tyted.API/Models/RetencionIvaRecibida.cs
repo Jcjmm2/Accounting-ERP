@@ -76,6 +76,18 @@ namespace Tyted.API.Models
         [StringLength(500)]
         public string? MotivoAnulacion { get; set; }
 
+        // --- TRAZABILIDAD IMPRENTA DIGITAL (TFHKA /api/AplicarRetencion) ---
+        public bool SincronizadoImprentaDigital { get; set; } = false;
+
+        /// <summary>NO_APLICA | SINCRONIZADA | ERROR | ELIMINADA</summary>
+        [StringLength(30)]
+        public string? EstadoImprentaDigital { get; set; }
+
+        [StringLength(500)]
+        public string? MensajeImprentaDigital { get; set; }
+
+        public DateTime? FechaSincronizacionDigitalUtc { get; set; }
+
         public List<RetencionIvaRecibidaDetalle> Detalles { get; set; } = new();
     }
 

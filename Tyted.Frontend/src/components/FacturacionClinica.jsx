@@ -16,11 +16,28 @@ import {
   imprimirFacturaClinica,
   obtenerYImprimirDocumentoClinico
 } from '../Utils/impresionClinica';
-
-const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
-const round2 = (v) => Math.round(num(v) * 100) / 100;
-const fmt2 = (v) => num(v).toFixed(2);
-const fmtBs = (v) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v));
+import {
+  num,
+  round2,
+  fmt2,
+  fmtBs,
+  METODOS_LISTA,
+  infoMetodo,
+  esMetodoUSD,
+  crearFilaPago,
+  nuevoUid,
+  incrementarControl,
+  calcularTotalesLote,
+  validarClienteParaEmisionDigital,
+  crearAsignadorPagosLote,
+  badgeEstadoDigital,
+  abrirPdfDigitalOficial,
+  reintentarTimbradoDigital,
+  enviarCorreoDigital,
+  rastrearCorreoDigital,
+  esContribuyenteEspecial,
+  calcularIgtf
+} from '../Utils/posCore';
 
 const C = {
   bg: '#0b1220', panel: '#1e293b', panel2: '#0f172a', border: '#334155',
@@ -39,42 +56,13 @@ const bEstilo = (bg) => ({
   padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem'
 });
 
-const METODOS_LISTA = [
-  { codigo: 'EFECTIVO_USD', label: 'Efectivo USD ($)', moneda: 'USD', requiereBanco: false, requiereRef: false },
-  { codigo: 'EFECTIVO_VES', label: 'Efectivo Bs.', moneda: 'VES', requiereBanco: false, requiereRef: false },
-  { codigo: 'TRANSFERENCIA', label: 'Transferencia Bancaria (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: true },
-  { codigo: 'PAGO_MOVIL', label: 'Pago Móvil (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: true },
-  { codigo: 'PUNTO_VENTA', label: 'Punto de Venta (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: false },
-  { codigo: 'ZELLE', label: 'Zelle (USD $)', moneda: 'USD', requiereBanco: true, requiereRef: true }
-];
-const infoMetodo = (cod) => METODOS_LISTA.find((m) => m.codigo === cod) || METODOS_LISTA[0];
-const esMetodoUSD = (cod) => infoMetodo(cod).moneda === 'USD';
-const crearFilaPago = (metodoPago = 'EFECTIVO_USD', monto = '') => ({
-  uid: nuevoUid(),
-  metodoPago,
-  monto,
-  cuentaBancariaId: '',
-  referencia: ''
-});
 const esClienteEventual = (c) => (c ? esClienteEventualDoc(c.rif, c.nombre) : false);
 
 // RIF de persona JURÍDICA (J-/G-) vs persona natural (V-/E-/P-).
 const esJuridico = (rif) => /^[JG]/.test(String(rif || '').trim().toUpperCase());
 
-const nuevoUid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
-
 // Capacidad física calibrada para Forma Libre de Clínica Cacer (entre membrete superior y pie de imprenta)
 const CAPACIDAD_LINEAS_FORMA_LIBRE = 24;
-
-// Incrementa un N° de Control con formato "00-016160" -> "00-016161" preservando ceros a la izquierda
-const incrementarControl = (controlBase, offset) => {
-  const limpio = String(controlBase || '').trim();
-  const match = limpio.match(/^(.*?)(\d+)$/);
-  if (!match) return limpio ? `${limpio}-${offset + 1}` : '';
-  const [, prefijo, digitos] = match;
-  const siguiente = String(Number(digitos) + offset).padStart(digitos.length, '0');
-  return `${prefijo}${siguiente}`;
-};
 
 // Calcula el peso visual de líneas en Forma Libre para alertar desbordamiento de 1 hoja
 const calcularPesoLineasFormaLibre = (itemsCarrito, categoriaDeFn, tasaVal, resumida = false) => {
@@ -118,37 +106,6 @@ const particionarCarritoEnFacturas = (itemsCarrito, categoriaDeFn, tasaVal) => {
   const ordenados = [...itemsCarrito].sort((a, b) => (ordenCat[categoriaDeFn(a)] || 9) - (ordenCat[categoriaDeFn(b)] || 9));
   return [calcularTotalesLote(ordenados, categoriaDeFn, tasaVal)];
 };
-
-const calcularTotalesLote = (items, categoriaDeFn, tasaVal) => {
-  const subExento = round2(items.filter((l) => num(l.porcentajeIva) <= 0).reduce((a, l) => a + round2(l.precioMonedaBase * l.cantidad), 0));
-  const baseGrav = round2(items.filter((l) => num(l.porcentajeIva) > 0).reduce((a, l) => a + round2(l.precioMonedaBase * l.cantidad), 0));
-  const subBase = round2(subExento + baseGrav);
-  const ivaB = round2(items.reduce((a, l) => a + round2(round2(l.precioMonedaBase * l.cantidad) * (num(l.porcentajeIva) / 100)), 0));
-  const totBase = round2(subBase + ivaB);
-  const subtotalExentoBs = round2(items
-    .filter((l) => num(l.porcentajeIva) <= 0)
-    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * tasaVal) * l.cantidad), 0));
-  const baseGravadaBs = round2(items
-    .filter((l) => num(l.porcentajeIva) > 0)
-    .reduce((sum, l) => sum + round2(round2(l.precioMonedaBase * tasaVal) * l.cantidad), 0));
-  const subtotalExt = round2(subtotalExentoBs + baseGravadaBs);
-  const ivaExt = round2(baseGravadaBs * 0.16);
-
-  return {
-    items,
-    contieneTerceros: items.some((l) => categoriaDeFn(l) === 'honorario'),
-    subtotalExento: subExento,
-    baseGravada: baseGrav,
-    subtotalBase: subBase,
-    ivaBase: ivaB,
-    totalBase: totBase,
-    subtotalExentoExt: subtotalExentoBs,
-    baseGravadaExt: baseGravadaBs,
-    subtotalExt,
-    ivaExt,
-    totalExt: round2(subtotalExt + ivaExt)
-  };
-};
 const PESTANAS = [
   { id: 'todos', label: 'Todos' },
   { id: 'servicios', label: '🩺 Servicios' },
@@ -191,7 +148,7 @@ export default function FacturacionClinica() {
 
   // --- alta de cliente (pagador/aseguradora) ---
   const [modalCliente, setModalCliente] = useState(false);
-  const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '', tipoIdentificacion: 'RIF', direccion: '', telefono: '' });
+  const [clienteNuevo, setClienteNuevo] = useState({ nombre: '', rif: '', tipoIdentificacion: 'RIF', direccion: '', telefono: '', email: '' });
   const [guardandoCliente, setGuardandoCliente] = useState(false);
 
   // --- alta de paciente (módulo clínico) ---
@@ -231,6 +188,7 @@ export default function FacturacionClinica() {
   const [planCasheaId, setPlanCasheaId] = useState('');
   const [numeroOrdenCashea, setNumeroOrdenCashea] = useState('');
   const [casheaSinInicial, setCasheaSinInicial] = useState(false);
+  const [exonerarIgtf, setExonerarIgtf] = useState(false);
   const [pagosLista, setPagosLista] = useState(() => [crearFilaPago('EFECTIVO_USD', '')]);
   const [cuentaCajaId, setCuentaCajaId] = useState('');
 
@@ -609,8 +567,20 @@ export default function FacturacionClinica() {
   const pctInicialCashea = planCasheaSel ? num(planCasheaSel.porcentajeInicial) : 40;
   const esMixto = condicion === 'mixto';
   const esCashea = esMixto && financiadorTipo === 'CASHEA';
+  const igtfResumen = calcularIgtf({
+    tipoContribuyente: empresaActiva?.tipoContribuyente,
+    exonerarIgtf,
+    totalConIvaUSD: totalBase,
+    totalConIvaBs: totalExt,
+    tasa: num(tasa),
+    pagos: (condicion === 'credito' || (esCashea && casheaSinInicial)) ? [] : pagosActivos,
+    anticiposUSD: totalAnticiposBase
+  });
+  const totalAPagarUSD = igtfResumen.totalAPagarUSD;
+  const totalAPagarBs = igtfResumen.totalAPagarBs;
+  const pagadoNetoFacturaUSD = round2(Math.max(0, totalPagadoBase - igtfResumen.montoIgtfUSD));
   const montoInicialSugeridoCasheaUSD = round2(totalBase * (pctInicialCashea / 100));
-  const saldoFinanciadoMixtoUSD = esMixto ? round2(Math.max(0, totalBase - totalPagadoBase)) : 0;
+  const saldoFinanciadoMixtoUSD = esMixto ? round2(Math.max(0, totalBase - pagadoNetoFacturaUSD)) : 0;
 
   useEffect(() => {
     let activo = true;
@@ -679,6 +649,7 @@ export default function FacturacionClinica() {
     const nombre = normalizarMayusculas(clienteNuevo.nombre);
     const direccion = normalizarMayusculas(clienteNuevo.direccion);
     const telefono = clienteNuevo.telefono.trim();
+    const email = String(clienteNuevo.email || '').trim();
     if (!nombre) { alert('Indique nombre/razón social del cliente.'); return; }
     const partesDoc = descomponerDocumento(clienteNuevo.rif, clienteNuevo.tipoIdentificacion, true);
     const validDoc = validarDocumentoFiscal({ ...partesDoc, exigirRif: false, permitirClienteEventual: true });
@@ -690,7 +661,7 @@ export default function FacturacionClinica() {
     try {
       const r = await fetch(API_URL + '/Clientes', {
         method: 'POST', headers: headers(),
-        body: JSON.stringify({ nombre, rif, tipoIdentificacion, direccion, telefono, empresaId, esPaciente: esNatural })
+        body: JSON.stringify({ nombre, rif, tipoIdentificacion, direccion, telefono, email: email || null, empresaId, esPaciente: esNatural })
       });
       if (!r.ok) {
         const t = await r.text();
@@ -702,9 +673,9 @@ export default function FacturacionClinica() {
       const nuevo = await r.json();
       setClientes((prev) => [...prev, nuevo]);
       if (esNatural) setPacientes((prev) => [...prev, nuevo]);
-      setClienteFiscal({ id: nuevo.id, rif: nuevo.rif, tipoIdentificacion: nuevo.tipoIdentificacion, nombre: nuevo.nombre, direccion: nuevo.direccion, telefono: nuevo.telefono });
+      setClienteFiscal({ id: nuevo.id, rif: nuevo.rif, tipoIdentificacion: nuevo.tipoIdentificacion, nombre: nuevo.nombre, direccion: nuevo.direccion, telefono: nuevo.telefono, email: nuevo.email });
       setModalCliente(false);
-      setClienteNuevo({ nombre: '', rif: '', tipoIdentificacion: 'RIF', direccion: '', telefono: '' });
+      setClienteNuevo({ nombre: '', rif: '', tipoIdentificacion: 'RIF', direccion: '', telefono: '', email: '' });
     } catch { alert('Error de conexión al crear el cliente.'); }
     finally { setGuardandoCliente(false); }
   };
@@ -1157,20 +1128,26 @@ export default function FacturacionClinica() {
       alert('Para Crédito o Modo Mixto debe seleccionar un paciente/cliente fiscal registrado (no Cliente Eventual).');
       return;
     }
+    if (modoEmision === 'DIGITAL') {
+      const errDigital = validarClienteParaEmisionDigital(clienteSeleccionado);
+      if (errDigital) { alert(errDigital); return; }
+    }
     if (esCashea && !numeroOrdenCashea.trim()) {
       alert('Ingrese el N° de Orden Cashea para vincular la cesión de cartera.');
       return;
     }
-    if (condicion === 'contado' && totalPagadoBase < totalBase - 0.005) {
-      alert('Pago insuficiente para facturar de contado.');
+    if (condicion === 'contado' && totalPagadoBase < totalAPagarUSD - 0.005) {
+      alert(igtfResumen.montoIgtfUSD > 0
+        ? `Pago insuficiente para facturar de contado. Incluyendo IGTF (3%), el total a pagar es $${fmt2(totalAPagarUSD)} USD.`
+        : 'Pago insuficiente para facturar de contado.');
       return;
     }
     if (esMixto) {
-      if (!esCashea && totalPagadoBase <= 0.005) {
-        alert('En modo Mixto debe cobrar una cuota inicial o aplicar un anticipo mayor a 0.');
+      if (!esCashea && pagadoNetoFacturaUSD <= 0.005) {
+        alert('En modo Mixto debe cobrar una cuota inicial neta o aplicar un anticipo mayor a 0.');
         return;
       }
-      if (totalBase - totalPagadoBase <= 0.005) {
+      if (totalBase - pagadoNetoFacturaUSD <= 0.005) {
         alert('El monto recibido ya cubre el 100% de la factura. Cambie a Contado.');
         return;
       }
@@ -1238,71 +1215,10 @@ export default function FacturacionClinica() {
       }
     }
 
-    // Bolsas de anticipos y pagos disponibles en USD equivalente para repartir entre facturas.
-    const bolsaAnticipos = anticiposAplicados
-      .filter((a) => num(a.montoUSD) > 0)
-      .map((a) => ({
-        anticipoPacienteId: a.anticipoPacienteId,
-        disponibleUsd: round2(a.montoUSD),
-        disponibleVes: round2(a.montoVES),
-        tasaDeCambio: a.tasaDeCambio || num(tasa)
-      }));
-
-    const bolsaPagos = pagosActivos.map((p) => {
-      const esDolar = esMetodoUSD(p.metodoPago);
-      const val = num(p.monto);
-      const disponibleUsd = esDolar ? round2(val) : round2(val / num(tasa));
-      return {
-        metodoPago: p.metodoPago,
-        esDolar,
-        disponibleUsd,
-        cuentaBancariaId: p.cuentaBancariaId ? Number(p.cuentaBancariaId) : null,
-        referencia: String(p.referencia || '').trim() || null
-      };
-    });
-
-    const emitirAsignacionLote = (montoObjetivoUsd) => {
-      let restante = round2(montoObjetivoUsd);
-      const apps = [];
-      for (const a of bolsaAnticipos) {
-        if (restante <= 0.004) break;
-        if (a.disponibleUsd <= 0.004) continue;
-        const tomarUsd = round2(Math.min(restante, a.disponibleUsd));
-        const tomarVes = Math.abs(tomarUsd - a.disponibleUsd) <= 0.005
-          ? a.disponibleVes
-          : round2(a.disponibleVes * (tomarUsd / a.disponibleUsd));
-        a.disponibleUsd = round2(a.disponibleUsd - tomarUsd);
-        a.disponibleVes = round2(Math.max(0, a.disponibleVes - tomarVes));
-        restante = round2(restante - tomarUsd);
-        apps.push({
-          anticipoPacienteId: a.anticipoPacienteId,
-          montoUSD: tomarUsd,
-          montoVES: tomarVes
-        });
-      }
-
-      const asignados = [];
-      for (const b of bolsaPagos) {
-        if (restante <= 0.004) break;
-        if (b.disponibleUsd <= 0.004) continue;
-        const tomarUsd = round2(Math.min(restante, b.disponibleUsd));
-        b.disponibleUsd = round2(b.disponibleUsd - tomarUsd);
-        restante = round2(restante - tomarUsd);
-        asignados.push({
-          metodoPago: b.metodoPago,
-          montoMonedaBase: tomarUsd,
-          montoMonedaExt: round2(tomarUsd * num(tasa)),
-          tasaDeCambio: b.esDolar ? 1 : num(tasa),
-          cuentaBancariaId: b.cuentaBancariaId,
-          referencia: b.referencia
-        });
-      }
-      return { apps, asignados };
-    };
+    const emitirAsignacionLote = crearAsignadorPagosLote(pagosActivos, anticiposAplicados, num(tasa));
 
     setEnviando(true);
     const facturasEmitidas = [];
-    const ratioMixto = (esMixto && !sinInicialCashea && totalBase > 0) ? Math.min(1, totalPagadoBase / totalBase) : (sinInicialCashea ? 0 : 1);
 
     try {
       const lote = facturasPlanificadas[0];
@@ -1310,7 +1226,7 @@ export default function FacturacionClinica() {
 
       const inicialObjetivoLote = (esCredito || sinInicialCashea)
         ? 0
-        : (esMixto ? round2(lote.totalBase * ratioMixto) : lote.totalBase);
+        : (esMixto ? round2(Math.min(totalAPagarUSD, totalPagadoBase)) : totalAPagarUSD);
       const { apps: aplicacionesLote, asignados: pagosLote } = (esCredito || sinInicialCashea)
         ? { apps: [], asignados: [] }
         : emitirAsignacionLote(inicialObjetivoLote);
@@ -1320,7 +1236,10 @@ export default function FacturacionClinica() {
           pagosLote.reduce((s, x) => s + num(x.montoMonedaBase), 0)
           + aplicacionesLote.reduce((s, x) => s + num(x.montoUSD), 0)
         );
-      const financiadoLoteUSD = esMixto ? round2(Math.max(0, lote.totalBase - inicialRealLoteUSD)) : 0;
+      const inicialNetoFacturaUSD = sinInicialCashea
+        ? 0
+        : round2(Math.max(0, inicialRealLoteUSD - igtfResumen.montoIgtfUSD));
+      const financiadoLoteUSD = esMixto ? round2(Math.max(0, lote.totalBase - inicialNetoFacturaUSD)) : 0;
       const metodosLote = pagosLote.map((p) => p.metodoPago);
       const metodoPagoLote = esCredito
         ? 'CREDITO'
@@ -1341,7 +1260,8 @@ export default function FacturacionClinica() {
         const totBaseLinea = round2(subBase + ivaBaseLinea);
         const precioUnitarioBs = round2(precioBase * tasaVal);
         const subtotalLineaBs = round2(precioUnitarioBs * l.cantidad);
-        const ivaLineaBs = num(l.porcentajeIva) > 0 ? round2(subtotalLineaBs * 0.16) : 0;
+        const pctIvaLinea = num(l.porcentajeIva);
+        const ivaLineaBs = pctIvaLinea > 0 ? round2(subtotalLineaBs * (pctIvaLinea / 100)) : 0;
         return {
           codigoProd: l.codigoProd,
           idProductoUnidad: l.idProductoUnidad,
@@ -1391,7 +1311,7 @@ export default function FacturacionClinica() {
         subtotalMonedaBase: lote.subtotalBase,
         ivaMonedaBase: lote.ivaBase,
         subtotalMonedaExt: round2(lote.subtotalExentoExt + lote.baseGravadaExt),
-        ivaMonedaExt: round2(lote.baseGravadaExt * 0.16),
+        ivaMonedaExt: lote.ivaExt,
         pedidoId: pedidoActivoId || null,
         paciente: pacienteFinal || null,
         pacienteId: pacienteFinalId ? Number(pacienteFinalId) : null,
@@ -1407,8 +1327,9 @@ export default function FacturacionClinica() {
         esVentaCashea: esCashea,
         planCasheaId: esCashea && planCasheaSel ? Number(planCasheaSel.id) : null,
         numeroOrdenCashea: numeroOrdenCasheaLote,
-        montoInicialCasheaUSD: esCashea ? (sinInicialCashea ? 0 : inicialRealLoteUSD) : 0,
+        montoInicialCasheaUSD: esCashea ? (sinInicialCashea ? 0 : inicialNetoFacturaUSD) : 0,
         montoFinanciadoCasheaUSD: esCashea ? (sinInicialCashea ? lote.totalBase : financiadoLoteUSD) : 0,
+        exonerarIgtf: Boolean(exonerarIgtf),
         aplicacionesAnticipo: sinInicialCashea ? [] : aplicacionesLote,
         pagos: sinInicialCashea ? [] : pagosLote,
         detalles: detallesPayload
@@ -1419,7 +1340,13 @@ export default function FacturacionClinica() {
       const ventaCreada = await r.json();
       facturasEmitidas.push({
         venta: ventaCreada,
-        lote,
+        lote: {
+          ...lote,
+          baseIgtfUSD: igtfResumen.baseIgtfUSD,
+          baseIgtfBs: igtfResumen.baseIgtfBs,
+          montoIgtfUSD: igtfResumen.montoIgtfUSD,
+          montoIgtfBs: igtfResumen.montoIgtfBs
+        },
         controlAsignado,
         pagosLote,
         aplicacionesLote,
@@ -1442,9 +1369,20 @@ export default function FacturacionClinica() {
         formatoEmision: modoEmision,
         emisionResumida: Boolean(esClinica && emisionResumida)
       };
-      imprimirFacturaClinica(facturasEmitidas, cabImpresion, cuentasBancarias, categoriaDe);
-      if (esClinica && emisionResumida) {
+      const esDigital = String(ventaCreada?.formatoEmision || modoEmision).toUpperCase() === 'DIGITAL';
+      if (esDigital) {
+        const vId = ventaCreada?.ventaId ?? ventaCreada?.id;
+        if (String(ventaCreada?.estadoTimbradoDigital || '').toUpperCase() === 'TIMBRADO' && vId) {
+          abrirPdfDigitalOficial({ API_URL, headers, empresaId, ventaId: vId }).catch((e) => {
+            alert(`Factura timbrada (Control ${ventaCreada?.numeroControl || '—'}), pero no se pudo abrir el PDF oficial automáticamente: ${e?.message || ''}`);
+          });
+        }
         setModalPostEmision({ facturasEmitidas, cab: cabImpresion });
+      } else {
+        imprimirFacturaClinica(facturasEmitidas, cabImpresion, cuentasBancarias, categoriaDe);
+        if (esClinica && emisionResumida) {
+          setModalPostEmision({ facturasEmitidas, cab: cabImpresion });
+        }
       }
 
       // Auto-avanza el N° de control exactamente en +1 para la siguiente operación en caja.
@@ -1464,6 +1402,7 @@ export default function FacturacionClinica() {
       setCuentaCajaId('');
       setNumeroOrdenCashea('');
       setCasheaSinInicial(false);
+      setExonerarIgtf(false);
       setPedidoActivoId(null);
       setFinanciadorTipo('PACIENTE');
       setCondicion('contado');
@@ -1484,6 +1423,80 @@ export default function FacturacionClinica() {
       await obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId, tipo });
     } catch (e) {
       alert(`Error al imprimir ${tipo === 'anexo' ? 'el Anexo No Fiscal' : 'la Factura Fiscal'}: ${e?.message || 'Error de conexión'}`);
+    } finally {
+      setImprimiendoDoc(null);
+    }
+  };
+
+  const reintentarTimbradoSeguro = async (ventaId, desdePostEmision = false) => {
+    if (!ventaId) return;
+    setImprimiendoDoc(`${ventaId}:reintento`);
+    try {
+      const res = await reintentarTimbradoDigital({ API_URL, headers, empresaId, ventaId });
+      if (!res.ok) {
+        alert(res.enDelay30s ? `⏳ ${res.message}` : `❌ ${res.message}`);
+        return;
+      }
+      if (res.estadoTimbrado === 'TIMBRADO') {
+        alert(`✅ Documento timbrado ante TFHKA. N° Control: ${res.numeroControl || '—'}`);
+        abrirPdfDigitalOficial({ API_URL, headers, empresaId, ventaId }).catch(() => {});
+      } else {
+        alert(`⚠️ Estado actual: ${res.estadoTimbrado}. ${res.mensaje || ''}`);
+      }
+      if (desdePostEmision) {
+        setModalPostEmision((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            facturasEmitidas: prev.facturasEmitidas.map((f) => {
+              const fid = f.venta?.id ?? f.venta?.ventaId;
+              if (fid !== ventaId) return f;
+              return {
+                ...f,
+                controlAsignado: res.numeroControl || f.controlAsignado,
+                venta: {
+                  ...f.venta,
+                  numeroControl: res.numeroControl || f.venta?.numeroControl,
+                  estadoTimbradoDigital: res.estadoTimbrado,
+                  mensajeTimbradoDigital: res.mensaje
+                }
+              };
+            })
+          };
+        });
+      }
+      if (mostrarHistorial) await abrirHistorialPOS();
+    } finally {
+      setImprimiendoDoc(null);
+    }
+  };
+
+  const enviarCorreoSeguro = async (ventaObj) => {
+    const vid = ventaObj?.id ?? ventaObj?.ventaId;
+    if (!vid) return;
+    setImprimiendoDoc(`${vid}:correo`);
+    try {
+      const res = await enviarCorreoDigital({ API_URL, headers, empresaId, ventaId: vid, correoDefecto: ventaObj?.cliente?.email || '' });
+      if (res) {
+        alert(`📧 ${res.mensaje || 'Correo enviado correctamente.'}`);
+        if (mostrarHistorial) await abrirHistorialPOS();
+      }
+    } catch (e) {
+      alert(`❌ ${e?.message || 'No se pudo enviar el correo.'}`);
+    } finally {
+      setImprimiendoDoc(null);
+    }
+  };
+
+  const rastrearCorreoSeguro = async (vid) => {
+    if (!vid) return;
+    setImprimiendoDoc(`${vid}:rastreo`);
+    try {
+      const res = await rastrearCorreoDigital({ API_URL, headers, empresaId, ventaId: vid });
+      alert(`🔎 Estado de correo: ${res.estadoCorreo || 'CONSULTADO'}\n${res.mensaje || ''}`);
+      if (mostrarHistorial) await abrirHistorialPOS();
+    } catch (e) {
+      alert(`❌ ${e?.message || 'No se pudo rastrear el correo.'}`);
     } finally {
       setImprimiendoDoc(null);
     }
@@ -1970,14 +1983,44 @@ export default function FacturacionClinica() {
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '5px', borderTop: '1px solid ' + C.border }}>
               <div>
-                <div style={{ fontSize: '0.67rem', color: C.mute }}>Total USD</div>
-                <div style={{ fontWeight: 'bold', fontSize: '1.02rem', fontVariantNumeric: 'tabular-nums' }}>${fmt2(totalBase)}</div>
+                <div style={{ fontSize: '0.67rem', color: C.mute }}>{igtfResumen.montoIgtfUSD > 0 ? 'Total Factura (c/IVA)' : 'Total USD'}</div>
+                <div style={{ fontWeight: 'bold', fontSize: igtfResumen.montoIgtfUSD > 0 ? '0.88rem' : '1.02rem', fontVariantNumeric: 'tabular-nums' }}>${fmt2(totalBase)}</div>
               </div>
               <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: '0.67rem', color: C.mute }}>Total Bs. (BCV)</div>
-                <div style={{ fontWeight: 'bold', color: C.verde, fontSize: '1.02rem', fontVariantNumeric: 'tabular-nums' }}>{fmtBs(totalExt)} Bs</div>
+                <div style={{ fontSize: '0.67rem', color: C.mute }}>{igtfResumen.montoIgtfUSD > 0 ? 'Factura Bs. (c/IVA)' : 'Total Bs. (BCV)'}</div>
+                <div style={{ fontWeight: 'bold', color: igtfResumen.montoIgtfUSD > 0 ? C.text : C.verde, fontSize: igtfResumen.montoIgtfUSD > 0 ? '0.88rem' : '1.02rem', fontVariantNumeric: 'tabular-nums' }}>{fmtBs(totalExt)} Bs</div>
               </div>
             </div>
+            {igtfResumen.montoIgtfUSD > 0 && (
+              <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed ' + C.border, display: 'grid', gap: '3px', fontSize: '0.73rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: C.mute }}>
+                  <span>Base IGTF (3%):</span>
+                  <span>${fmt2(igtfResumen.baseIgtfUSD)} ({fmtBs(igtfResumen.baseIgtfBs)} Bs)</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: C.ambar, fontWeight: 'bold' }}>
+                  <span>IGTF Percibido (3%):</span>
+                  <span>${fmt2(igtfResumen.montoIgtfUSD)} ({fmtBs(igtfResumen.montoIgtfBs)} Bs)</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: C.verde, fontWeight: 'bold', fontSize: '0.9rem', paddingTop: '3px', borderTop: '1px solid ' + C.border }}>
+                  <span>Total a Pagar (incl. IGTF):</span>
+                  <span>${fmt2(totalAPagarUSD)} · {fmtBs(totalAPagarBs)} Bs</span>
+                </div>
+              </div>
+            )}
+            {esContribuyenteEspecial(empresaActiva?.tipoContribuyente) && igtfResumen.pagosDivisasUSD > 0 && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', paddingTop: '5px', borderTop: '1px solid ' + C.border, fontSize: '0.71rem', color: exonerarIgtf ? C.ambar : C.mute, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={exonerarIgtf}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    if (next && !window.confirm('¿Confirma exonerar el IGTF (3%) por tratarse de una operación legalmente exenta/exonerada?')) return;
+                    setExonerarIgtf(next);
+                  }}
+                />
+                <span>Exonerar IGTF (operación exenta/exonerada)</span>
+              </label>
+            )}
           </div>
 
           <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '9px 11px' }}>
@@ -2100,8 +2143,8 @@ export default function FacturacionClinica() {
                   </>
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: C.verde }}>
-                  <span>Inicial cobrada hoy (pagos + anticipos):</span>
-                  <b>${fmt2((esCashea && casheaSinInicial) ? 0 : totalPagadoBase)} ({fmtBs(((esCashea && casheaSinInicial) ? 0 : totalPagadoBase) * num(tasa))} Bs)</b>
+                  <span>Inicial neta factura hoy (pagos + ant.):</span>
+                  <b>${fmt2((esCashea && casheaSinInicial) ? 0 : pagadoNetoFacturaUSD)} ({fmtBs(((esCashea && casheaSinInicial) ? 0 : pagadoNetoFacturaUSD) * num(tasa))} Bs)</b>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: C.morado }}>
                   <span>Saldo enviado a CxC ({financiadorTipo}):</span>
@@ -2197,7 +2240,7 @@ export default function FacturacionClinica() {
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.73rem', marginTop: '3px', padding: '3px 2px', borderTop: '1px solid ' + C.border }}>
                   <span style={{ color: C.mute }}>Total aplicado + recibido:</span>
-                  <b style={{ color: totalPagadoBase >= totalBase - 0.005 ? C.verde : C.ambar }}>
+                  <b style={{ color: totalPagadoBase >= totalAPagarUSD - 0.005 ? C.verde : C.ambar }}>
                     ${fmt2(totalPagadoBase)} USD ({fmtBs(totalPagadoBase * num(tasa))} Bs.)
                   </b>
                 </div>
@@ -2308,7 +2351,9 @@ export default function FacturacionClinica() {
               placeholder="DIRECCIÓN FISCAL"
             />
             <label style={{ fontSize: '0.72rem', color: C.mute }}>Teléfono</label>
-            <input value={clienteNuevo.telefono} onChange={(e) => setClienteNuevo({ ...clienteNuevo, telefono: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="0412-0000000" />
+            <input value={clienteNuevo.telefono} onChange={(e) => setClienteNuevo({ ...clienteNuevo, telefono: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} placeholder="0412-0000000" />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Correo Electrónico {modoEmision === 'DIGITAL' ? '(para Factura Digital)' : ''}</label>
+            <input type="email" value={clienteNuevo.email} onChange={(e) => setClienteNuevo({ ...clienteNuevo, email: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="cliente@correo.com" />
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button onClick={() => setModalCliente(false)} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 14px', cursor: 'pointer' }}>Cancelar</button>
               <button onClick={altaCliente} disabled={guardandoCliente} style={{ background: C.verde, color: '#0b1220', border: 'none', borderRadius: '6px', padding: '8px 16px', cursor: 'pointer', fontWeight: 'bold' }}>{guardandoCliente ? 'Guardando…' : 'Guardar'}</button>
@@ -2617,39 +2662,70 @@ export default function FacturacionClinica() {
               ✅ {modalPostEmision.facturasEmitidas.length === 1 ? 'Factura emitida correctamente' : `${modalPostEmision.facturasEmitidas.length} facturas emitidas`}
             </h3>
             <p style={{ margin: '0 0 12px 0', fontSize: '0.8rem', color: C.mute }}>
-              La <b>Factura Fiscal Resumida</b> (Forma Libre) se envió a impresión. Ahora puede imprimir el <b>Anexo No Fiscal Detallado</b> en papel blanco o PDF para el paciente/aseguradora:
+              {modalPostEmision.cab?.formatoEmision === 'DIGITAL'
+                ? 'Resultado de Facturación Digital (Imprenta Digital TFHKA):'
+                : 'La Factura Fiscal Resumida (Forma Libre) se envió a impresión. Ahora puede imprimir el Anexo No Fiscal Detallado en papel blanco o PDF para el paciente/aseguradora:'}
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
               {modalPostEmision.facturasEmitidas.map((item, idx) => {
                 const ventaId = item.venta?.id ?? item.venta?.ventaId;
                 const cargandoAnexo = imprimiendoDoc === `${ventaId}:anexo`;
                 const cargandoFactura = imprimiendoDoc === `${ventaId}:factura`;
+                const esDigitalItem = String(item.venta?.formatoEmision || modalPostEmision.cab?.formatoEmision || '').toUpperCase() === 'DIGITAL';
+                const estDig = String(item.venta?.estadoTimbradoDigital || (esDigitalItem ? 'PENDIENTE' : 'NO_APLICA')).toUpperCase();
+                const badgeDig = badgeEstadoDigital(estDig);
+                const timbradaDig = !esDigitalItem || estDig === 'TIMBRADO';
                 return (
-                  <div key={ventaId ?? idx} style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <div style={{ fontSize: '0.8rem' }}>
-                      <b>Factura N° {item.venta?.numeroFactura || '—'}</b>
-                      <div style={{ fontSize: '0.72rem', color: C.mute }}>
-                        Control: {item.controlAsignado || item.venta?.numeroControl || 'DIGITAL'} · Total: <b>${fmt2(item.lote?.totalBase)}</b>
+                  <div key={ventaId ?? idx} style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <div style={{ fontSize: '0.8rem' }}>
+                        <b>Factura N° {item.venta?.numeroFactura || '—'}</b>
+                        {esDigitalItem && (
+                          <span style={{ marginLeft: '6px', background: badgeDig.bg, color: badgeDig.color, padding: '2px 6px', borderRadius: '4px', fontSize: '0.67rem', fontWeight: 'bold' }}>
+                            {badgeDig.texto}
+                          </span>
+                        )}
+                        <div style={{ fontSize: '0.72rem', color: C.mute }}>
+                          Control: {item.venta?.numeroControl || item.controlAsignado || 'POR ASIGNAR'} · Total: <b>${fmt2(item.lote?.totalBase)}</b>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {modalPostEmision.cab?.emisionResumida && (
+                          <button
+                            type="button"
+                            disabled={Boolean(imprimiendoDoc)}
+                            onClick={() => imprimirDocumentoClinicoSeguro(ventaId, 'anexo')}
+                            style={{ ...bEstilo(C.azul), padding: '7px 11px', fontSize: '0.76rem', opacity: imprimiendoDoc ? 0.65 : 1 }}
+                          >
+                            {cargandoAnexo ? '⏳ Cargando Anexo…' : '📄 Imprimir Anexo No Fiscal'}
+                          </button>
+                        )}
+                        {timbradaDig ? (
+                          <button
+                            type="button"
+                            disabled={Boolean(imprimiendoDoc)}
+                            onClick={() => imprimirDocumentoClinicoSeguro(ventaId, 'factura')}
+                            style={{ background: C.panel, color: C.text, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 10px', cursor: 'pointer', fontSize: '0.75rem', opacity: imprimiendoDoc ? 0.65 : 1 }}
+                          >
+                            {cargandoFactura ? '⏳ Cargando…' : (esDigitalItem ? '📄 Descargar PDF Oficial TFHKA' : '🖨️ Reimprimir Factura Fiscal')}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(imprimiendoDoc)}
+                            onClick={() => reintentarTimbradoSeguro(ventaId, true)}
+                            style={{ ...bEstilo(C.ambar), padding: '7px 11px', fontSize: '0.76rem' }}
+                          >
+                            {imprimiendoDoc === `${ventaId}:reintento` ? '⏳ Verificando…' : '🔄 Reintentar Timbrado / Verificar Estado'}
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        disabled={Boolean(imprimiendoDoc)}
-                        onClick={() => imprimirDocumentoClinicoSeguro(ventaId, 'anexo')}
-                        style={{ ...bEstilo(C.azul), padding: '7px 11px', fontSize: '0.76rem', opacity: imprimiendoDoc ? 0.65 : 1 }}
-                      >
-                        {cargandoAnexo ? '⏳ Cargando Anexo…' : '📄 Imprimir Anexo No Fiscal (Hoja Blanca / PDF)'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(imprimiendoDoc)}
-                        onClick={() => imprimirDocumentoClinicoSeguro(ventaId, 'factura')}
-                        style={{ background: C.panel, color: C.text, border: '1px solid ' + C.border, borderRadius: '6px', padding: '7px 10px', cursor: 'pointer', fontSize: '0.75rem', opacity: imprimiendoDoc ? 0.65 : 1 }}
-                      >
-                        {cargandoFactura ? '⏳ Cargando…' : '🖨️ Reimprimir Factura Fiscal'}
-                      </button>
-                    </div>
+                    {esDigitalItem && !timbradaDig && item.venta?.mensajeTimbradoDigital && (
+                      <div style={{ fontSize: '0.73rem', color: estDig === 'RECHAZADO' ? '#fca5a5' : '#fde68a', background: 'rgba(0,0,0,0.28)', padding: '6px 8px', borderRadius: '6px' }}>
+                        {item.venta.mensajeTimbradoDigital}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -2714,6 +2790,10 @@ export default function FacturacionClinica() {
                         const esAnulFisica = v.isAnulada || estadoFiscal === 'ANULADA_FISICA';
                         const esAnulNc = esFac && estadoFiscal === 'ANULADA_NC';
                         const esEmitidaFac = esFac && !esAnulFisica && !esAnulNc;
+                        const esDigitalDoc = String(v.formatoEmision || '').toUpperCase() === 'DIGITAL';
+                        const estDig = String(v.estadoTimbradoDigital || (esDigitalDoc ? 'PENDIENTE' : 'NO_APLICA')).toUpperCase();
+                        const badgeDig = badgeEstadoDigital(estDig);
+                        const timbradaDig = !esDigitalDoc || estDig === 'TIMBRADO';
                         const badgeDocBg = esNc ? '#7f1d1d' : (esNd ? '#1e3a8a' : '#0f766e');
                         const badgeEstBg = esAnulFisica ? '#991b1b' : (esAnulNc ? '#92400e' : '#065f46');
                         return (
@@ -2726,17 +2806,26 @@ export default function FacturacionClinica() {
                               <span style={{ background: badgeEstBg, color: '#e2e8f0', padding: '2px 6px', borderRadius: '4px', fontSize: '0.65rem' }}>
                                 {estadoFiscal}
                               </span>
+                              {esDigitalDoc && (
+                                <span style={{ marginLeft: '4px', background: badgeDig.bg, color: badgeDig.color, padding: '2px 6px', borderRadius: '4px', fontSize: '0.64rem', fontWeight: 'bold' }} title={v.mensajeTimbradoDigital || ''}>
+                                  {badgeDig.texto}
+                                </span>
+                              )}
                             </td>
                             <td style={{ padding: '7px', fontWeight: 'bold' }}>
                               {v.numeroFactura || '—'}
                               {(esNc || esNd) && v.facturaOrigenNumero && (
                                 <div style={{ fontSize: '0.67rem', color: C.ambar }}>Afecta Fact. #{v.facturaOrigenNumero}</div>
                               )}
+                              {esDigitalDoc && !timbradaDig && v.mensajeTimbradoDigital && (
+                                <div style={{ fontSize: '0.65rem', color: estDig === 'RECHAZADO' ? C.rojo : C.ambar, maxWidth: '210px', whiteSpace: 'normal' }}>{v.mensajeTimbradoDigital}</div>
+                              )}
                             </td>
-                            <td style={{ padding: '7px', fontFamily: 'monospace' }}>{v.numeroControl || 'DIGITAL'}</td>
+                            <td style={{ padding: '7px', fontFamily: 'monospace' }}>{v.numeroControl || (esDigitalDoc ? 'PENDIENTE' : 'DIGITAL')}</td>
                             <td style={{ padding: '7px' }}>
                               <div>{v.cliente?.nombre || '—'}</div>
                               {v.paciente && <div style={{ fontSize: '0.69rem', color: C.mute }}>Pac: {v.paciente} {v.cedulaHistoria ? `(${v.cedulaHistoria})` : ''}</div>}
+                              {v.estadoCorreoDigital && <div style={{ fontSize: '0.65rem', color: C.azul }}>✉️ {v.estadoCorreoDigital}</div>}
                             </td>
                             <td style={{ padding: '7px', textAlign: 'right', fontWeight: 'bold', color: esNc ? C.rojo : C.verde }}>
                               {esNc ? '-' : ''}${fmt2(v.totalMonedaBase)}
@@ -2745,15 +2834,33 @@ export default function FacturacionClinica() {
                               {esNc ? '-' : ''}{fmtBs(v.totalMonedaExt)} Bs.
                             </td>
                             <td style={{ padding: '7px', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                              <button
-                                type="button"
-                                disabled={Boolean(imprimiendoDoc)}
-                                onClick={() => imprimirDocumentoClinicoSeguro(vid, 'factura')}
-                                style={{ ...bEstilo(C.panel2), color: C.text, border: '1px solid ' + C.border, padding: '4px 7px', fontSize: '0.7rem', marginRight: '4px' }}
-                                title={`Reimprimir ${esFac ? 'Factura Fiscal' : tipoDoc}`}
-                              >
-                                {imprimiendoDoc === `${vid}:factura` ? '⏳' : (esFac ? '🖨️ Factura' : `🖨️ ${tipoDoc}`)}
-                              </button>
+                              {timbradaDig ? (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(imprimiendoDoc)}
+                                  onClick={() => imprimirDocumentoClinicoSeguro(vid, 'factura')}
+                                  style={{ ...bEstilo(C.panel2), color: C.text, border: '1px solid ' + C.border, padding: '4px 7px', fontSize: '0.7rem', marginRight: '4px' }}
+                                  title={esDigitalDoc ? 'Descargar PDF oficial TFHKA' : `Reimprimir ${esFac ? 'Factura Fiscal' : tipoDoc}`}
+                                >
+                                  {imprimiendoDoc === `${vid}:factura` ? '⏳' : (esDigitalDoc ? '📄 PDF' : (esFac ? '🖨️ Factura' : `🖨️ ${tipoDoc}`))}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(imprimiendoDoc)}
+                                  onClick={() => reintentarTimbradoSeguro(vid, false)}
+                                  style={{ ...bEstilo(C.ambar), padding: '4px 7px', fontSize: '0.7rem', marginRight: '4px' }}
+                                  title="Reintentar Timbrado / Verificar Estado TFHKA (mín. 30 s)"
+                                >
+                                  {imprimiendoDoc === `${vid}:reintento` ? '⏳' : '🔄 Reintentar'}
+                                </button>
+                              )}
+                              {esDigitalDoc && timbradaDig && (
+                                <>
+                                  <button type="button" disabled={Boolean(imprimiendoDoc)} onClick={() => enviarCorreoSeguro(v)} style={{ ...bEstilo('#0284c7'), color: '#fff', padding: '4px 6px', fontSize: '0.7rem', marginRight: '3px' }} title="Enviar / Reenviar correo TFHKA">📧</button>
+                                  <button type="button" disabled={Boolean(imprimiendoDoc)} onClick={() => rastrearCorreoSeguro(vid)} style={{ ...bEstilo('#475569'), color: '#fff', padding: '4px 6px', fontSize: '0.7rem', marginRight: '4px' }} title="Rastrear estado de correo">🔎</button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 disabled={Boolean(imprimiendoDoc)}

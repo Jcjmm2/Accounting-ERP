@@ -18,7 +18,7 @@ namespace Tyted.API.Controllers
         // Perfiles de entorno admitidos. Se mantiene como string (no enum) para
         // poder sumar perfiles futuros sin migración; esta lista es la única
         // fuente de verdad para validar el valor que llega del frontend.
-        private static readonly string[] PerfilesValidos = { "CONTABLE", "ERP_CLINICA" };
+        private static readonly string[] PerfilesValidos = { "CONTABLE", "ERP_CLINICA", "ERP_COMERCIAL" };
         private static readonly string[] FormatosEmisionValidos = { "FORMA_LIBRE", "DIGITAL", "MAQUINA_FISCAL" };
 
         public EmpresaController(TytedContext context, EmpresaAccessService access)
@@ -226,6 +226,11 @@ namespace Tyted.API.Controllers
                 empresa.FormatoEmision = "FORMA_LIBRE";
             }
 
+            if (string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+                empresa.HabilitarCashea = true;
+            else if (string.Equals(empresa.TipoPerfil, "CONTABLE", StringComparison.OrdinalIgnoreCase))
+                empresa.HabilitarCashea = false;
+
             if (empresa.Id <= 0)
                 return BadRequest("Debe indicar una empresa existente.");
 
@@ -360,6 +365,11 @@ namespace Tyted.API.Controllers
             if (!EsFormatoEmisionValido(empresa.FormatoEmision))
                 return BadRequest($"Formato de emisión inválido. Use: {string.Join(", ", FormatosEmisionValidos)}.");
         }
+
+        if (string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+            empresa.HabilitarCashea = true;
+        else if (string.Equals(empresa.TipoPerfil, "CONTABLE", StringComparison.OrdinalIgnoreCase))
+            empresa.HabilitarCashea = false;
 
         // Opcional: Validar si ya existe un RIF igual
         var existeRif = await _context.Empresa.AnyAsync(e => e.RIF == empresa.RIF);

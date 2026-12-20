@@ -70,7 +70,8 @@ const ConfiguracionEmpresa = () => {
         tipoContribuyente: 'Ordinario',
         tasaRetencionIvaDefecto: 0,
         tipoPerfil: 'CONTABLE',
-        formatoEmision: 'FORMA_LIBRE'
+        formatoEmision: 'FORMA_LIBRE',
+        habilitarCashea: false
     });
 
     // Estado para crear una NUEVA Empresa
@@ -79,8 +80,37 @@ const ConfiguracionEmpresa = () => {
         tipoContribuyente: 'Ordinario',
         tasaRetencionIvaDefecto: 0,
         tipoPerfil: 'CONTABLE',
-        formatoEmision: 'FORMA_LIBRE'
+        formatoEmision: 'FORMA_LIBRE',
+        habilitarCashea: false
     });
+
+    // --- Configuración de Imprenta Digital (TFHKA v2.3) ---
+    const [imprentaCfg, setImprentaCfg] = useState({
+        proveedor: 'TFHKA',
+        ambiente: 'DEMO',
+        usuarioApi: '',
+        claveApi: '',
+        tieneClaveConfigurada: false,
+        serie: '',
+        sucursal: '',
+        tipoDeVentaDefecto: 'Interna',
+        codigoMonedaFiscal: 'VES',
+        formatoIdComprador: 'CON_GUION_DV',
+        modoTercerosDigital: 'UNIFICADA_INFO_ADICIONAL',
+        notificarCorreoAuto: true,
+        modoAsignacionControl: 'AUTOMATICA',
+        rangoPreasignadoDesde: '',
+        rangoPreasignadoHasta: '',
+        activa: false,
+        ultimoEstadoConexion: null,
+        ultimaRespuestaMensaje: null,
+        ultimaPruebaUtc: null,
+        tokenVigenteHastaUtc: null
+    });
+    const [cargandoImprenta, setCargandoImprenta] = useState(false);
+    const [guardandoImprenta, setGuardandoImprenta] = useState(false);
+    const [probandoImprenta, setProbandoImprenta] = useState(false);
+    const [resultadoPruebaImprenta, setResultadoPruebaImprenta] = useState(null);
 
     const [ajustes, setAjustes] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -124,10 +154,14 @@ const ConfiguracionEmpresa = () => {
                 // Clasificación fiscal SENIAT (Ordinario | Especial | Formal)
                 tipoContribuyente: empresaActiva.tipoContribuyente || 'Ordinario',
                 tasaRetencionIvaDefecto: Number(empresaActiva.tasaRetencionIvaDefecto || 0),
-                // Perfil de entorno (Nivel 1 de aislamiento): CONTABLE | ERP_CLINICA
+                // Perfil de entorno (Nivel 1 de aislamiento): CONTABLE | ERP_CLINICA | ERP_COMERCIAL
                 tipoPerfil: empresaActiva.tipoPerfil || 'CONTABLE',
-                formatoEmision: empresaActiva.formatoEmision || 'FORMA_LIBRE'
+                formatoEmision: empresaActiva.formatoEmision || 'FORMA_LIBRE',
+                habilitarCashea: String(empresaActiva.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA'
+                    ? true
+                    : Boolean(empresaActiva.habilitarCashea)
             });
+            cargarConfigImprentaDigital(empresaActiva.id);
         }
     }, [empresaActiva]);
 
@@ -526,6 +560,112 @@ const ConfiguracionEmpresa = () => {
         return fechas.length ? Number(fechas[0].slice(0, 4)) : null;
     }, [periodos]);
 
+    const cargarConfigImprentaDigital = async (empId) => {
+        if (!empId) return;
+        setCargandoImprenta(true);
+        setResultadoPruebaImprenta(null);
+        try {
+            const res = await fetch(`${API_URL}/ImprentaDigital/config?empresaId=${empId}`, {
+                headers: getAuthHeaders()
+            });
+            if (res.ok) {
+                const data = await res.json();
+                setImprentaCfg({
+                    proveedor: data.proveedor || 'TFHKA',
+                    ambiente: data.ambiente || 'DEMO',
+                    usuarioApi: data.usuarioApi || '',
+                    claveApi: '',
+                    tieneClaveConfigurada: Boolean(data.tieneClaveConfigurada),
+                    serie: data.serie || '',
+                    sucursal: data.sucursal || '',
+                    tipoDeVentaDefecto: data.tipoDeVentaDefecto || 'Interna',
+                    codigoMonedaFiscal: data.codigoMonedaFiscal || 'VES',
+                    formatoIdComprador: data.formatoIdComprador || 'CON_GUION_DV',
+                    modoTercerosDigital: data.modoTercerosDigital || 'UNIFICADA_INFO_ADICIONAL',
+                    notificarCorreoAuto: data.notificarCorreoAuto ?? true,
+                    modoAsignacionControl: data.modoAsignacionControl || 'AUTOMATICA',
+                    rangoPreasignadoDesde: data.rangoPreasignadoDesde || '',
+                    rangoPreasignadoHasta: data.rangoPreasignadoHasta || '',
+                    activa: Boolean(data.activa),
+                    ultimoEstadoConexion: data.ultimoEstadoConexion || null,
+                    ultimaRespuestaMensaje: data.ultimaRespuestaMensaje || null,
+                    ultimaPruebaUtc: data.ultimaPruebaUtc || null,
+                    tokenVigenteHastaUtc: data.tokenVigenteHastaUtc || null
+                });
+            }
+        } catch (err) {
+            console.error('Error cargando config imprenta digital:', err);
+        } finally {
+            setCargandoImprenta(false);
+        }
+    };
+
+    const guardarConfigImprentaDigital = async (e) => {
+        e.preventDefault();
+        if (!empresaActiva?.id) return;
+        setGuardandoImprenta(true);
+        setResultadoPruebaImprenta(null);
+        try {
+            const payload = {
+                empresaId: Number(empresaActiva.id),
+                proveedor: imprentaCfg.proveedor,
+                ambiente: imprentaCfg.ambiente,
+                usuarioApi: imprentaCfg.usuarioApi,
+                claveApi: imprentaCfg.claveApi.trim() || null,
+                serie: imprentaCfg.serie,
+                sucursal: imprentaCfg.sucursal,
+                tipoDeVentaDefecto: imprentaCfg.tipoDeVentaDefecto,
+                codigoMonedaFiscal: imprentaCfg.codigoMonedaFiscal,
+                formatoIdComprador: imprentaCfg.formatoIdComprador,
+                modoTercerosDigital: imprentaCfg.modoTercerosDigital,
+                notificarCorreoAuto: Boolean(imprentaCfg.notificarCorreoAuto),
+                modoAsignacionControl: imprentaCfg.modoAsignacionControl,
+                rangoPreasignadoDesde: imprentaCfg.rangoPreasignadoDesde || null,
+                rangoPreasignadoHasta: imprentaCfg.rangoPreasignadoHasta || null,
+                activa: Boolean(imprentaCfg.activa)
+            };
+            const res = await fetch(`${API_URL}/ImprentaDigital/config`, {
+                method: 'PUT',
+                headers: getAuthHeaders(),
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert(`❌ ${data?.message || 'No se pudo guardar la configuración de Imprenta Digital.'}`);
+                return;
+            }
+            alert('✅ Configuración de Imprenta Digital guardada de forma segura.');
+            await cargarConfigImprentaDigital(empresaActiva.id);
+        } catch {
+            alert('❌ Error de conexión al guardar Imprenta Digital.');
+        } finally {
+            setGuardandoImprenta(false);
+        }
+    };
+
+    const probarConexionImprentaDigital = async () => {
+        if (!empresaActiva?.id) return;
+        setProbandoImprenta(true);
+        setResultadoPruebaImprenta(null);
+        try {
+            const res = await fetch(`${API_URL}/ImprentaDigital/probar-conexion?empresaId=${empresaActiva.id}`, {
+                method: 'POST',
+                headers: getAuthHeaders()
+            });
+            const data = await res.json().catch(() => ({}));
+            setResultadoPruebaImprenta({
+                ok: res.ok && data?.exitosa,
+                mensaje: data?.mensaje || data?.message || (res.ok ? 'Conexión exitosa.' : `Error HTTP ${res.status}`),
+                tokenExpiraUtc: data?.tokenExpiraUtc || null
+            });
+            await cargarConfigImprentaDigital(empresaActiva.id);
+        } catch {
+            setResultadoPruebaImprenta({ ok: false, mensaje: 'Error de red intentando contactar al backend.' });
+        } finally {
+            setProbandoImprenta(false);
+        }
+    };
+
     // Guardar modificaciones de la empresa activa
     const guardarDatosEmpresa = async (e) => {
         e.preventDefault();
@@ -564,7 +704,7 @@ const ConfiguracionEmpresa = () => {
             if (res.ok) {
                 const creada = await res.json().catch(() => null);
                 alert("✅ Nueva empresa registrada con éxito.");
-                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0, tipoPerfil: 'CONTABLE', formatoEmision: 'FORMA_LIBRE' });
+                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0, tipoPerfil: 'CONTABLE', formatoEmision: 'FORMA_LIBRE', habilitarCashea: false });
                 // Seleccionamos la nueva empresa para que el panel valide de inmediato
                 // si posee plan de cuentas (recién creada, siempre estará vacía).
                 if (creada?.id) localStorage.setItem('empresaActivaId', String(creada.id));
@@ -883,15 +1023,34 @@ const ConfiguracionEmpresa = () => {
                         <label style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '6px' }}>Perfil de Entorno (módulos habilitados):</label>
                         <select
                             value={empresaEdit.tipoPerfil || 'CONTABLE'}
-                            onChange={e => setEmpresaEdit({...empresaEdit, tipoPerfil: e.target.value})}
+                            onChange={e => {
+                                const perfil = e.target.value;
+                                setEmpresaEdit({
+                                    ...empresaEdit,
+                                    tipoPerfil: perfil,
+                                    habilitarCashea: perfil === 'ERP_CLINICA' ? true : (perfil === 'CONTABLE' ? false : empresaEdit.habilitarCashea)
+                                });
+                            }}
                             style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
                         >
                             <option value="CONTABLE">📒 Contable (Contabilidad + IVA SENIAT + Sistema)</option>
-                            <option value="ERP_CLINICA">🏥 ERP Clínica (Ventas + Almacén + Compras + Contable/Fiscal)</option>
+                            <option value="ERP_CLINICA">🏥 ERP Clínica (POS Clínico + Médicos + Inventario + Fiscal)</option>
+                            <option value="ERP_COMERCIAL">🏪 ERP Comercial / Servicios (POS + Inventario + Compras + Fiscal)</option>
                         </select>
                         <small style={{ color: '#94a3b8', fontSize: '0.7rem' }}>
-                            CONTABLE mantiene la interfaz limpia para contadores externos. ERP_CLINICA habilita los módulos operativos de la clínica.
+                            CONTABLE mantiene la interfaz limpia para contadores externos. ERP_COMERCIAL habilita POS, Inventario y Facturación sin formularios médicos.
                         </small>
+
+                        {empresaEdit.tipoPerfil === 'ERP_COMERCIAL' && (
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px', padding: '8px', background: '#0f172a', borderRadius: '6px', border: '1px solid #6d28d9', fontSize: '0.8rem', color: '#ddd6fe', cursor: 'pointer' }}>
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(empresaEdit.habilitarCashea)}
+                                    onChange={e => setEmpresaEdit({ ...empresaEdit, habilitarCashea: e.target.checked })}
+                                />
+                                <span>🟣 Habilitar módulo Cashea / Cesión de Cartera en esta empresa</span>
+                            </label>
+                        )}
 
                         <label style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '6px' }}>Formato de Emisión Fiscal:</label>
                         <select
@@ -946,6 +1105,136 @@ const ConfiguracionEmpresa = () => {
                         </button>
                     </form>
 
+                    {/* Sección 1A-Digital: Configuración Segura de Imprenta Digital (TFHKA v2.3) */}
+                    {empresaEdit.formatoEmision === 'DIGITAL' && (
+                        <div style={{ borderTop: '1px solid #334155', marginTop: '18px', paddingTop: '14px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                                <h4 style={{ margin: 0, color: '#34d399', fontSize: '0.95rem' }}>💻 Imprenta Digital (TFHKA Venezuela v2.3)</h4>
+                                {imprentaCfg.ultimoEstadoConexion && (
+                                    <span style={{
+                                        fontSize: '0.7rem', padding: '2px 8px', borderRadius: '999px', fontWeight: 'bold',
+                                        background: imprentaCfg.ultimoEstadoConexion === 'CONECTADO' ? 'rgba(16,185,129,0.2)' : 'rgba(239,68,68,0.2)',
+                                        color: imprentaCfg.ultimoEstadoConexion === 'CONECTADO' ? '#34d399' : '#fca5a5'
+                                    }}>
+                                        {imprentaCfg.ultimoEstadoConexion}
+                                    </span>
+                                )}
+                            </div>
+
+                            {cargandoImprenta ? (
+                                <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Cargando configuración digital…</div>
+                            ) : (
+                                <form onSubmit={guardarConfigImprentaDigital} style={{ display: 'flex', flexDirection: 'column', gap: '8px', background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #1e3a8a' }}>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Proveedor:</label>
+                                            <select value={imprentaCfg.proveedor} onChange={e => setImprentaCfg({ ...imprentaCfg, proveedor: e.target.value })} style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem' }}>
+                                                <option value="TFHKA">The Factory HKA (v2.3)</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Ambiente:</label>
+                                            <select value={imprentaCfg.ambiente} onChange={e => setImprentaCfg({ ...imprentaCfg, ambiente: e.target.value })} style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem' }}>
+                                                <option value="DEMO">🧪 DEMO (Certificación)</option>
+                                                <option value="PRODUCCION">🚀 PRODUCCIÓN</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Usuario API TFHKA:</label>
+                                            <input value={imprentaCfg.usuarioApi} onChange={e => setImprentaCfg({ ...imprentaCfg, usuarioApi: e.target.value })} placeholder="usuario@empresa.com" style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }} />
+                                        </div>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+                                                Clave API {imprentaCfg.tieneClaveConfigurada ? '🔐 (guardada)' : '*'}:
+                                            </label>
+                                            <input type="password" value={imprentaCfg.claveApi} onChange={e => setImprentaCfg({ ...imprentaCfg, claveApi: e.target.value })} placeholder={imprentaCfg.tieneClaveConfigurada ? 'Dejar vacío para conservar' : 'Contraseña API'} style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }} />
+                                        </div>
+                                    </div>
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Serie (vacío = central):</label>
+                                            <input value={imprentaCfg.serie} onChange={e => setImprentaCfg({ ...imprentaCfg, serie: e.target.value })} placeholder="Ej. A o vacío" style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }} />
+                                        </div>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Sucursal (máx 6):</label>
+                                            <input maxLength={6} value={imprentaCfg.sucursal} onChange={e => setImprentaCfg({ ...imprentaCfg, sucursal: e.target.value })} placeholder="0001" style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }} />
+                                        </div>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Moneda Fiscal:</label>
+                                            <select value={imprentaCfg.codigoMonedaFiscal} onChange={e => setImprentaCfg({ ...imprentaCfg, codigoMonedaFiscal: e.target.value })} style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem' }}>
+                                                <option value="VES">VES</option>
+                                                <option value="VED">VED</option>
+                                                <option value="BsD">BsD</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Formato ID Comprador:</label>
+                                            <select value={imprentaCfg.formatoIdComprador} onChange={e => setImprentaCfg({ ...imprentaCfg, formatoIdComprador: e.target.value })} style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem' }}>
+                                                <option value="CON_GUION_DV">CON_GUION_DV (26159207-0)</option>
+                                                <option value="SIN_GUION">SIN_GUION (261592070)</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Asignación N° Control:</label>
+                                            <select value={imprentaCfg.modoAsignacionControl} onChange={e => setImprentaCfg({ ...imprentaCfg, modoAsignacionControl: e.target.value })} style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem' }}>
+                                                <option value="AUTOMATICA">Automática TFHKA</option>
+                                                <option value="PREASIGNACION">Preasignación de Rango</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    {empresaEdit.tipoPerfil === 'ERP_CLINICA' && (
+                                        <div>
+                                            <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Modo Terceros (Honorarios Art. 10 LIVA):</label>
+                                            <select value={imprentaCfg.modoTercerosDigital} onChange={e => setImprentaCfg({ ...imprentaCfg, modoTercerosDigital: e.target.value })} style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem' }}>
+                                                <option value="UNIFICADA_INFO_ADICIONAL">UNIFICADA_INFO_ADICIONAL (Recomendada para mixtas)</option>
+                                                <option value="SEPARAR_POR_TERCERO">SEPARAR_POR_TERCERO (1 factura digital por médico)</option>
+                                            </select>
+                                        </div>
+                                    )}
+
+                                    <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '0.78rem', color: '#cbd5e1', paddingTop: '2px' }}>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                            <input type="checkbox" checked={Boolean(imprentaCfg.notificarCorreoAuto)} onChange={e => setImprentaCfg({ ...imprentaCfg, notificarCorreoAuto: e.target.checked })} />
+                                            <span>Notificar correo automáticamente</span>
+                                        </label>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                            <input type="checkbox" checked={Boolean(imprentaCfg.activa)} onChange={e => setImprentaCfg({ ...imprentaCfg, activa: e.target.checked })} />
+                                            <span>Imprenta Digital activa</span>
+                                        </label>
+                                    </div>
+
+                                    <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                                        <button type="submit" disabled={guardandoImprenta} style={{ flex: 1, padding: '8px', background: '#059669', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}>
+                                            {guardandoImprenta ? '⏳ Guardando…' : '💾 Guardar Imprenta Digital'}
+                                        </button>
+                                        <button type="button" onClick={probarConexionImprentaDigital} disabled={probandoImprenta} style={{ flex: 1, padding: '8px', background: '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}>
+                                            {probandoImprenta ? '⏳ Autenticando…' : '🔌 Probar Conexión TFHKA'}
+                                        </button>
+                                    </div>
+
+                                    {(resultadoPruebaImprenta || imprentaCfg.ultimaRespuestaMensaje) && (
+                                        <div style={{
+                                            fontSize: '0.75rem', padding: '7px 9px', borderRadius: '6px', marginTop: '2px',
+                                            background: (resultadoPruebaImprenta ? resultadoPruebaImprenta.ok : imprentaCfg.ultimoEstadoConexion === 'CONECTADO') ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)',
+                                            color: (resultadoPruebaImprenta ? resultadoPruebaImprenta.ok : imprentaCfg.ultimoEstadoConexion === 'CONECTADO') ? '#6ee7b7' : '#fca5a5',
+                                            border: '1px solid rgba(148,163,184,0.25)'
+                                        }}>
+                                            {resultadoPruebaImprenta?.mensaje || imprentaCfg.ultimaRespuestaMensaje}
+                                        </div>
+                                    )}
+                                </form>
+                            )}
+                        </div>
+                    )}
+
                     {/* Sección 1B: Crear NUEVA Empresa */}
                     <div style={{ borderTop: '1px solid #334155', marginTop: '20px', paddingTop: '16px' }}>
                         <h4 style={{ margin: '0 0 10px 0', color: '#38bdf8', fontSize: '0.95rem' }}>➕ Registrar Nueva Empresa</h4>
@@ -985,12 +1274,31 @@ const ConfiguracionEmpresa = () => {
                             <label style={{ fontSize: '0.8rem', color: '#38bdf8' }}>Perfil de Entorno:</label>
                             <select
                                 value={nuevaEmpresa.tipoPerfil || 'CONTABLE'}
-                                onChange={e => setNuevaEmpresa({ ...nuevaEmpresa, tipoPerfil: e.target.value })}
+                                onChange={e => {
+                                    const perfil = e.target.value;
+                                    setNuevaEmpresa({
+                                        ...nuevaEmpresa,
+                                        tipoPerfil: perfil,
+                                        habilitarCashea: perfil === 'ERP_CLINICA' ? true : (perfil === 'CONTABLE' ? false : nuevaEmpresa.habilitarCashea)
+                                    });
+                                }}
                                 style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
                             >
                                 <option value="CONTABLE">📒 Contable (contadores externos)</option>
-                                <option value="ERP_CLINICA">🏥 ERP Clínica (operativos + contable/fiscal)</option>
+                                <option value="ERP_CLINICA">🏥 ERP Clínica (operativos clínicos + contable/fiscal)</option>
+                                <option value="ERP_COMERCIAL">🏪 ERP Comercial / Servicios (POS + inventario + fiscal)</option>
                             </select>
+
+                            {nuevaEmpresa.tipoPerfil === 'ERP_COMERCIAL' && (
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.78rem', color: '#ddd6fe', cursor: 'pointer' }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(nuevaEmpresa.habilitarCashea)}
+                                        onChange={e => setNuevaEmpresa({ ...nuevaEmpresa, habilitarCashea: e.target.checked })}
+                                    />
+                                    <span>🟣 Habilitar Cashea en esta empresa comercial</span>
+                                </label>
+                            )}
 
                             <label style={{ fontSize: '0.8rem', color: '#38bdf8' }}>Formato de Emisión Fiscal:</label>
                             <select

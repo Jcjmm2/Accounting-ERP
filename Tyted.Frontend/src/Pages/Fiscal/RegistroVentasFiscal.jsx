@@ -559,6 +559,23 @@ export default function RegistroVentasFiscal() {
     }
   };
 
+  const sincronizarRetencionDigital = async (ret) => {
+    setProcesandoId(`RETDIG${ret.id}`);
+    try {
+      const r = await fiscalApi.sincronizarRetencionDigital(ret.id, empresaId);
+      if (r?.sincronizadoImprentaDigital) {
+        alert(`✅ Retención ${ret.numeroComprobante} sincronizada en Imprenta Digital TFHKA.`);
+      } else {
+        alert(`ℹ️ Estado Imprenta Digital: ${r?.estadoImprentaDigital || 'NO_APLICA'}\n${r?.mensajeImprentaDigital || ''}`);
+      }
+      await cargarVentas();
+    } catch (error) {
+      alert(`❌ Error al sincronizar retención en TFHKA:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setProcesandoId(null);
+    }
+  };
+
   const contabilizar = async (v) => {
     const confirmado = window.confirm(
       `Generar el comprobante contable de la factura ${v.numeroFactura || '(s/n)'}?\n\n` +
@@ -2179,10 +2196,25 @@ export default function RegistroVentasFiscal() {
                             {ret.asientoContableId
                               ? <span style={{ color: '#34d399', fontWeight: 'bold' }}>✅ Asiento #{ret.asientoContableId}</span>
                               : <span style={{ color: '#64748b' }}>— sin comprobante</span>}
+                            {ret.estadoImprentaDigital && ret.estadoImprentaDigital !== 'NO_APLICA' && (
+                              <span style={{ display: 'block', fontSize: '0.7rem', color: ret.estadoImprentaDigital === 'SINCRONIZADA' ? '#38bdf8' : '#fbbf24' }}>
+                                TFHKA: {ret.estadoImprentaDigital}
+                              </span>
+                            )}
                           </td>
                           <td style={{ ...tdStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>
                             {!anulada && (
                               <>
+                                {ret.estadoImprentaDigital === 'ERROR' && (
+                                  <button
+                                    onClick={() => sincronizarRetencionDigital(ret)}
+                                    disabled={procesandoId !== null}
+                                    title={ret.mensajeImprentaDigital || 'Reintentar sincronización con TFHKA (/api/AplicarRetencion)'}
+                                    style={{ background: '#0369a1', color: '#e0f2fe', border: 'none', borderRadius: '5px', padding: '5px 8px', marginRight: '6px', cursor: 'pointer' }}
+                                  >
+                                    {procesandoId === `RETDIG${ret.id}` ? '⏳' : '🔄 TFHKA'}
+                                  </button>
+                                )}
                                 <button
                                   onClick={() => contabilizarRetencionRecibida(ret)}
                                   disabled={Boolean(ret.asientoContableId) || procesandoId !== null}

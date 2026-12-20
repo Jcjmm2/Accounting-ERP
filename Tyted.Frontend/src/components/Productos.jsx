@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import { CATALOGO_UNECE_COMUN } from '../Utils/posCore';
 
 const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin'];
 
@@ -128,7 +129,7 @@ const Productos = () => {
   const [loadingCategoria, setLoadingCategoria] = useState(false);
 
   const [modalUnidadesOpen, setModalUnidadesOpen] = useState(false);
-  const [unidadForm, setUnidadForm] = useState({ idUnidad: 0, nombreUnidad: '' });
+  const [unidadForm, setUnidadForm] = useState({ idUnidad: 0, nombreUnidad: '', codigoUnece: 'NIU' });
   const [loadingUnidad, setLoadingUnidad] = useState(false);
 
   // Cambio masivo de precios
@@ -256,13 +257,14 @@ const Productos = () => {
         headers: getAuthHeaders(),
         body: JSON.stringify({
           idUnidad: unidadForm.idUnidad,
-          nombreUnidad: unidadForm.nombreUnidad.trim().toUpperCase()
+          nombreUnidad: unidadForm.nombreUnidad.trim().toUpperCase(),
+          codigoUnece: String(unidadForm.codigoUnece || 'NIU').trim().toUpperCase().slice(0, 5)
         })
       });
 
       if (res.ok) {
         await cargarUnidadesMedida();
-        setUnidadForm({ idUnidad: 0, nombreUnidad: '' });
+        setUnidadForm({ idUnidad: 0, nombreUnidad: '', codigoUnece: 'NIU' });
         if (unidadForm.idUnidad !== 0) alert('✅ Unidad actualizada.');
       } else {
         const txt = await res.text();
@@ -295,7 +297,8 @@ const Productos = () => {
   const editarUnidadCatalogo = (u) => {
     setUnidadForm({
       idUnidad: u.idUnidad || u.IdUnidad,
-      nombreUnidad: u.nombreUnidad || u.nombre || u.NombreUnidad || ''
+      nombreUnidad: u.nombreUnidad || u.nombre || u.NombreUnidad || '',
+      codigoUnece: u.codigoUnece || u.CodigoUnece || 'NIU'
     });
   };
 
@@ -923,7 +926,7 @@ const Productos = () => {
       <div style={{ ...cardStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <h2 style={{ margin: '0 0 4px 0', color: '#38bdf8', fontSize: '1.25rem' }}>
-            🏥 Catálogo de Productos, Servicios y Lista de Precios
+            {perfilEmpresa === 'ERP_CLINICA' ? '🏥' : '📦'} Catálogo de Productos, Servicios y Lista de Precios
           </h2>
           <span style={{ color: '#94a3b8', fontSize: '0.84rem' }}>
             🏢 <b style={{ color: '#60a5fa' }}>{empresaActiva?.razonSocial || empresaActiva?.nombre || '—'}</b>
@@ -1438,7 +1441,7 @@ const Productos = () => {
               </div>
 
               <div>
-                <label style={labelStyle}>Naturaleza Clínica *</label>
+                <label style={labelStyle}>{perfilEmpresa === 'ERP_CLINICA' ? 'Naturaleza Clínica *' : 'Tipo de Ítem *'}</label>
                 <select
                   value={productoForm.naturalezaItem}
                   onChange={(e) => {
@@ -1469,12 +1472,18 @@ const Productos = () => {
                   }}
                   style={inputStyle}
                 >
-                  {NATURALEZAS.map((n) => (
-                    <option key={n.valor} value={n.valor}>{n.etiqueta}</option>
+                  {(perfilEmpresa === 'ERP_CLINICA'
+                    ? NATURALEZAS
+                    : NATURALEZAS.filter((n) => n.valor === 'PRODUCTO' || n.valor === 'SERVICIO')
+                  ).map((n) => (
+                    <option key={n.valor} value={n.valor}>
+                      {perfilEmpresa !== 'ERP_CLINICA' && n.valor === 'SERVICIO' ? 'Servicio Comercial / Profesional' : (perfilEmpresa !== 'ERP_CLINICA' && n.valor === 'PRODUCTO' ? 'Producto / Mercancía' : n.etiqueta)}
+                    </option>
                   ))}
                 </select>
               </div>
 
+              {perfilEmpresa === 'ERP_CLINICA' && (
               <div>
                 <label style={labelStyle}>Categoría Fiscal Clínica *</label>
                 <select
@@ -1507,6 +1516,7 @@ const Productos = () => {
                   </label>
                 )}
               </div>
+              )}
 
               <div>
                 <label style={labelStyle}>Concepto Contable (VENTA) *</label>
@@ -1817,13 +1827,23 @@ const Productos = () => {
               <button type="button" onClick={() => setModalUnidadesOpen(false)} style={{ border: 'none', background: '#334155', color: '#fff', borderRadius: '6px', padding: '4px 9px', cursor: 'pointer' }}>✕</button>
             </div>
 
-            <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '14px', flexWrap: 'wrap' }}>
               <input
                 placeholder="Ej: CAJA, AMPOLLA, FRASCO, UNIDAD"
                 value={unidadForm.nombreUnidad}
                 onChange={(e) => setUnidadForm({ ...unidadForm, nombreUnidad: e.target.value })}
-                style={{ ...inputStyle, flex: 1 }}
+                style={{ ...inputStyle, flex: '1 1 180px' }}
               />
+              <select
+                value={unidadForm.codigoUnece || 'NIU'}
+                onChange={(e) => setUnidadForm({ ...unidadForm, codigoUnece: e.target.value })}
+                title="Código UNECE Rec 20 (Catálogo 12 Factura Digital TFHKA)"
+                style={{ ...inputStyle, flex: '1 1 160px' }}
+              >
+                {CATALOGO_UNECE_COMUN.map((c) => (
+                  <option key={c.codigo} value={c.codigo}>{c.etiqueta}</option>
+                ))}
+              </select>
               <button
                 type="button"
                 onClick={guardarUnidadCatalogo}
@@ -1833,7 +1853,7 @@ const Productos = () => {
                 {loadingUnidad ? '…' : (unidadForm.idUnidad === 0 ? 'Agregar' : 'Actualizar')}
               </button>
               {unidadForm.idUnidad !== 0 && (
-                <button type="button" onClick={() => setUnidadForm({ idUnidad: 0, nombreUnidad: '' })} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 10px', cursor: 'pointer' }}>✕</button>
+                <button type="button" onClick={() => setUnidadForm({ idUnidad: 0, nombreUnidad: '', codigoUnece: 'NIU' })} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 10px', cursor: 'pointer' }}>✕</button>
               )}
             </div>
 
@@ -1843,6 +1863,7 @@ const Productos = () => {
                   <tr style={{ background: '#0f172a' }}>
                     <th style={thStyle}>ID</th>
                     <th style={thStyle}>Unidad</th>
+                    <th style={thStyle}>UNECE</th>
                     <th style={{ ...thStyle, textAlign: 'center' }}>Acción</th>
                   </tr>
                 </thead>
@@ -1851,6 +1872,7 @@ const Productos = () => {
                     <tr key={u.idUnidad || u.IdUnidad}>
                       <td style={tdStyle}>{u.idUnidad || u.IdUnidad}</td>
                       <td style={tdStyle}>{u.nombreUnidad || u.Nombre || u.NombreUnidad}</td>
+                      <td style={{ ...tdStyle, color: '#34d399', fontWeight: 'bold' }}>{u.codigoUnece || u.CodigoUnece || 'NIU'}</td>
                       <td style={{ ...tdStyle, textAlign: 'center' }}>
                         <button type="button" onClick={() => editarUnidadCatalogo(u)} style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer', marginRight: '5px' }}>✏️</button>
                         <button type="button" onClick={() => borrarUnidadCatalogo(u.idUnidad || u.IdUnidad)} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 7px', cursor: 'pointer' }}>🗑️</button>

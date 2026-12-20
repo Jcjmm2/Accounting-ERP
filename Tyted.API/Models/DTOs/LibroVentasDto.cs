@@ -84,6 +84,8 @@ namespace Tyted.API.Models.DTOs
         public string EtiquetaTasa { get; set; } = string.Empty;
         public decimal VentasCuentaTerceros { get; set; }
         public decimal IvaRetenido { get; set; }
+        public decimal BaseIgtf { get; set; }
+        public decimal MontoIgtf { get; set; }
 
         public bool EsPeriodoAnterior { get; set; }
         public int? AsientoContableId { get; set; }
@@ -112,6 +114,8 @@ namespace Tyted.API.Models.DTOs
         public decimal IvaRetenidoPeriodoActual { get; set; }
         public decimal IvaRetenidoPeriodosAnteriores { get; set; }
         public decimal TotalRetencionesIvaPeriodo { get; set; }
+        public decimal BaseIgtf { get; set; }
+        public decimal MontoIgtf { get; set; }
         public int CantidadAnuladas { get; set; }
     }
 

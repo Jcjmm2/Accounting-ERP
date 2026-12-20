@@ -8,6 +8,7 @@ using Tyted.API.Services;
 using System.Security.Claims;
 using System.Text.RegularExpressions;
 using Tyted.API.Helpers;
+using Tyted.API.Services.ImprentaDigital;
 
 namespace Tyted.API.Controllers
 {
@@ -20,13 +21,20 @@ namespace Tyted.API.Controllers
         private readonly MotorAsientosAutomaticos _motor;
         private readonly EmpresaAccessService _access;
         private readonly BancosService? _bancos;
+        private readonly ImprentaDigitalService? _imprentaService;
 
-        public PagosController(TytedContext context, MotorAsientosAutomaticos motor, EmpresaAccessService access, BancosService? bancos = null)
+        public PagosController(
+            TytedContext context,
+            MotorAsientosAutomaticos motor,
+            EmpresaAccessService access,
+            BancosService? bancos = null,
+            ImprentaDigitalService? imprentaService = null)
         {
             _context = context;
             _motor = motor;
             _access = access;
             _bancos = bancos;
+            _imprentaService = imprentaService;
         }
 
         // ==========================================
@@ -190,9 +198,10 @@ namespace Tyted.API.Controllers
                 _context.AbonosCXC.Add(historial);
                 await _context.SaveChangesAsync();
 
+                RetencionIvaRecibida? retRecibida = null;
                 if (tieneRetencion)
                 {
-                    var retRecibida = new RetencionIvaRecibida
+                    retRecibida = new RetencionIvaRecibida
                     {
                         EmpresaId = empresaId,
                         ClienteId = clienteRetId,
@@ -274,6 +283,11 @@ namespace Tyted.API.Controllers
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
+
+                if (retRecibida != null && _imprentaService != null)
+                {
+                    await _imprentaService.SincronizarRetencionIvaAsync(retRecibida.Id, empresaId);
+                }
 
                 return Ok(new
                 {
@@ -587,6 +601,10 @@ namespace Tyted.API.Controllers
                     c.OrdenCasheaId,
                     NumeroOrdenCashea = ord?.NumeroOrdenCashea,
                     NumeroFactura = c.Venta?.NumeroFactura ?? ord?.NumeroFactura,
+                    NumeroControl = c.Venta?.NumeroControl,
+                    FormatoEmision = c.Venta?.FormatoEmision,
+                    EstadoTimbradoDigital = c.Venta?.EstadoTimbradoDigital,
+                    ClienteEmail = (deudor ?? c.Venta?.Cliente)?.Email,
                     FechaVenta = c.Venta?.FechaVenta,
                     SubtotalMonedaExt = c.Venta?.SubtotalMonedaExt ?? 0m,
                     IvaMonedaExt = c.Venta?.IvaMonedaExt ?? 0m,

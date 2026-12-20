@@ -141,7 +141,8 @@ export default function ModalNotasYAnulacion({
 
   if (!abierto || !venta) return null;
 
-  const esFormaLibre = modoEmision === 'FORMA_LIBRE';
+  const esDigitalVenta = String(venta?.formatoEmision || modoEmision || '').toUpperCase() === 'DIGITAL';
+  const esFormaLibre = !esDigitalVenta && modoEmision === 'FORMA_LIBRE';
   const esControlValido = !esFormaLibre || /^\d{2}-\d{6,8}$/.test(String(numeroControl || '').trim());
   const notasNcRevertibles = (saldos?.notasPrevias || []).filter((n) => n.tipoDocumento === 'NC' && !n.fueRevertida);
 
@@ -327,15 +328,29 @@ export default function ModalNotasYAnulacion({
       }
 
       const nuevaNotaId = data?.id ?? data?.ventaId;
-      if (nuevaNotaId) {
-        try {
-          await obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: nuevaNotaId, tipo: 'factura' });
-        } catch {
-          alert(`${modo} #${data.numeroFactura} emitida, pero hubo un error al abrir la impresión automática. Puede reimprimirla desde el historial.`);
+      const esDigitalNota = String(data?.formatoEmision || modoEmision || '').toUpperCase() === 'DIGITAL';
+      if (esDigitalNota) {
+        const estDig = String(data?.estadoTimbradoDigital || 'PENDIENTE').toUpperCase();
+        if (estDig === 'TIMBRADO' && nuevaNotaId) {
+          try {
+            await obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: nuevaNotaId, tipo: 'factura' });
+          } catch {
+            alert(`${modo} #${data.numeroFactura} timbrada (Control ${data.numeroControl || '—'}), pero no se pudo abrir el PDF oficial. Puede descargarlo desde el historial.`);
+          }
+          alert(`✅ ${modo === 'NC' ? 'Nota de Crédito' : 'Nota de Débito'} N° ${data.numeroFactura} timbrada ante TFHKA (Control: ${data.numeroControl || '—'}).`);
+        } else {
+          alert(`⚠️ ${modo === 'NC' ? 'Nota de Crédito' : 'Nota de Débito'} N° ${data.numeroFactura} guardada localmente, pero el timbrado digital quedó en estado ${estDig}: ${data?.mensajeTimbradoDigital || 'Reintente desde el Historial POS.'}`);
         }
+      } else {
+        if (nuevaNotaId) {
+          try {
+            await obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: nuevaNotaId, tipo: 'factura' });
+          } catch {
+            alert(`${modo} #${data.numeroFactura} emitida, pero hubo un error al abrir la impresión automática. Puede reimprimirla desde el historial.`);
+          }
+        }
+        alert(`✅ ${modo === 'NC' ? 'Nota de Crédito' : 'Nota de Débito'} N° ${data.numeroFactura} emitida correctamente.`);
       }
-
-      alert(`✅ ${modo === 'NC' ? 'Nota de Crédito' : 'Nota de Débito'} N° ${data.numeroFactura} emitida correctamente.`);
       await onCompletado({ tipo: modo, nuevaNota: data, controlUsado: esFormaLibre ? String(numeroControl || '').trim() : null });
     } catch {
       alert('Error de conexión al emitir el documento de ajuste.');
@@ -345,12 +360,14 @@ export default function ModalNotasYAnulacion({
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.78)', zIndex: 110, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '14px' }}>
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.78)', zIndex: 1050, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '14px' }}>
       <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '18px', width: '920px', maxWidth: '100%', maxHeight: '92vh', overflowY: 'auto', color: C.text }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid ' + C.border, paddingBottom: '10px', marginBottom: '12px' }}>
           <h3 style={{ margin: 0, color: modo === 'ANULAR_FISICA' ? C.rojo : (modo === 'NC' ? C.ambar : C.azul) }}>
             {modo === 'ANULAR_FISICA'
-              ? `🚫 Anulación Física (Sin NC) — Factura #${venta.numeroFactura}`
+              ? (esDigitalVenta
+                ? `🚫 Anulación Directa Digital (TFHKA) — Factura #${venta.numeroFactura}`
+                : `🚫 Anulación Física (Sin NC) — Factura #${venta.numeroFactura}`)
               : modo === 'NC'
                 ? `➖ Emitir Nota de Crédito (NC) sobre Factura #${venta.numeroFactura}`
                 : `➕ Emitir Nota de Débito (ND) sobre Factura #${venta.numeroFactura}`}
@@ -361,15 +378,25 @@ export default function ModalNotasYAnulacion({
         {modo === 'ANULAR_FISICA' ? (
           <form onSubmit={ejecutarAnulacionFisica} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ background: '#2d1215', border: '1px solid #991b1b', borderRadius: '8px', padding: '10px', fontSize: '0.8rem', lineHeight: 1.45 }}>
-              <b>Regla Legal (Art. 22 SNAT/2011/0071):</b> La anulación directa sin Nota de Crédito solo es válida si la factura física nunca salió de la clínica (daño de papel o error de impresión en el acto) y el período contable está abierto. Si el documento ya fue entregado al paciente o seguro, cancele aquí y emita una <b>Nota de Crédito</b>.
+              {esDigitalVenta ? (
+                <><b>Anulación en Línea (TFHKA /api/Anular):</b> La anulación directa del documento digital se transmitirá en línea a la Imprenta Digital. Si TFHKA rechaza la operación (por ejemplo, fuera de la ventana permitida), el ERP abortará la anulación y deberá emitir obligatoriamente una <b>Nota de Crédito (02)</b>.</>
+              ) : (
+                <><b>Regla Legal (Art. 22 SNAT/2011/0071):</b> La anulación directa sin Nota de Crédito solo es válida si la factura física nunca salió de la clínica (daño de papel o error de impresión en el acto) y el período contable está abierto. Si el documento ya fue entregado al paciente o seguro, cancele aquí y emita una <b>Nota de Crédito</b>.</>
+              )}
             </div>
             <div>
-              <label style={{ fontSize: '0.76rem', color: C.mute, display: 'block', marginBottom: '4px' }}>Motivo de anulación física *</label>
-              <input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ej. Daño físico de hoja preimpresa / atasco de impresora" style={inputSt} required />
+              <label style={{ fontSize: '0.76rem', color: C.mute, display: 'block', marginBottom: '4px' }}>
+                {esDigitalVenta ? 'Motivo de anulación digital *' : 'Motivo de anulación física *'}
+              </label>
+              <input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder={esDigitalVenta ? 'Ej. Error de emisión detectado antes de cierre' : 'Ej. Daño físico de hoja preimpresa / atasco de impresora'} style={inputSt} required />
             </div>
             <label style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', background: C.panel2, padding: '10px', borderRadius: '6px', border: '1px solid ' + C.border, cursor: 'pointer', fontSize: '0.8rem' }}>
               <input type="checkbox" checked={confirmRetencion} onChange={(e) => setConfirmRetencion(e.target.checked)} style={{ marginTop: '2px' }} />
-              <span>Confirmo explícitamente que esta factura <b>NO salió de la clínica</b> (no fue entregada al paciente ni al seguro) y que retengo el <b>original y todas las copias físicas</b> para archivo fiscal.</span>
+              {esDigitalVenta ? (
+                <span>Confirmo transmitir la anulación directa ante la <b>Imprenta Digital (TFHKA)</b> y reconozco que si el documento supera el plazo permitido deberá emitirse una <b>Nota de Crédito (02)</b>.</span>
+              ) : (
+                <span>Confirmo explícitamente que esta factura <b>NO salió de la clínica</b> (no fue entregada al paciente ni al seguro) y que retengo el <b>original y todas las copias físicas</b> para archivo fiscal.</span>
+              )}
             </label>
             {!esSupervisor && (
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', background: '#1e1b4b', border: '1px solid #4338ca', borderRadius: '8px', padding: '10px' }}>
@@ -386,7 +413,7 @@ export default function ModalNotasYAnulacion({
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '6px' }}>
               <button type="button" onClick={onClose} style={{ background: C.panel2, color: C.mute, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px 16px', cursor: 'pointer' }}>Cancelar</button>
               <button type="submit" disabled={enviando} style={{ background: C.rojo, color: '#0b1220', fontWeight: 'bold', border: 'none', borderRadius: '6px', padding: '8px 18px', cursor: 'pointer' }}>
-                {enviando ? '⏳ Anulando…' : 'Confirmar Anulación Física'}
+                {enviando ? '⏳ Anulando…' : (esDigitalVenta ? 'Anular en Imprenta Digital' : 'Confirmar Anulación Física')}
               </button>
             </div>
           </form>

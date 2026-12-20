@@ -1,0 +1,1228 @@
+import { useState, useEffect, useContext, useRef, useMemo } from 'react';
+import { ConfigContext } from '../Context/ConfigContext';
+import ArqueoCaja from './ArqueoCaja';
+import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
+import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
+import {
+  formatearDocumentoVisual,
+  normalizarMayusculas,
+  descomponerDocumento,
+  validarDocumentoFiscal,
+  esClienteEventualDoc
+} from '../Utils/identificacionFiscal';
+import {
+  num,
+  round2,
+  fmt2,
+  fmtBs,
+  METODOS_LISTA,
+  infoMetodo,
+  esMetodoUSD,
+  crearFilaPago,
+  incrementarControl,
+  calcularTotalesLote,
+  validarClienteParaEmisionDigital,
+  crearAsignadorPagosLote,
+  badgeEstadoDigital,
+  abrirPdfDigitalOficial,
+  reintentarTimbradoDigital,
+  enviarCorreoDigital,
+  rastrearCorreoDigital,
+  esContribuyenteEspecial,
+  calcularIgtf
+} from '../Utils/posCore';
+import { imprimirFacturaClinica, obtenerYImprimirDocumentoClinico } from '../Utils/impresionClinica';
+
+const C = {
+  bg: '#0b1220', panel: '#1e293b', panel2: '#0f172a', border: '#334155',
+  text: '#e2e8f0', mute: '#94a3b8', dim: '#64748b',
+  azul: '#60a5fa', verde: '#34d399', ambar: '#fbbf24', rojo: '#f87171', morado: '#a78bfa'
+};
+
+const inputEstilo = {
+  background: C.panel2, color: C.text, border: '1px solid ' + C.border,
+  borderRadius: '6px', padding: '7px 10px', fontSize: '0.85rem', outline: 'none',
+  boxSizing: 'border-box'
+};
+
+const bEstilo = (bg) => ({
+  background: bg, color: '#0b1220', border: 'none', borderRadius: '6px',
+  padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem'
+});
+
+const esClienteEventual = (c) => (c ? esClienteEventualDoc(c.rif, c.nombre) : false);
+
+export default function FacturacionPOS() {
+  const { tasa, API_URL, empresaActiva, user } = useContext(ConfigContext);
+  const empresaId = Number(empresaActiva?.id ?? 0);
+  const habilitarCashea = Boolean(empresaActiva?.habilitarCashea);
+  const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(empresaActiva?.rolEnEmpresa || user?.rol || '') || user?.rol === 'AdministradorSistema';
+
+  const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+  const headers = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token });
+
+  // --- Catálogos ---
+  const [clientes, setClientes] = useState([]);
+  const [productos, setProductos] = useState([]);
+  const [cuentasCaja, setCuentasCaja] = useState([]);
+  const [cuentasBancarias, setCuentasBancarias] = useState([]);
+  const [anticiposDisponibles, setAnticiposDisponibles] = useState([]);
+  const [anticiposAplicados, setAnticiposAplicados] = useState([]);
+  const [cargando, setCargando] = useState(true);
+
+  // --- Cliente ---
+  const [clienteFiscal, setClienteFiscal] = useState(null);
+  const [modalCliente, setModalCliente] = useState(false);
+  const [clienteNuevo, setClienteNuevo] = useState({
+    nombre: '', rif: '', tipoIdentificacion: 'RIF', direccion: '', telefono: '', email: ''
+  });
+  const [guardandoCliente, setGuardandoCliente] = useState(false);
+
+  // --- Carrito y Liquidación ---
+  const [carrito, setCarrito] = useState([]);
+  const [condicion, setCondicion] = useState('contado'); // 'contado' | 'mixto' | 'credito'
+  const [financiadorTipo, setFinanciadorTipo] = useState('PACIENTE'); // 'PACIENTE' | 'CASHEA'
+  const [planesCashea, setPlanesCashea] = useState([]);
+  const [planCasheaId, setPlanCasheaId] = useState('');
+  const [numeroOrdenCashea, setNumeroOrdenCashea] = useState('');
+  const [casheaSinInicial, setCasheaSinInicial] = useState(false);
+  const [exonerarIgtf, setExonerarIgtf] = useState(false);
+  const [pagosLista, setPagosLista] = useState(() => [crearFilaPago('EFECTIVO_USD', '')]);
+  const [cuentaCajaId, setCuentaCajaId] = useState('');
+
+  // --- Buscador y Lista ---
+  const [busquedaItems, setBusquedaItems] = useState('');
+  const [indiceSel, setIndiceSel] = useState(-1);
+  const [mostrarResultados, setMostrarResultados] = useState(false);
+  const buscadorRef = useRef(null);
+  const skipFocusOpenRef = useRef(false);
+
+  // --- Pedidos / Cuentas en Espera ---
+  const [pedidosEspera, setPedidosEspera] = useState([]);
+  const [mostrarEspera, setMostrarEspera] = useState(false);
+  const [pedidoActivoId, setPedidoActivoId] = useState(null);
+  const [cargandoPedidoId, setCargandoPedidoId] = useState(null);
+  const [enviando, setEnviando] = useState(false);
+
+  // --- Historial y Notas Ajuste ---
+  const [mostrarHistorial, setMostrarHistorial] = useState(false);
+  const [ventasHistorial, setVentasHistorial] = useState([]);
+  const [cargandoHistorial, setCargandoHistorial] = useState(false);
+  const [busqHistorial, setBusqHistorial] = useState('');
+  const [modalNotaAjuste, setModalNotaAjuste] = useState(null);
+  const [modalPostDigital, setModalPostDigital] = useState(null);
+  const [accionDigitalId, setAccionDigitalId] = useState(null);
+
+  // --- Caja y Modo Emisión ---
+  const [cajaAbierta, setCajaAbierta] = useState(false);
+  const [mostrarControlCaja, setMostrarControlCaja] = useState(false);
+  const [modoEmision, setModoEmision] = useState(empresaActiva?.formatoEmision || 'FORMA_LIBRE');
+  const [numeroControlInicial, setNumeroControlInicial] = useState('');
+  const [ultimoControlEmitido, setUltimoControlEmitido] = useState('');
+  const [controlConfirmado, setControlConfirmado] = useState(false);
+
+  useEffect(() => {
+    if (empresaActiva?.formatoEmision) {
+      setModoEmision(empresaActiva.formatoEmision);
+    }
+  }, [empresaActiva?.formatoEmision]);
+
+  // Cargar catálogos
+  useEffect(() => {
+    let activo = true;
+    async function cargar() {
+      if (!empresaId) return;
+      setCargando(true);
+      const get = async (u) => {
+        const r = await fetch(API_URL + u, { headers: headers() });
+        if (!r.ok) throw new Error('GET ' + u + ' -> ' + r.status);
+        return r.json();
+      };
+      const arr = (d) => (Array.isArray(d) ? d : (d?.$values || []));
+
+      try {
+        const [cli, prod, ctas, ctasBco, cja, peds, planesCsh] = await Promise.all([
+          get('/Clientes?empresaId=' + empresaId),
+          get('/Productos?empresaId=' + empresaId),
+          get('/Contabilidad/plan-cuentas?empresaId=' + empresaId),
+          get('/Bancos/cuentas?empresaId=' + empresaId).catch(() => []),
+          get('/Ventas/estado-caja?empresaId=' + empresaId).catch(() => ({ abierta: false })),
+          get('/Pedidos?empresaId=' + empresaId).catch(() => []),
+          habilitarCashea ? get('/Cashea/planes?empresaId=' + empresaId).catch(() => []) : Promise.resolve([])
+        ]);
+        if (!activo) return;
+
+        const cliLista = arr(cli);
+        if (!cliLista.some((c) => esClienteEventual(c))) {
+          try {
+            const evRes = await get('/Clientes/buscar/EVENTUAL?empresaId=' + empresaId);
+            const evArr = arr(evRes);
+            if (evArr.length > 0) cliLista.unshift(evArr[0]);
+          } catch { /* sin eventual */ }
+        }
+        setClientes(cliLista);
+        setProductos(arr(prod));
+        const bcoArr = arr(ctasBco).filter((b) => b.activa !== false);
+        setCuentasBancarias(bcoArr);
+        setPedidosEspera(arr(peds).filter((p) => p.estado !== 'Facturado' && p.estado !== 'Anulado'));
+        const planesActivos = arr(planesCsh).filter((p) => p.activo !== false);
+        setPlanesCashea(planesActivos);
+        if (planesActivos.length > 0) setPlanCasheaId(String(planesActivos[0].id));
+
+        const listaCajas = arr(ctas).filter((c) => {
+          const cod = String(c.codigoCuenta || '').trim();
+          const mov = c.esMovimiento === true || c.esMovimiento === 1;
+          return mov && (cod.startsWith('1.1.1') || cod.startsWith('111'));
+        });
+        setCuentasCaja(listaCajas);
+        const defCaja = listaCajas.find((c) => String(c.codigoCuenta || '').trim() === '1.1.1.1.01')
+          || listaCajas.find((c) => String(c.codigoCuenta || '').trim().startsWith('1.1.1.1'))
+          || listaCajas[0];
+        if (defCaja) setCuentaCajaId(String(defCaja.id));
+        setCajaAbierta(Boolean(cja?.abierta ?? cja?.isAbierta));
+      } catch (e) {
+        console.error(e);
+        alert('Error cargando catálogos del POS Comercial.');
+      } finally {
+        if (activo) setCargando(false);
+      }
+    }
+    cargar();
+    return () => { activo = false; };
+  }, [empresaId, habilitarCashea]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Atajos F2 y F10
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        buscadorRef.current?.focus();
+      } else if (e.key === 'F10') {
+        e.preventDefault();
+        finalizarVenta();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  // Cargar anticipos disponibles si cambia clienteFiscal
+  useEffect(() => {
+    let activo = true;
+    async function cargarAnt() {
+      if (!empresaId || !clienteFiscal?.id || esClienteEventual(clienteFiscal)) {
+        setAnticiposDisponibles([]);
+        setAnticiposAplicados([]);
+        return;
+      }
+      try {
+        const res = await fetch(`${API_URL}/Anticipos/disponibles?empresaId=${empresaId}&pacienteId=${clienteFiscal.id}`, {
+          headers: headers()
+        });
+        if (res.ok && activo) {
+          const data = await res.json();
+          setAnticiposDisponibles(Array.isArray(data) ? data : (data?.$values || []));
+          setAnticiposAplicados([]);
+        }
+      } catch {
+        if (activo) setAnticiposDisponibles([]);
+      }
+    }
+    cargarAnt();
+    return () => { activo = false; };
+  }, [empresaId, clienteFiscal?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Opciones planas de catálogo (comercial: Producto / Servicio)
+  const opcionesCatalogo = useMemo(() => {
+    const lista = [];
+    for (const p of productos) {
+      const unidades = p.unidadesDeVenta?.$values || p.unidadesDeVenta || [];
+      const pctIva = num(p.tasaIVA?.porcentaje ?? p.porcentajeIva ?? 0);
+      for (const u of unidades) {
+        const p1 = num(u.precioMonedaBase);
+        const p2 = num(u.precio2MonedaBase);
+        const p3 = num(u.precio3MonedaBase);
+        const precioDef = p1 > 0 ? p1 : (p2 > 0 ? p2 : p3);
+        lista.push({
+          key: `${p.codigoProd}-${u.idProductoUnidad}`,
+          codigoProd: p.codigoProd,
+          idProductoUnidad: u.idProductoUnidad,
+          unidad: u.nombreUnidad || 'UNIDAD',
+          cantidadEquivalente: num(u.cantidadEquivalente) || 1,
+          descripcion: p.descripcion,
+          naturalezaItem: p.naturalezaItem || (p.esServicio ? 'SERVICIO' : 'PRODUCTO'),
+          esServicio: Boolean(p.esServicio),
+          controlaInventario: Boolean(p.controlaInventario),
+          stockActual: num(p.stockActual),
+          porcentajeIva: pctIva,
+          precioMonedaBase: precioDef,
+          precio1: p1,
+          precio2: p2,
+          precio3: p3,
+          conceptoOperacionalId: p.conceptoOperacionalId,
+          codigoBarras: u.codigoBarras || p.codigoBarras || ''
+        });
+      }
+    }
+    return lista;
+  }, [productos]);
+
+  const resultadosBusqueda = useMemo(() => {
+    const q = busquedaItems.trim().toLowerCase();
+    if (!q) return opcionesCatalogo.slice(0, 15);
+    return opcionesCatalogo.filter((o) =>
+      `${o.codigoProd} ${o.descripcion} ${o.codigoBarras} ${o.unidad}`.toLowerCase().includes(q)
+    ).slice(0, 30);
+  }, [opcionesCatalogo, busquedaItems]);
+
+  const agregarAlCarrito = (op) => {
+    setCarrito((prev) => {
+      const idx = prev.findIndex((x) => x.idProductoUnidad === op.idProductoUnidad);
+      if (idx >= 0) {
+        return prev.map((x, i) => (i === idx ? { ...x, cantidad: num(x.cantidad) + 1 } : x));
+      }
+      return [...prev, {
+        uid: `${op.idProductoUnidad}-${Date.now()}`,
+        codigoProd: op.codigoProd,
+        idProductoUnidad: op.idProductoUnidad,
+        unidad: op.unidad,
+        descripcion: op.descripcion,
+        cantidad: 1,
+        precioMonedaBase: op.precioMonedaBase,
+        porcentajeIva: op.porcentajeIva,
+        naturalezaItem: op.naturalezaItem,
+        conceptoOperacionalId: op.conceptoOperacionalId
+      }];
+    });
+    setBusquedaItems('');
+    setIndiceSel(-1);
+    skipFocusOpenRef.current = true;
+    setMostrarResultados(false);
+  };
+
+  const loteCalculado = useMemo(
+    () => calcularTotalesLote(carrito, null, num(tasa)),
+    [carrito, tasa]
+  );
+
+  const esMixto = condicion === 'mixto';
+  const esCashea = habilitarCashea && esMixto && financiadorTipo === 'CASHEA';
+  const sinInicialCashea = esCashea && casheaSinInicial;
+  const esCredito = condicion === 'credito';
+
+  const totalBase = loteCalculado.totalBase;
+  const totalExt = loteCalculado.totalExt;
+
+  const pagosActivos = useMemo(
+    () => (sinInicialCashea || esCredito ? [] : pagosLista.filter((p) => num(p.monto) > 0)),
+    [pagosLista, sinInicialCashea, esCredito]
+  );
+
+  const totalPagosUSD = useMemo(() => {
+    const tVal = num(tasa);
+    return round2(pagosActivos.reduce((s, r) => {
+      const m = num(r.monto);
+      return s + (esMetodoUSD(r.metodoPago) ? m : (tVal > 0 ? m / tVal : 0));
+    }, 0));
+  }, [pagosActivos, tasa]);
+
+  const totalAnticiposUSD = useMemo(
+    () => round2(anticiposAplicados.reduce((s, a) => s + num(a.montoUSD), 0)),
+    [anticiposAplicados]
+  );
+
+  const totalPagadoBase = round2(totalPagosUSD + totalAnticiposUSD);
+  const igtfResumen = calcularIgtf({
+    tipoContribuyente: empresaActiva?.tipoContribuyente,
+    exonerarIgtf,
+    totalConIvaUSD: totalBase,
+    totalConIvaBs: totalExt,
+    tasa: num(tasa),
+    pagos: (sinInicialCashea || esCredito) ? [] : pagosActivos,
+    anticiposUSD: totalAnticiposUSD
+  });
+  const totalAPagarUSD = igtfResumen.totalAPagarUSD;
+  const totalAPagarBs = igtfResumen.totalAPagarBs;
+  const pagadoNetoFacturaUSD = round2(Math.max(0, totalPagadoBase - igtfResumen.montoIgtfUSD));
+  const esControlValido = modoEmision !== 'FORMA_LIBRE' || /^\d{2}-\d{6,8}$/.test(numeroControlInicial.trim());
+
+  const buscarClienteEventual = () => clientes.find((c) => esClienteEventual(c)) || null;
+
+  const altaCliente = async () => {
+    const nombre = normalizarMayusculas(clienteNuevo.nombre);
+    const direccion = normalizarMayusculas(clienteNuevo.direccion);
+    const telefono = clienteNuevo.telefono.trim();
+    const email = String(clienteNuevo.email || '').trim();
+    if (!nombre) { alert('Indique nombre / razón social del cliente.'); return; }
+    const partesDoc = descomponerDocumento(clienteNuevo.rif, clienteNuevo.tipoIdentificacion, true);
+    const validDoc = validarDocumentoFiscal({ ...partesDoc, exigirRif: false, permitirClienteEventual: modoEmision !== 'DIGITAL' });
+    if (!validDoc.valido) { alert(validDoc.error); return; }
+
+    setGuardandoCliente(true);
+    try {
+      const res = await fetch(API_URL + '/Clientes', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({
+          nombre,
+          rif: validDoc.canonico,
+          tipoIdentificacion: validDoc.tipoIdentificacion,
+          direccion: direccion || null,
+          telefono: telefono || null,
+          email: email || null,
+          empresaId,
+          esPaciente: false
+        })
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        let msg = txt;
+        try { msg = JSON.parse(txt)?.message || txt; } catch { /* */ }
+        alert('Error: ' + msg);
+        return;
+      }
+      const creado = await res.json();
+      setClientes((prev) => [creado, ...prev]);
+      setClienteFiscal(creado);
+      setModalCliente(false);
+      setClienteNuevo({ nombre: '', rif: '', tipoIdentificacion: 'RIF', direccion: '', telefono: '', email: '' });
+    } catch {
+      alert('Error de conexión al guardar cliente.');
+    } finally {
+      setGuardandoCliente(false);
+    }
+  };
+
+  const abrirHistorialPOS = async () => {
+    setMostrarHistorial(true);
+    setCargandoHistorial(true);
+    try {
+      const res = await fetch(`${API_URL}/Ventas?empresaId=${empresaId}&origen=POS`, { headers: headers() });
+      if (res.ok) {
+        const data = await res.json();
+        const arr = Array.isArray(data) ? data : (data?.$values || []);
+        setVentasHistorial(arr.sort((a, b) => (b.ventaId ?? b.id ?? 0) - (a.ventaId ?? a.id ?? 0)));
+      }
+    } catch {
+      alert('Error cargando historial POS.');
+    } finally {
+      setCargandoHistorial(false);
+    }
+  };
+
+  const guardarEnEspera = async () => {
+    if (carrito.length === 0) { alert('Agregue al menos un ítem para guardar en espera.'); return; }
+    const cli = clienteFiscal || buscarClienteEventual();
+    if (!cli) { alert('Seleccione o cree un cliente primero.'); return; }
+    try {
+      const body = {
+        empresaId,
+        clienteId: cli.id,
+        condicionPago: condicion,
+        financiadorTipo: esMixto ? financiadorTipo : null,
+        planCasheaId: esCashea && planCasheaId ? Number(planCasheaId) : null,
+        numeroOrdenCashea: esCashea ? numeroOrdenCashea.trim() : null,
+        casheaSinInicial: Boolean(sinInicialCashea),
+        detalles: carrito.map((l) => ({
+          codigoProd: l.codigoProd,
+          idProductoUnidad: l.idProductoUnidad,
+          cantidad: num(l.cantidad),
+          precioUnitarioUSD: round2(l.precioMonedaBase),
+          tasaIVA: num(l.porcentajeIva)
+        }))
+      };
+      const url = pedidoActivoId ? `${API_URL}/Pedidos/${pedidoActivoId}` : `${API_URL}/Pedidos`;
+      const method = pedidoActivoId ? 'PUT' : 'POST';
+      const res = await fetch(url, { method, headers: headers(), body: JSON.stringify(body) });
+      if (!res.ok) { alert(await res.text()); return; }
+      const peds = await fetch(`${API_URL}/Pedidos?empresaId=${empresaId}`, { headers: headers() }).then((r) => r.json());
+      const arr = Array.isArray(peds) ? peds : (peds?.$values || []);
+      setPedidosEspera(arr.filter((p) => p.estado !== 'Facturado' && p.estado !== 'Anulado'));
+      setCarrito([]);
+      setPedidoActivoId(null);
+      alert('✅ Cuenta guardada en espera.');
+    } catch {
+      alert('Error al guardar cuenta en espera.');
+    }
+  };
+
+  const cargarPedido = async (id) => {
+    setCargandoPedidoId(id);
+    try {
+      const res = await fetch(`${API_URL}/Pedidos/${id}?empresaId=${empresaId}`, { headers: headers() });
+      if (!res.ok) { alert('No se pudo cargar el pedido.'); return; }
+      const ped = await res.json();
+      const cli = clientes.find((c) => Number(c.id) === Number(ped.clienteId));
+      if (cli) setClienteFiscal(cli);
+      const dets = (ped.detalles || []).map((d, idx) => ({
+        uid: `${d.idProductoUnidad}-${idx}-${Date.now()}`,
+        codigoProd: d.codigoProd,
+        idProductoUnidad: d.idProductoUnidad,
+        unidad: d.nombreUnidad || 'UNIDAD',
+        descripcion: d.descripcion || d.codigoProd,
+        cantidad: num(d.cantidad),
+        precioMonedaBase: num(d.precioUnitarioUSD),
+        porcentajeIva: num(d.tasaIVA)
+      }));
+      setCarrito(dets);
+      setPedidoActivoId(ped.id);
+      if (ped.condicionPago) setCondicion(ped.condicionPago);
+      if (ped.financiadorTipo) setFinanciadorTipo(ped.financiadorTipo);
+      setMostrarEspera(false);
+    } finally {
+      setCargandoPedidoId(null);
+    }
+  };
+
+  const finalizarVenta = async () => {
+    if (carrito.length === 0) { alert('Agregue al menos un ítem.'); return; }
+    if (!cajaAbierta) {
+      alert('La caja está cerrada. Abra el turno en Control de Caja antes de facturar.');
+      setMostrarControlCaja(true);
+      return;
+    }
+    if (!(num(tasa) > 0)) { alert('No hay tasa BCV vigente.'); return; }
+
+    const clienteSeleccionado = clienteFiscal || buscarClienteEventual();
+    if (!clienteSeleccionado) { alert('Seleccione o registre un cliente antes de facturar.'); return; }
+
+    if (modoEmision === 'DIGITAL') {
+      const errDigital = validarClienteParaEmisionDigital(clienteSeleccionado);
+      if (errDigital) { alert(errDigital); return; }
+    }
+
+    if ((esCredito || esMixto) && (!clienteFiscal || esClienteEventual(clienteFiscal))) {
+      alert('Para Crédito o Modo Mixto seleccione un cliente registrado (no Cliente Eventual).');
+      return;
+    }
+    if (esCashea && !numeroOrdenCashea.trim()) {
+      alert('Ingrese el N° de Orden Cashea.');
+      return;
+    }
+    if (condicion === 'contado' && totalPagadoBase < totalAPagarUSD - 0.005) {
+      alert(igtfResumen.montoIgtfUSD > 0
+        ? `Pago insuficiente. Con IGTF (3%), el total a pagar es $${fmt2(totalAPagarUSD)} USD.`
+        : 'Pago insuficiente para facturar de contado.');
+      return;
+    }
+    if (esMixto && !esCashea && pagadoNetoFacturaUSD <= 0.005) {
+      alert('En modo Mixto cobre una inicial neta mayor a 0.');
+      return;
+    }
+    if (esMixto && totalBase - pagadoNetoFacturaUSD <= 0.005) {
+      alert('El pago recibido cubre el 100%. Cambie a Contado.');
+      return;
+    }
+    if (!esCredito && !sinInicialCashea) {
+      for (const f of pagosActivos) {
+        const meta = infoMetodo(f.metodoPago);
+        if (meta.requiereBanco && cuentasBancarias.length > 0 && !f.cuentaBancariaId) {
+          alert(`Seleccione el Banco / Punto de Venta para ${meta.label}.`);
+          return;
+        }
+        if (meta.requiereRef && !String(f.referencia || '').trim()) {
+          alert(`Ingrese el N° de Referencia para ${meta.label}.`);
+          return;
+        }
+      }
+    }
+    if (modoEmision === 'FORMA_LIBRE') {
+      if (!esControlValido) { alert('Ingrese un N° de Control preimpreso válido (ej. 00-000001).'); return; }
+      if (!controlConfirmado) { alert('Confirme la alineación física de la Forma Libre.'); return; }
+    }
+
+    const asignarPagos = crearAsignadorPagosLote(pagosActivos, anticiposAplicados, num(tasa));
+    const inicialObj = (esCredito || sinInicialCashea)
+      ? 0
+      : (esMixto ? round2(Math.min(totalAPagarUSD, totalPagadoBase)) : totalAPagarUSD);
+    const { apps, asignados } = (esCredito || sinInicialCashea) ? { apps: [], asignados: [] } : asignarPagos(inicialObj);
+    const inicialReal = round2(asignados.reduce((s, p) => s + num(p.montoMonedaBase), 0) + apps.reduce((s, a) => s + num(a.montoUSD), 0));
+    const inicialNetaFactura = sinInicialCashea ? 0 : round2(Math.max(0, inicialReal - igtfResumen.montoIgtfUSD));
+    const financiadoUSD = esMixto ? round2(Math.max(0, totalBase - inicialNetaFactura)) : 0;
+
+    const controlAsignado = modoEmision === 'FORMA_LIBRE' ? numeroControlInicial.trim() : null;
+    const tasaVal = num(tasa);
+    const metodos = asignados.map((p) => p.metodoPago);
+    const metodoPagoCab = esCredito
+      ? 'CREDITO'
+      : (esCashea
+        ? 'CASHEA_MIXTO'
+        : (esMixto ? 'MIXTO' : (metodos.length === 1 ? metodos[0] : (metodos.length > 1 ? 'MIXTO' : 'EFECTIVO_USD'))));
+
+    const payload = {
+      clienteId: clienteSeleccionado.id,
+      empresaId,
+      usuario: user?.username || 'CAJA',
+      esCredito,
+      fechaVenta: new Date().toISOString(),
+      fechaVencimiento: (esCredito || esMixto) ? new Date(Date.now() + 15 * 86400000).toISOString() : null,
+      tipoMoneda: 'USD',
+      tasaDia: tasaVal,
+      tasaDeCambio: tasaVal,
+      metodoPago: metodoPagoCab,
+      isAnulada: false,
+      numeroControl: controlAsignado,
+      observaciones: `POS Comercial (${modoEmision})`,
+      totalMonedaBase: loteCalculado.totalBase,
+      totalMonedaExt: loteCalculado.totalExt,
+      subtotalMonedaBase: loteCalculado.subtotalBase,
+      ivaMonedaBase: loteCalculado.ivaBase,
+      subtotalMonedaExt: loteCalculado.subtotalExt,
+      ivaMonedaExt: loteCalculado.ivaExt,
+      pedidoId: pedidoActivoId || null,
+      cuentaCajaId: (!esCredito && !sinInicialCashea && cuentaCajaId) ? Number(cuentaCajaId) : null,
+      contieneTerceros: false,
+      formatoEmision: modoEmision,
+      emisionResumidaClinica: false,
+      esVentaMixta: esMixto,
+      financiadorTipo: esMixto ? financiadorTipo : null,
+      esVentaCashea: esCashea,
+      planCasheaId: esCashea && planCasheaId ? Number(planCasheaId) : null,
+      numeroOrdenCashea: esCashea ? numeroOrdenCashea.trim() : null,
+      montoInicialCasheaUSD: esCashea ? (sinInicialCashea ? 0 : inicialNetaFactura) : 0,
+      montoFinanciadoCasheaUSD: esCashea ? (sinInicialCashea ? totalBase : financiadoUSD) : 0,
+      exonerarIgtf: Boolean(exonerarIgtf),
+      aplicacionesAnticipo: sinInicialCashea ? [] : apps,
+      pagos: sinInicialCashea ? [] : asignados,
+      detalles: carrito.map((l) => {
+        const precioBase = round2(l.precioMonedaBase);
+        const subBase = round2(precioBase * num(l.cantidad));
+        const pct = num(l.porcentajeIva);
+        const ivaBaseL = round2(subBase * (pct / 100));
+        const pUnitBs = round2(precioBase * tasaVal);
+        const subBs = round2(pUnitBs * num(l.cantidad));
+        const ivaBs = pct > 0 ? round2(subBs * (pct / 100)) : 0;
+        return {
+          codigoProd: l.codigoProd,
+          idProductoUnidad: l.idProductoUnidad,
+          nombreUnidad: l.unidad,
+          cantidad: num(l.cantidad),
+          precioUnitarioMonedaBase: precioBase,
+          subtotalLineaMonedaBase: subBase,
+          tasaIVA: pct,
+          totalLineaMonedaBase: round2(subBase + ivaBaseL),
+          precioUnitarioMonedaExt: pUnitBs,
+          subtotalLineaMonedaExt: subBs,
+          ivaLineaMonedaExt: ivaBs,
+          totalLineaMonedaExt: round2(subBs + ivaBs),
+          conceptoOperacionalId: l.conceptoOperacionalId ?? null,
+          esCuentaDeTerceros: false,
+          naturalezaItem: l.naturalezaItem || 'PRODUCTO',
+          descripcionSnapshot: l.descripcion
+        };
+      })
+    };
+
+    setEnviando(true);
+    try {
+      const res = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
+      if (!res.ok) {
+        alert(`Error al registrar factura: ${await res.text()}`);
+        return;
+      }
+      const ventaCreada = await res.json();
+      const esDigitalVenta = String(ventaCreada?.formatoEmision || modoEmision).toUpperCase() === 'DIGITAL';
+      if (esDigitalVenta) {
+        const vId = ventaCreada?.ventaId ?? ventaCreada?.id;
+        if (String(ventaCreada?.estadoTimbradoDigital || '').toUpperCase() === 'TIMBRADO' && vId) {
+          abrirPdfDigitalOficial({ API_URL, headers, empresaId, ventaId: vId }).catch((e) => {
+            alert(`Factura timbrada (Control ${ventaCreada?.numeroControl || '—'}), pero no se pudo abrir el PDF oficial: ${e?.message || ''}`);
+          });
+        }
+        setModalPostDigital(ventaCreada);
+      } else {
+        imprimirFacturaClinica([{
+          venta: ventaCreada,
+          lote: {
+            ...loteCalculado,
+            baseIgtfUSD: igtfResumen.baseIgtfUSD,
+            baseIgtfBs: igtfResumen.baseIgtfBs,
+            montoIgtfUSD: igtfResumen.montoIgtfUSD,
+            montoIgtfBs: igtfResumen.montoIgtfBs
+          },
+          controlAsignado,
+          pagosLote: asignados,
+          aplicacionesLote: apps,
+          financiadoLoteUSD: esCredito ? totalBase : financiadoUSD,
+          numeroOrdenCasheaLote: esCashea ? numeroOrdenCashea.trim() : null
+        }], {
+          cliente: clienteSeleccionado,
+          tasaDeCambio: tasaVal,
+          esCredito,
+          esMixto,
+          esCashea,
+          financiadorTipo,
+          formatoEmision: modoEmision,
+          emisionResumida: false
+        }, cuentasBancarias);
+      }
+
+      if (modoEmision === 'FORMA_LIBRE' && esControlValido) {
+        setUltimoControlEmitido(controlAsignado || '');
+        setNumeroControlInicial(incrementarControl(controlAsignado, 1));
+        setControlConfirmado(false);
+      }
+
+      setCarrito([]);
+      setClienteFiscal(null);
+      setPagosLista([crearFilaPago('EFECTIVO_USD', '')]);
+      setAnticiposAplicados([]);
+      setCondicion('contado');
+      setNumeroOrdenCashea('');
+      setCasheaSinInicial(false);
+      setExonerarIgtf(false);
+      setPedidoActivoId(null);
+    } catch {
+      alert('Error de conexión al finalizar venta.');
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  if (cargando) {
+    return <div style={{ padding: '40px', textAlign: 'center', color: C.mute }}>⏳ Cargando Punto de Venta Comercial…</div>;
+  }
+
+  return (
+    <div style={{ padding: '14px 18px', color: C.text, background: C.bg, minHeight: '100vh' }}>
+      {/* Barra superior */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px', background: C.panel, padding: '10px 14px', borderRadius: '10px', border: '1px solid ' + C.border }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: '1.1rem', color: C.azul }}>
+            🛒 Facturación POS Comercial — {empresaActiva?.razonSocial || empresaActiva?.nombre}
+          </h2>
+          <div style={{ fontSize: '0.76rem', color: C.mute }}>
+            Tasa BCV: <b style={{ color: C.ambar }}>{num(tasa).toFixed(4)} Bs./$</b> · Emisión:{' '}
+            <b style={{ color: modoEmision === 'DIGITAL' ? C.verde : C.azul }}>{modoEmision}</b> · Caja:{' '}
+            <b style={{ color: cajaAbierta ? C.verde : C.rojo }}>{cajaAbierta ? 'ABIERTA' : 'CERRADA'}</b>
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => setMostrarControlCaja(true)} style={bEstilo(cajaAbierta ? C.verde : C.ambar)}>
+            💼 Control de Caja / Arqueo
+          </button>
+          <button type="button" onClick={() => setMostrarEspera(true)} style={bEstilo(C.morado)}>
+            🕒 Cuentas en Espera ({pedidosEspera.length})
+          </button>
+          <button type="button" onClick={guardarEnEspera} style={bEstilo('#94a3b8')}>
+            💾 Guardar en Espera
+          </button>
+          <button type="button" onClick={abrirHistorialPOS} style={bEstilo(C.azul)}>
+            📜 Historial / NC-ND
+          </button>
+        </div>
+      </div>
+
+      {/* Grilla principal */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1.45fr 1fr', gap: '14px', alignItems: 'start' }}>
+        {/* Columna izquierda: Cliente + Buscador + Carrito */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {/* Cliente Fiscal */}
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+              <span style={{ fontSize: '0.82rem', fontWeight: 'bold', color: C.azul }}>👤 Cliente Fiscal</span>
+              <button type="button" onClick={() => setModalCliente(true)} style={bEstilo(C.verde)}>+ Nuevo Cliente</button>
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <select
+                value={clienteFiscal?.id || ''}
+                onChange={(e) => setClienteFiscal(clientes.find((c) => Number(c.id) === Number(e.target.value)) || null)}
+                style={{ ...inputEstilo, flex: 1 }}
+              >
+                <option value="">
+                  {modoEmision === 'DIGITAL' ? '— Seleccione cliente con RIF/CI y Correo/Dirección —' : 'CLIENTE EVENTUAL (V-00000000-0)'}
+                </option>
+                {clientes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatearDocumentoVisual(c.rif, c.tipoIdentificacion)} · {c.nombre} {c.email ? `(${c.email})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {clienteFiscal && (
+              <div style={{ fontSize: '0.74rem', color: C.mute, marginTop: '6px' }}>
+                📍 {clienteFiscal.direccion || 'Sin dirección'} · 📞 {clienteFiscal.telefono || 'S/T'} · ✉️ {clienteFiscal.email || 'Sin correo'}
+              </div>
+            )}
+          </div>
+
+          {/* Buscador + Tabla carrito */}
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '12px' }}>
+            <div style={{ position: 'relative', marginBottom: '10px' }}>
+              <input
+                ref={buscadorRef}
+                value={busquedaItems}
+                onFocus={() => {
+                  if (skipFocusOpenRef.current) { skipFocusOpenRef.current = false; return; }
+                  setMostrarResultados(true);
+                }}
+                onChange={(e) => { setBusquedaItems(e.target.value); setMostrarResultados(true); setIndiceSel(0); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setMostrarResultados(true);
+                    setIndiceSel((p) => Math.min(resultadosBusqueda.length - 1, p + 1));
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setIndiceSel((p) => Math.max(0, p - 1));
+                  } else if (e.key === 'Enter' && resultadosBusqueda.length > 0) {
+                    e.preventDefault();
+                    agregarAlCarrito(resultadosBusqueda[Math.max(0, indiceSel)]);
+                  } else if (e.key === 'Escape') {
+                    setMostrarResultados(false);
+                  }
+                }}
+                placeholder="🔍 Buscar producto o servicio por código, barras o nombre (F2)…"
+                style={{ ...inputEstilo, width: '100%' }}
+              />
+              {mostrarResultados && resultadosBusqueda.length > 0 && (
+                <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 60, maxHeight: '280px', overflowY: 'auto', background: '#0f172a', border: '1px solid #3b82f6', borderRadius: '8px' }}>
+                  {resultadosBusqueda.map((op, i) => (
+                    <div
+                      key={op.key}
+                      onMouseDown={() => agregarAlCarrito(op)}
+                      style={{
+                        padding: '8px 10px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                        background: i === indiceSel ? '#1e3a8a' : 'transparent', borderBottom: '1px solid ' + C.border, fontSize: '0.8rem'
+                      }}
+                    >
+                      <span>
+                        <b>[{op.codigoProd}] {op.descripcion}</b> · <span style={{ color: C.mute }}>{op.unidad}</span>
+                        {op.controlaInventario && <span style={{ color: C.ambar, marginLeft: '6px' }}>Stock: {op.stockActual}</span>}
+                      </span>
+                      <span style={{ color: C.verde, fontWeight: 'bold' }}>
+                        ${fmt2(op.precioMonedaBase)} ({op.porcentajeIva > 0 ? `IVA ${op.porcentajeIva}%` : 'Exento'})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid ' + C.border, color: C.mute, textAlign: 'left' }}>
+                    <th style={{ padding: '6px' }}>Ítem</th>
+                    <th style={{ padding: '6px', width: '75px' }}>Cant.</th>
+                    <th style={{ padding: '6px', width: '95px' }}>Precio $</th>
+                    <th style={{ padding: '6px', textAlign: 'center' }}>IVA</th>
+                    <th style={{ padding: '6px', textAlign: 'right' }}>Subtotal Bs.</th>
+                    <th style={{ padding: '6px', width: '36px' }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {carrito.length === 0 ? (
+                    <tr><td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: C.dim }}>Carrito vacío. Pulse F2 para buscar ítems.</td></tr>
+                  ) : carrito.map((l) => {
+                    const pBs = round2(num(l.precioMonedaBase) * num(tasa));
+                    const subBs = round2(pBs * num(l.cantidad));
+                    return (
+                      <tr key={l.uid} style={{ borderBottom: '1px solid ' + C.border }}>
+                        <td style={{ padding: '6px' }}>
+                          <b>{l.descripcion}</b><br />
+                          <span style={{ fontSize: '0.72rem', color: C.mute }}>{l.codigoProd} · {l.unidad}</span>
+                        </td>
+                        <td style={{ padding: '6px' }}>
+                          <input type="number" step="0.01" min="0.01" value={l.cantidad} onChange={(e) => setCarrito((p) => p.map((x) => (x.uid === l.uid ? { ...x, cantidad: e.target.value } : x)))} style={{ ...inputEstilo, width: '70px', padding: '4px' }} />
+                        </td>
+                        <td style={{ padding: '6px' }}>
+                          <input type="number" step="0.01" min="0.01" value={l.precioMonedaBase} onChange={(e) => setCarrito((p) => p.map((x) => (x.uid === l.uid ? { ...x, precioMonedaBase: e.target.value } : x)))} style={{ ...inputEstilo, width: '85px', padding: '4px' }} />
+                        </td>
+                        <td style={{ padding: '6px', textAlign: 'center' }}>{l.porcentajeIva > 0 ? `${l.porcentajeIva}%` : 'E'}</td>
+                        <td style={{ padding: '6px', textAlign: 'right', fontWeight: 'bold' }}>{fmtBs(subBs)} Bs.</td>
+                        <td style={{ padding: '6px' }}>
+                          <button type="button" onClick={() => setCarrito((p) => p.filter((x) => x.uid !== l.uid))} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer' }}>✖</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        {/* Columna derecha: Totales + Condición + Pagos + Emisión */}
+        <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ background: C.panel2, borderRadius: '8px', padding: '10px', border: '1px solid ' + C.border }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: C.mute }}>
+              <span>SubTotal Bs. / Ref. USD:</span>
+              <span>{fmtBs(loteCalculado.subtotalExt)} Bs. ($ {fmt2(loteCalculado.subtotalBase)})</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: C.mute }}>
+              <span>IVA Bs. / Ref. USD:</span>
+              <span>{fmtBs(loteCalculado.ivaExt)} Bs. ($ {fmt2(loteCalculado.ivaBase)})</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: igtfResumen.montoIgtfUSD > 0 ? '0.86rem' : '1.1rem', fontWeight: 'bold', color: igtfResumen.montoIgtfUSD > 0 ? C.text : C.verde, borderTop: '1px solid ' + C.border, marginTop: '6px', paddingTop: '6px' }}>
+              <span>{igtfResumen.montoIgtfUSD > 0 ? 'Total Factura (c/IVA):' : 'TOTAL A PAGAR:'}</span>
+              <span>{fmtBs(totalExt)} Bs. (Ref. $ {fmt2(totalBase)})</span>
+            </div>
+            {igtfResumen.montoIgtfUSD > 0 && (
+              <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed ' + C.border, display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '0.78rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: C.mute }}>
+                  <span>Base IGTF (3%):</span>
+                  <span>{fmtBs(igtfResumen.baseIgtfBs)} Bs. ($ {fmt2(igtfResumen.baseIgtfUSD)})</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: C.ambar, fontWeight: 'bold' }}>
+                  <span>IGTF Percibido (3%):</span>
+                  <span>{fmtBs(igtfResumen.montoIgtfBs)} Bs. ($ {fmt2(igtfResumen.montoIgtfUSD)})</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.05rem', fontWeight: 'bold', color: C.verde, borderTop: '1px solid ' + C.border, paddingTop: '4px' }}>
+                  <span>Total a Pagar (incl. IGTF):</span>
+                  <span>{fmtBs(totalAPagarBs)} Bs. ($ {fmt2(totalAPagarUSD)})</span>
+                </div>
+              </div>
+            )}
+            {esContribuyenteEspecial(empresaActiva?.tipoContribuyente) && igtfResumen.pagosDivisasUSD > 0 && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', paddingTop: '5px', borderTop: '1px solid ' + C.border, fontSize: '0.74rem', color: exonerarIgtf ? C.ambar : C.mute, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={exonerarIgtf}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    if (next && !window.confirm('¿Confirma exonerar el IGTF (3%) por tratarse de una operación legalmente exenta/exonerada?')) return;
+                    setExonerarIgtf(next);
+                  }}
+                />
+                <span>Exonerar IGTF (operación exenta/exonerada)</span>
+              </label>
+            )}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: habilitarCashea ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)', gap: '6px' }}>
+            <button type="button" onClick={() => { setCondicion('contado'); setCasheaSinInicial(false); }} style={bEstilo(condicion === 'contado' ? C.verde : '#475569')}>Contado</button>
+            {habilitarCashea && (
+              <button type="button" onClick={() => { setCondicion('mixto'); setFinanciadorTipo('CASHEA'); }} style={bEstilo(esCashea ? C.morado : '#475569')}>🟣 Cashea</button>
+            )}
+            <button type="button" onClick={() => { setCondicion('mixto'); setFinanciadorTipo('PACIENTE'); setCasheaSinInicial(false); }} style={bEstilo(esMixto && !esCashea ? C.ambar : '#475569')}>Mixto</button>
+            <button type="button" onClick={() => { setCondicion('credito'); setCasheaSinInicial(false); }} style={bEstilo(esCredito ? C.azul : '#475569')}>Crédito</button>
+          </div>
+
+          {esCashea && (
+            <div style={{ background: '#1e1b4b', border: '1px solid #7c3aed', borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.78rem' }}>
+              <input value={numeroOrdenCashea} onChange={(e) => setNumeroOrdenCashea(e.target.value)} placeholder="N° Orden Cashea *" style={inputEstilo} />
+              {planesCashea.length > 0 && (
+                <select value={planCasheaId} onChange={(e) => setPlanCasheaId(e.target.value)} style={inputEstilo}>
+                  {planesCashea.map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.porcentajeInicial}% inicial)</option>)}
+                </select>
+              )}
+              <label style={{ display: 'flex', gap: '6px', alignItems: 'center', cursor: 'pointer' }}>
+                <input type="checkbox" checked={casheaSinInicial} onChange={(e) => setCasheaSinInicial(e.target.checked)} />
+                <span>Convenio Cashea sin inicial (0%)</span>
+              </label>
+            </div>
+          )}
+
+          {!esCredito && !sinInicialCashea && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                <b>Formas de Pago Recibidas</b>
+                <button type="button" onClick={() => setPagosLista((p) => [...p, crearFilaPago('EFECTIVO_USD', '')])} style={bEstilo(C.azul)}>+ Pago</button>
+              </div>
+              {pagosLista.map((p) => {
+                const meta = infoMetodo(p.metodoPago);
+                return (
+                  <div key={p.uid} style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.9fr auto', gap: '6px', alignItems: 'center' }}>
+                    <select value={p.metodoPago} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, metodoPago: e.target.value } : x)))} style={{ ...inputEstilo, fontSize: '0.76rem' }}>
+                      {METODOS_LISTA.map((m) => <option key={m.codigo} value={m.codigo}>{m.label}</option>)}
+                    </select>
+                    <input type="number" step="0.01" placeholder={meta.moneda} value={p.monto} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, monto: e.target.value } : x)))} style={inputEstilo} />
+                    <button type="button" onClick={() => setPagosLista((arr) => (arr.length > 1 ? arr.filter((x) => x.uid !== p.uid) : arr))} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer' }}>✖</button>
+                    {meta.requiereBanco && (
+                      <select value={p.cuentaBancariaId} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, cuentaBancariaId: e.target.value } : x)))} style={{ ...inputEstilo, gridColumn: '1 / 3', fontSize: '0.74rem' }}>
+                        <option value="">Seleccione banco destino *</option>
+                        {cuentasBancarias.map((b) => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta}</option>)}
+                      </select>
+                    )}
+                    {meta.requiereRef && (
+                      <input placeholder="N° Referencia *" value={p.referencia} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, referencia: e.target.value } : x)))} style={{ ...inputEstilo, gridColumn: '1 / 3', fontSize: '0.74rem' }} />
+                    )}
+                  </div>
+                );
+              })}
+
+              {anticiposDisponibles.length > 0 && (
+                <div style={{ fontSize: '0.74rem', background: C.panel2, padding: '6px', borderRadius: '6px' }}>
+                  Anticipos disponibles: {anticiposDisponibles.map((a) => (
+                    <button key={a.id} type="button" onClick={() => setAnticiposAplicados((prev) => prev.some((x) => x.anticipoPacienteId === a.id) ? prev : [...prev, { anticipoPacienteId: a.id, montoUSD: a.saldoDisponibleUSD, montoVES: a.saldoDisponibleVES }])} style={{ ...bEstilo(C.morado), marginLeft: '6px', padding: '2px 6px', fontSize: '0.72rem' }}>
+                      Aplicar ANT-{a.id} (${fmt2(a.saldoDisponibleUSD)})
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div style={{ fontSize: '0.78rem', display: 'flex', justifyContent: 'space-between', color: C.mute }}>
+                <span>Caja Puente:</span>
+                <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '65%', padding: '4px' }}>
+                  {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} - {c.nombreCuenta}</option>)}
+                </select>
+              </div>
+              <div style={{ fontSize: '0.8rem', textAlign: 'right', color: totalPagadoBase >= totalAPagarUSD - 0.005 ? C.verde : C.ambar }}>
+                Recibido equiv.: <b>$ {fmt2(totalPagadoBase)}</b>
+              </div>
+            </div>
+          )}
+
+          {modoEmision === 'FORMA_LIBRE' && (
+            <div style={{ background: C.panel2, borderRadius: '8px', padding: '8px', border: '1px solid ' + C.border, fontSize: '0.78rem', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <input value={numeroControlInicial} onChange={(e) => setNumeroControlInicial(e.target.value)} placeholder="N° Control preimpreso (ej. 00-000001)" style={inputEstilo} />
+              {ultimoControlEmitido && <span style={{ color: C.dim }}>Último emitido: {ultimoControlEmitido}</span>}
+              <label style={{ display: 'flex', gap: '6px', alignItems: 'center', cursor: 'pointer' }}>
+                <input type="checkbox" checked={controlConfirmado} onChange={(e) => setControlConfirmado(e.target.checked)} />
+                <span>Confirmo alineación de hoja preimpresa Forma Libre</span>
+              </label>
+            </div>
+          )}
+
+          <button type="button" onClick={finalizarVenta} disabled={enviando} style={{ ...bEstilo(C.verde), padding: '12px', fontSize: '0.95rem' }}>
+            {enviando ? '⏳ Emitiendo…' : '✅ Finalizar Venta (F10)'}
+          </button>
+        </div>
+      </div>
+
+      {/* Modal Alta Rápida Cliente */}
+      {modalCliente && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '420px', maxWidth: '95vw' }}>
+            <h3 style={{ margin: '0 0 12px 0', color: C.azul }}>➕ Nuevo Cliente Fiscal</h3>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Nombre / Razón Social *</label>
+            <input value={clienteNuevo.nombre} onChange={(e) => setClienteNuevo({ ...clienteNuevo, nombre: e.target.value.toUpperCase() })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} />
+            <div style={{ marginBottom: '10px' }}>
+              <InputIdentificacionFiscal
+                label="RIF / Cédula (CI) *"
+                value={clienteNuevo.rif}
+                tipoIdentificacion={clienteNuevo.tipoIdentificacion}
+                permitirSoloCedula={true}
+                permitirClienteEventual={modoEmision !== 'DIGITAL'}
+                tema="dark"
+                onChange={(res) => setClienteNuevo((prev) => ({
+                  ...prev,
+                  rif: res.valido ? res.canonico : res.rawCanonicoParcial,
+                  tipoIdentificacion: res.tipoIdentificacion
+                }))}
+              />
+            </div>
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Dirección Fiscal (máx. 255) {modoEmision === 'DIGITAL' ? '*' : ''}</label>
+            <input maxLength={255} value={clienteNuevo.direccion} onChange={(e) => setClienteNuevo({ ...clienteNuevo, direccion: e.target.value.toUpperCase() })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Teléfono</label>
+            <input value={clienteNuevo.telefono} onChange={(e) => setClienteNuevo({ ...clienteNuevo, telefono: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '10px' }} />
+            <label style={{ fontSize: '0.72rem', color: C.mute }}>Correo Electrónico {modoEmision === 'DIGITAL' ? '(Factura Digital)' : ''}</label>
+            <input type="email" value={clienteNuevo.email} onChange={(e) => setClienteNuevo({ ...clienteNuevo, email: e.target.value })} style={{ ...inputEstilo, width: '100%', marginBottom: '14px' }} placeholder="cliente@correo.com" />
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button type="button" onClick={() => setModalCliente(false)} style={bEstilo('#475569')}>Cancelar</button>
+              <button type="button" onClick={altaCliente} disabled={guardandoCliente} style={bEstilo(C.verde)}>{guardandoCliente ? 'Guardando…' : 'Guardar'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Cuentas en Espera */}
+      {mostrarEspera && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 220 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '18px', width: '620px', maxWidth: '95vw', maxHeight: '80vh', overflowY: 'auto' }}>
+            <h3 style={{ margin: '0 0 10px 0', color: C.morado }}>🕒 Cuentas en Espera</h3>
+            {pedidosEspera.length === 0 ? <div style={{ color: C.mute }}>No hay cuentas en espera.</div> : pedidosEspera.map((p) => (
+              <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px', borderBottom: '1px solid ' + C.border }}>
+                <span><b>#{p.id}</b> · {p.clienteNombre} · ${fmt2(p.montoTotalUSD)} ({p.cantidadLineas} ítems)</span>
+                <button type="button" disabled={cargandoPedidoId === p.id} onClick={() => cargarPedido(p.id)} style={bEstilo(C.azul)}>Cargar</button>
+              </div>
+            ))}
+            <button type="button" onClick={() => setMostrarEspera(false)} style={{ ...bEstilo('#475569'), width: '100%', marginTop: '12px' }}>Cerrar</button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Historial POS */}
+      {mostrarHistorial && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.68)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 225 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '20px', width: '860px', maxWidth: '96vw', maxHeight: '86vh', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, color: C.azul }}>📜 Historial POS Comercial</h3>
+              <input value={busqHistorial} onChange={(e) => setBusqHistorial(e.target.value)} placeholder="Buscar factura, control o cliente…" style={{ ...inputEstilo, width: '280px' }} />
+            </div>
+            <div style={{ overflowY: 'auto', flex: 1 }}>
+              {cargandoHistorial ? <div style={{ textAlign: 'center', padding: '24px' }}>⏳ Cargando…</div> : (
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
+                  <thead>
+                    <tr style={{ color: C.mute, textAlign: 'left', borderBottom: '1px solid ' + C.border }}>
+                      <th style={{ padding: '6px' }}>Tipo</th>
+                      <th style={{ padding: '6px' }}>N° Doc</th>
+                      <th style={{ padding: '6px' }}>Control</th>
+                      <th style={{ padding: '6px' }}>Cliente</th>
+                      <th style={{ padding: '6px', textAlign: 'right' }}>Total Bs.</th>
+                      <th style={{ padding: '6px', textAlign: 'center' }}>Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ventasHistorial
+                      .filter((v) => !busqHistorial.trim() || `${v.numeroFactura} ${v.numeroControl} ${v.cliente?.nombre}`.toLowerCase().includes(busqHistorial.toLowerCase()))
+                      .slice(0, 80)
+                      .map((v) => {
+                        const vid = v.id ?? v.ventaId;
+                        const tipoDoc = String(v.tipoDocumento || 'FAC').toUpperCase();
+                        const est = String(v.estadoFiscal || 'EMITIDA').toUpperCase();
+                        const esDig = String(v.formatoEmision || '').toUpperCase() === 'DIGITAL';
+                        const estDig = String(v.estadoTimbradoDigital || (esDig ? 'PENDIENTE' : 'NO_APLICA')).toUpperCase();
+                        const badgeDig = badgeEstadoDigital(estDig);
+                        const timbradaDig = !esDig || estDig === 'TIMBRADO';
+                        return (
+                          <tr key={vid} style={{ borderBottom: '1px solid ' + C.border }}>
+                            <td style={{ padding: '6px' }}>
+                              <b>{tipoDoc}</b> ({est})
+                              {esDig && (
+                                <span style={{ marginLeft: '5px', background: badgeDig.bg, color: badgeDig.color, padding: '2px 5px', borderRadius: '4px', fontSize: '0.64rem', fontWeight: 'bold' }}>
+                                  {badgeDig.texto}
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '6px' }}>
+                              {v.numeroFactura}
+                              {esDig && !timbradaDig && v.mensajeTimbradoDigital && (
+                                <div style={{ fontSize: '0.66rem', color: estDig === 'RECHAZADO' ? C.rojo : C.ambar }}>{v.mensajeTimbradoDigital}</div>
+                              )}
+                            </td>
+                            <td style={{ padding: '6px' }}>{v.numeroControl || (esDig ? 'PENDIENTE' : 'DIGITAL')}</td>
+                            <td style={{ padding: '6px' }}>
+                              {v.cliente?.nombre}
+                              {v.estadoCorreoDigital && <div style={{ fontSize: '0.65rem', color: C.azul }}>✉️ {v.estadoCorreoDigital}</div>}
+                            </td>
+                            <td style={{ padding: '6px', textAlign: 'right' }}>{fmtBs(v.totalMonedaExt)} Bs.</td>
+                            <td style={{ padding: '6px', textAlign: 'center', display: 'flex', gap: '4px', justifyContent: 'center' }}>
+                              {timbradaDig ? (
+                                <button type="button" onClick={() => obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: vid, tipo: 'factura', forzarResumen: false }).catch((e) => alert(e.message))} style={{ ...bEstilo(C.azul), padding: '3px 7px', fontSize: '0.72rem' }} title={esDig ? 'PDF oficial TFHKA' : 'Imprimir'}>
+                                  {esDig ? '📄 PDF' : '🖨️'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={accionDigitalId === vid}
+                                  onClick={async () => {
+                                    setAccionDigitalId(vid);
+                                    try {
+                                      const r = await reintentarTimbradoDigital({ API_URL, headers, empresaId, ventaId: vid });
+                                      alert(r.ok ? `Estado: ${r.estadoTimbrado} · Control: ${r.numeroControl || '—'}\n${r.mensaje || ''}` : r.message);
+                                      await abrirHistorialPOS();
+                                    } finally { setAccionDigitalId(null); }
+                                  }}
+                                  style={{ ...bEstilo(C.ambar), padding: '3px 7px', fontSize: '0.72rem' }}
+                                >
+                                  🔄 Reintentar
+                                </button>
+                              )}
+                              {esDig && timbradaDig && (
+                                <>
+                                  <button type="button" onClick={() => enviarCorreoDigital({ API_URL, headers, empresaId, ventaId: vid, correoDefecto: v.cliente?.email || '' }).then((r) => r && alert(`📧 ${r.mensaje}`)).catch((e) => alert(e.message))} style={{ ...bEstilo('#0284c7'), color: '#fff', padding: '3px 6px', fontSize: '0.72rem' }}>📧</button>
+                                  <button type="button" onClick={() => rastrearCorreoDigital({ API_URL, headers, empresaId, ventaId: vid }).then((r) => alert(`🔎 ${r.estadoCorreo}: ${r.mensaje || ''}`)).catch((e) => alert(e.message))} style={{ ...bEstilo('#475569'), color: '#fff', padding: '3px 6px', fontSize: '0.72rem' }}>🔎</button>
+                                </>
+                              )}
+                              {tipoDoc === 'FAC' && !v.isAnulada && est !== 'ANULADA_FISICA' && (
+                                <>
+                                  {est !== 'ANULADA_NC' && <button type="button" onClick={() => setModalNotaAjuste({ modo: 'NC', venta: v })} style={{ ...bEstilo(C.ambar), padding: '3px 7px', fontSize: '0.72rem' }}>➖ NC</button>}
+                                  <button type="button" onClick={() => setModalNotaAjuste({ modo: 'ND', venta: v })} style={{ ...bEstilo('#38bdf8'), padding: '3px 7px', fontSize: '0.72rem' }}>➕ ND</button>
+                                  {est !== 'ANULADA_NC' && <button type="button" onClick={() => setModalNotaAjuste({ modo: 'ANULAR_FISICA', venta: v })} style={{ ...bEstilo(C.rojo), padding: '3px 7px', fontSize: '0.72rem' }}>🚫</button>}
+                                </>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <button type="button" onClick={() => setMostrarHistorial(false)} style={bEstilo('#475569')}>Cerrar</button>
+          </div>
+        </div>
+      )}
+
+      {modalNotaAjuste && (
+        <ModalNotasYAnulacion
+          abierto={Boolean(modalNotaAjuste)}
+          modo={modalNotaAjuste.modo}
+          venta={modalNotaAjuste.venta}
+          empresaId={empresaId}
+          API_URL={API_URL}
+          headers={headers}
+          modoEmision={modoEmision}
+          numeroControlInicial={numeroControlInicial}
+          tasaActualBcv={tasa}
+          esSupervisor={esSupervisor}
+          productos={productos}
+          medicos={[]}
+          onClose={() => setModalNotaAjuste(null)}
+          onCompletado={async (res) => {
+            if (res?.controlUsado && modoEmision === 'FORMA_LIBRE') {
+              setUltimoControlEmitido(res.controlUsado);
+              setNumeroControlInicial(incrementarControl(res.controlUsado, 1));
+              setControlConfirmado(false);
+            }
+            setModalNotaAjuste(null);
+            await abrirHistorialPOS();
+          }}
+        />
+      )}
+
+      {modalPostDigital && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 230 }}>
+          <div style={{ background: C.panel, border: '1px solid ' + (modalPostDigital.estadoTimbradoDigital === 'TIMBRADO' ? C.verde : C.ambar), borderRadius: '12px', padding: '20px', width: '480px', maxWidth: '95vw' }}>
+            <h3 style={{ margin: '0 0 8px 0', color: modalPostDigital.estadoTimbradoDigital === 'TIMBRADO' ? C.verde : C.ambar }}>
+              {modalPostDigital.estadoTimbradoDigital === 'TIMBRADO'
+                ? `✅ Factura Digital Timbrada · N° ${modalPostDigital.numeroFactura}`
+                : `⏳ Factura Guardada (${modalPostDigital.estadoTimbradoDigital || 'PENDIENTE'}) · N° ${modalPostDigital.numeroFactura}`}
+            </h3>
+            <div style={{ fontSize: '0.82rem', color: C.mute, marginBottom: '10px' }}>
+              N° Control: <b>{modalPostDigital.numeroControl || 'POR ASIGNAR'}</b>
+            </div>
+            {modalPostDigital.mensajeTimbradoDigital && (
+              <div style={{ fontSize: '0.78rem', background: C.panel2, padding: '8px', borderRadius: '6px', marginBottom: '12px', color: modalPostDigital.estadoTimbradoDigital === 'RECHAZADO' ? C.rojo : C.text }}>
+                {modalPostDigital.mensajeTimbradoDigital}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {modalPostDigital.estadoTimbradoDigital === 'TIMBRADO' ? (
+                <button type="button" onClick={() => abrirPdfDigitalOficial({ API_URL, headers, empresaId, ventaId: modalPostDigital.ventaId ?? modalPostDigital.id }).catch((e) => alert(e.message))} style={{ ...bEstilo(C.azul), flex: 1 }}>
+                  📄 Descargar PDF Oficial TFHKA
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={accionDigitalId === (modalPostDigital.ventaId ?? modalPostDigital.id)}
+                  onClick={async () => {
+                    const vid = modalPostDigital.ventaId ?? modalPostDigital.id;
+                    setAccionDigitalId(vid);
+                    try {
+                      const r = await reintentarTimbradoDigital({ API_URL, headers, empresaId, ventaId: vid });
+                      if (!r.ok) { alert(r.message); return; }
+                      setModalPostDigital((p) => ({
+                        ...p,
+                        numeroControl: r.numeroControl || p.numeroControl,
+                        estadoTimbradoDigital: r.estadoTimbrado,
+                        mensajeTimbradoDigital: r.mensaje
+                      }));
+                      if (r.estadoTimbrado === 'TIMBRADO') {
+                        abrirPdfDigitalOficial({ API_URL, headers, empresaId, ventaId: vid }).catch(() => {});
+                      }
+                    } finally { setAccionDigitalId(null); }
+                  }}
+                  style={{ ...bEstilo(C.ambar), flex: 1 }}
+                >
+                  🔄 Reintentar Timbrado / Verificar Estado
+                </button>
+              )}
+              <button type="button" onClick={() => setModalPostDigital(null)} style={bEstilo('#475569')}>Cerrar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {mostrarControlCaja && (
+        <ArqueoCaja
+          abierto={mostrarControlCaja}
+          onClose={() => setMostrarControlCaja(false)}
+          onEstadoCajaChange={setCajaAbierta}
+        />
+      )}
+    </div>
+  );
+}

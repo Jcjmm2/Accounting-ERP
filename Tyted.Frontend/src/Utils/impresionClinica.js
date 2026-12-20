@@ -1,6 +1,7 @@
 // Utilidades compartidas de impresión para Factura Fiscal Resumida (PA SNAT/2011/0071)
 // y Anexo No Fiscal Vinculado (Opción A — ERP Clínica).
 import { formatearDocumentoVisual } from './identificacionFiscal.js';
+import { abrirPdfDigitalOficial } from './posCore.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -633,6 +634,18 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
       ? num(snapshot.TotalBs ?? snapshot.totalBs ?? round2(subTotalBs + ivaBs))
       : num(venta.totalMonedaExt ?? round2(subTotalBs + ivaBs));
 
+    const baseIgtfBs = num(venta.baseIgtfMonedaExt ?? lote?.baseIgtfBs ?? 0);
+    const montoIgtfBs = num(venta.montoIgtfMonedaExt ?? lote?.montoIgtfBs ?? 0);
+    const baseIgtfUsd = num(venta.baseIgtfMonedaBase ?? lote?.baseIgtfUSD ?? 0);
+    const montoIgtfUsd = num(venta.montoIgtfMonedaBase ?? lote?.montoIgtfUSD ?? 0);
+    const totalAPagarBs = num(venta.totalAPagarMonedaExt) > 0
+      ? num(venta.totalAPagarMonedaExt)
+      : round2(totalBs + montoIgtfBs);
+    const totalAPagarUsd = num(venta.totalAPagarMonedaBase) > 0
+      ? num(venta.totalAPagarMonedaBase)
+      : round2(totalUsd + montoIgtfUsd);
+    const tieneIgtf = !esNota && montoIgtfBs > 0.005;
+
     const leyendaPagosHtml = esNota
       ? ''
       : construirLeyendaPagos(
@@ -644,8 +657,8 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
         cab,
         tasaVal,
         cuentasBancarias,
-        totalBs,
-        totalUsd
+        tieneIgtf ? totalAPagarBs : totalBs,
+        tieneIgtf ? totalAPagarUsd : totalUsd
       );
     const facAfectada = venta.facturaAfectada || cab.facturaAfectada || null;
     const tipoAjusteTexto = formatearTipoAjuste(venta.tipoAjuste);
@@ -700,12 +713,12 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
           ${bloqueTrazabilidadHtml}
           <div><b>Cliente:</b> ${esc(cab.cliente?.nombre || 'CLIENTE EVENTUAL')} &nbsp;|&nbsp; <b>RIF:</b> ${esc(rifClienteFmt)}</div>
           <div><b>Dirección:</b> ${esc(cab.cliente?.direccion || 'Ciudad Bolívar')}${cab.cliente?.telefono ? ' &nbsp;|&nbsp; <b>Tel.:</b> ' + esc(cab.cliente.telefono) : ''}</div>
-          <div class="datos-paciente">
+          ${(cab.paciente || cab.cedulaHistoria || cab.medicoTratanteNombre || cab.cartaAval) ? `<div class="datos-paciente">
             <span><b>Paciente:</b> ${esc(cab.paciente || '-')}</span> &nbsp;|&nbsp;
             <span><b>Cédula / HC:</b> ${esc(cab.cedulaHistoria || '-')}</span> &nbsp;|&nbsp;
             <span><b>Médico Tratante:</b> ${esc(cab.medicoTratanteNombre || '-')}</span>
             ${cab.cartaAval ? ` &nbsp;|&nbsp; <b>Clave / Carta Aval:</b> ${esc(cab.cartaAval)}` : ''}
-          </div>
+          </div>` : ''}
         </div>
 
         <div class="cuerpo-items">
@@ -744,9 +757,24 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
               <td><b>${fmtBs(totalBs)} Bs.</b></td>
             </tr>
           </table>
+          ${tieneIgtf ? `<table class="cuadro-totales" style="margin-top:3px">
+            <tr>
+              <th>Base Imponible IGTF (3%)</th>
+              <th>IGTF (3%)</th>
+              <th>Ref. Total a Pagar USD</th>
+              <th>TOTAL A PAGAR</th>
+            </tr>
+            <tr>
+              <td>${fmtBs(baseIgtfBs)} Bs. (Ref. $ ${fmtUsdEs(baseIgtfUsd)})</td>
+              <td>${fmtBs(montoIgtfBs)} Bs. (Ref. $ ${fmtUsdEs(montoIgtfUsd)})</td>
+              <td><b>$ ${fmtUsdEs(totalAPagarUsd)}</b></td>
+              <td><b>${fmtBs(totalAPagarBs)} Bs.</b></td>
+            </tr>
+          </table>` : ''}
 
           <div class="clausulas">
             <div>${clausulaMoneda}</div>
+            ${tieneIgtf ? '<div>Pago sujeto al IGTF (3%) según Providencia SNAT/2022/000013, G.O.N 42.339.</div>' : ''}
             ${tieneTercerosEnHoja ? `<div>${clausulaTerceros}</div>` : ''}
             ${leyendaPagosHtml}
           </div>
@@ -1070,6 +1098,16 @@ export const obtenerYImprimirDocumentoClinico = async ({ API_URL, headers, empre
   const doc = await res.json();
   if (tipo === 'anexo') {
     imprimirAnexoNoFiscal(doc);
+    return doc;
+  }
+
+  if (String(doc.formatoEmision || '').toUpperCase() === 'DIGITAL') {
+    if (String(doc.estadoTimbradoDigital || '').toUpperCase() !== 'TIMBRADO') {
+      throw new Error(
+        `Este documento digital está en estado ${doc.estadoTimbradoDigital || 'PENDIENTE'}${doc.mensajeTimbradoDigital ? `: ${doc.mensajeTimbradoDigital}` : '. Use "Reintentar Timbrado" para obtener el PDF oficial.'}`
+      );
+    }
+    await abrirPdfDigitalOficial({ API_URL, headers, empresaId, ventaId });
     return doc;
   }
 

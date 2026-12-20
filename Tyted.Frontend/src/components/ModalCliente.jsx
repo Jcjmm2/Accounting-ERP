@@ -13,7 +13,7 @@ const ModalCliente = ({ isOpen, onClose, onSelectCliente, API_URL: apiProp }) =>
     const [busqueda, setBusqueda] = useState('');
     const [resultados, setResultados] = useState([]);
     const [nuevoCliente, setNuevoCliente] = useState({
-        rif: '', nombre: '', telefono: '', direccion: '', permitirCredito: false,
+        rif: '', nombre: '', telefono: '', email: '', direccion: '', permitirCredito: false,
         esPaciente: false, historiaClinicaId: ''
     });
 
@@ -84,6 +84,7 @@ const ModalCliente = ({ isOpen, onClose, onSelectCliente, API_URL: apiProp }) =>
                 rif: rifNorm || null,
                 nombre: (nuevoCliente.nombre || '').trim().toUpperCase(),
                 telefono: nuevoCliente.telefono || null,
+                email: (nuevoCliente.email || '').trim() || null,
                 direccion: nuevoCliente.direccion || null,
                 permitirCredito: Boolean(nuevoCliente.permitirCredito),
                 esPaciente: esPac,
@@ -265,8 +266,16 @@ const ModalCliente = ({ isOpen, onClose, onSelectCliente, API_URL: apiProp }) =>
                                 value={nuevoCliente.telefono}
                                 onChange={e => setNuevoCliente({ ...nuevoCliente, telefono: e.target.value })}
                             />
+                            <input
+                                type="email"
+                                placeholder="Correo electrónico (para envío de Factura Digital)"
+                                className="w-full p-2 border rounded-lg"
+                                value={nuevoCliente.email}
+                                onChange={e => setNuevoCliente({ ...nuevoCliente, email: e.target.value })}
+                            />
                             <textarea
-                                placeholder="Dirección"
+                                maxLength={255}
+                                placeholder="Dirección fiscal (máx. 255 caracteres)"
                                 className="w-full p-2 border rounded-lg"
                                 value={nuevoCliente.direccion}
                                 onChange={e => setNuevoCliente({ ...nuevoCliente, direccion: e.target.value })}

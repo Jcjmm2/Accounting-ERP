@@ -1,6 +1,6 @@
 import React, { useState, useContext, useEffect, useMemo } from 'react';
 import Login from './components/Login';
-import POS from './components/POS';
+import FacturacionPOS from './components/FacturacionPOS';
 import FacturacionClinica from './components/FacturacionClinica';
 import TasaDeCambio from './components/TasaDeCambio';
 import ModalConfirmarTasaDia from './components/Tasa/ModalConfirmarTasaDia';
@@ -117,6 +117,14 @@ const MODULOS_POR_PERFIL = {
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
+  ],
+  ERP_COMERCIAL: [
+    'dashboard', 'pos', 'cashea', 'cxc', 'clientes', 'pedidos',
+    'productos', 'categorias', 'inventario',
+    'compras', 'cxp', 'proveedores',
+    'contabilidad', 'bancos',
+    'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
+    'reportes', 'tasa', 'usuarios', 'config'
   ]
 };
 
@@ -184,8 +192,9 @@ const normalizarRolMenu = (rolUsuario) => {
 // Filtra GRUPOS_MENU por perfil de empresa (Nivel 1) y rol de usuario (Nivel 2).
 // Los acordeones que quedan sin items (p.ej. VENTAS/ALMACÉN/COMPRAS para un
 // contador independiente, o CONTABILIDAD/FISCAL para una cajera) desaparecen.
-const obtenerMenuFiltrado = (gruposMenu, perfilEmpresa = 'CONTABLE', rolUsuario = 'AdministradorSistema') => {
-  const permitidosEmpresa = MODULOS_POR_PERFIL[perfilEmpresa] || MODULOS_POR_PERFIL.CONTABLE;
+const obtenerMenuFiltrado = (gruposMenu, perfilEmpresa = 'CONTABLE', rolUsuario = 'AdministradorSistema', habilitarCashea = false) => {
+  const permitidosBase = MODULOS_POR_PERFIL[perfilEmpresa] || MODULOS_POR_PERFIL.CONTABLE;
+  const permitidosEmpresa = permitidosBase.filter((m) => m !== 'cashea' || perfilEmpresa === 'ERP_CLINICA' || habilitarCashea);
 
   const rolCanonico = normalizarRolMenu(rolUsuario);
   const permitidosRol = VISTAS_POR_ROL[rolCanonico] || [];
@@ -232,12 +241,13 @@ function App() {
   // AISLAMIENTO MULTI-EMPRESA Y RBAC — resolvación del menú y guard de vistas
   // =========================================================================
   const perfilEmpresa = empresaActiva?.tipoPerfil || 'CONTABLE';
+  const habilitarCashea = Boolean(empresaActiva?.habilitarCashea);
   const rolUsuario = rolEnEmpresaActiva;
 
   // Menú lateral ya filtrado por perfil de empresa + rol del usuario.
   const menuFiltrado = useMemo(
-    () => rolUsuario ? obtenerMenuFiltrado(GRUPOS_MENU, perfilEmpresa, rolUsuario) : [],
-    [perfilEmpresa, rolUsuario]
+    () => rolUsuario ? obtenerMenuFiltrado(GRUPOS_MENU, perfilEmpresa, rolUsuario, habilitarCashea) : [],
+    [perfilEmpresa, rolUsuario, habilitarCashea]
   );
 
   // Lista plana de vistas permitidas (para el guard de renderizado).
@@ -248,9 +258,9 @@ function App() {
   }, [menuFiltrado]);
 
   // Vista por defecto segura: la primera del menú filtrado (contabilidad para
-  // CONTABLE; dashboard para ERP_CLINICA con un rol con acceso al dashboard).
+  // CONTABLE; dashboard para ERP_CLINICA y ERP_COMERCIAL).
   const vistaDefecto = menuFiltrado[0]?.items?.[0]?.id
-    || (perfilEmpresa === 'ERP_CLINICA' ? 'dashboard' : 'contabilidad');
+    || (perfilEmpresa === 'CONTABLE' ? 'contabilidad' : 'dashboard');
 
   // Vista efectiva a renderizar. Si la guardada en localStorage apunta a una
   // vista no permitida (p. ej. cambió de empresa o de rol), se cae a la default
@@ -313,7 +323,7 @@ function App() {
   const renderVista = () => {
     switch (vistaSegura) {
       case 'dashboard': return <Dashboard />;
-      case 'pos': return <POS />;
+      case 'pos': return <FacturacionPOS />;
       case 'facturacion-clinica': return <FacturacionClinica />;
       case 'medicos': return <Medicos />;
       case 'honorarios-medicos': return <LiquidacionesMedicos />;

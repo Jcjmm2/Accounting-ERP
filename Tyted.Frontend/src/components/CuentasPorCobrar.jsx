@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
+import {
+    badgeEstadoDigital,
+    abrirPdfDigitalOficial,
+    reintentarTimbradoDigital,
+    enviarCorreoDigital,
+    rastrearCorreoDigital
+} from '../Utils/posCore';
 
 const CuentasPorCobrar = () => {
     const { API_URL, tasa, empresaActiva, user } = useContext(ConfigContext);
@@ -271,6 +278,15 @@ const cargarCuentas = async () => {
                                 </td>
                                 <td>
                                     {c.numeroFactura ? `Fact. ${c.numeroFactura}` : (c.ventaId ? `#${c.ventaId}` : `Comp. #${c.compraId || c.id}`)}
+                                    {c.formatoEmision === 'DIGITAL' && (() => {
+                                        const b = badgeEstadoDigital(c.estadoTimbradoDigital || 'PENDIENTE');
+                                        return (
+                                            <span style={{ marginLeft: '5px', background: b.bg, color: b.color, padding: '1px 5px', borderRadius: '4px', fontSize: '0.66rem', fontWeight: 'bold' }}>
+                                                {b.texto}
+                                            </span>
+                                        );
+                                    })()}
+                                    {c.numeroControl && <div style={{ fontSize: '0.72rem', color: '#475569', fontFamily: 'monospace' }}>Ctrl: {c.numeroControl}</div>}
                                     {c.numeroOrdenCashea && <div style={{ fontSize: '0.74rem', color: '#6d28d9' }}>Orden: {c.numeroOrdenCashea}</div>}
                                     {Number(c.tasaOrigenBCV) > 0 && <div style={{ fontSize: '0.72rem', color: '#64748b' }}>T0 BCV: {Number(c.tasaOrigenBCV).toFixed(4)}</div>}
                                 </td>
@@ -309,11 +325,22 @@ const cargarCuentas = async () => {
                                                     modo: 'ND',
                                                     venta: { ventaId: c.ventaId, numeroFactura: c.numeroFactura || `#${c.ventaId}`, tasaDeCambio: c.tasaOrigenBCV || tasa }
                                                 })}
-                                                style={{ background: '#ede9fe', color: '#5b21b6', border: '1px solid #8b5cf6', borderRadius: '6px', padding: '5px 8px', fontSize: '0.78rem', cursor: 'pointer', fontWeight: 'bold' }}
+                                                style={{ background: '#ede9fe', color: '#5b21b6', border: '1px solid #8b5cf6', borderRadius: '6px', padding: '5px 8px', fontSize: '0.78rem', cursor: 'pointer', fontWeight: 'bold', marginRight: '4px' }}
                                                 title="Emitir Nota de Débito sobre esta factura"
                                             >
                                                 ➕ ND
                                             </button>
+                                            {c.formatoEmision === 'DIGITAL' && (
+                                                String(c.estadoTimbradoDigital || '').toUpperCase() === 'TIMBRADO' ? (
+                                                    <>
+                                                        <button type="button" onClick={() => abrirPdfDigitalOficial({ API_URL, headers: () => getAuthHeaders(true), empresaId, ventaId: c.ventaId }).catch((e) => alert(e.message))} style={{ background: '#dbeafe', color: '#1e3a8a', border: '1px solid #60a5fa', borderRadius: '6px', padding: '5px 7px', fontSize: '0.76rem', cursor: 'pointer', marginRight: '3px', fontWeight: 'bold' }} title="Descargar PDF oficial TFHKA">📄 PDF</button>
+                                                        <button type="button" onClick={() => enviarCorreoDigital({ API_URL, headers: () => getAuthHeaders(true), empresaId, ventaId: c.ventaId, correoDefecto: c.clienteEmail || c.cliente?.email || '' }).then((r) => r && alert(`📧 ${r.mensaje}`)).catch((e) => alert(e.message))} style={{ background: '#e0f2fe', color: '#0369a1', border: '1px solid #38bdf8', borderRadius: '6px', padding: '5px 7px', fontSize: '0.76rem', cursor: 'pointer', marginRight: '3px' }} title="Enviar por correo TFHKA">📧</button>
+                                                        <button type="button" onClick={() => rastrearCorreoDigital({ API_URL, headers: () => getAuthHeaders(true), empresaId, ventaId: c.ventaId }).then((r) => alert(`🔎 ${r.estadoCorreo}: ${r.mensaje || ''}`)).catch((e) => alert(e.message))} style={{ background: '#f1f5f9', color: '#334155', border: '1px solid #94a3b8', borderRadius: '6px', padding: '5px 7px', fontSize: '0.76rem', cursor: 'pointer' }} title="Rastrear correo">🔎</button>
+                                                    </>
+                                                ) : (
+                                                    <button type="button" onClick={async () => { const r = await reintentarTimbradoDigital({ API_URL, headers: () => getAuthHeaders(true), empresaId, ventaId: c.ventaId }); alert(r.ok ? `Estado: ${r.estadoTimbrado} · Ctrl: ${r.numeroControl || '—'}` : r.message); await cargarCuentas(); }} style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', borderRadius: '6px', padding: '5px 7px', fontSize: '0.76rem', cursor: 'pointer', fontWeight: 'bold' }} title="Reintentar timbrado digital TFHKA">🔄 Timbrar</button>
+                                                )
+                                            )}
                                         </>
                                     )}
                                 </td>

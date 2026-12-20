@@ -92,6 +92,13 @@ export const fiscalApi = {
     return response.data;
   },
 
+  sincronizarRetencionDigital: async (retencionId, empresaId) => {
+    const response = await api.post(`/ImprentaDigital/aplicar-retencion/${retencionId}`, null, {
+      params: { empresaId }
+    });
+    return response.data;
+  },
+
   // Libro de Compras: mismos filtros que el de ventas
   getCompras: async ({ fechaInicio, fechaFin, empresaId } = {}) => {
     const params = {};

@@ -56,6 +56,7 @@ const Clientes = () => {
         tipoIdentificacion: 'RIF',
         nombre: '',
         telefono: '',
+        email: '',
         direccion: '',
         permitirCredito: false,
         esPaciente: false,
@@ -115,6 +116,7 @@ const Clientes = () => {
             tipoIdentificacion: cliente.tipoIdentificacion || 'RIF',
             nombre: cliente.nombre || '',
             telefono: cliente.telefono || '',
+            email: cliente.email || '',
             direccion: cliente.direccion || '',
             permitirCredito: cliente.permitirCredito || false,
             esPaciente: cliente.esPaciente || false,
@@ -127,7 +129,7 @@ const Clientes = () => {
     const cerrarModal = () => {
         setMostrarModal(false);
         setEditandoId(null);
-        setNuevoCliente({ rif: '', tipoIdentificacion: 'RIF', nombre: '', telefono: '', direccion: '', permitirCredito: false, esPaciente: false, numeroHistoriaClinica: '', fechaNacimiento: '' });
+        setNuevoCliente({ rif: '', tipoIdentificacion: 'RIF', nombre: '', telefono: '', email: '', direccion: '', permitirCredito: false, esPaciente: false, numeroHistoriaClinica: '', fechaNacimiento: '' });
     };
 
     // 3. GUARDAR (CREAR O EDITAR)
@@ -330,7 +332,7 @@ const Clientes = () => {
                         <tr className="bg-slate-50 border-b">
                             <th className="p-4 font-bold text-slate-600">RIF / CI</th>
                             <th className="p-4 font-bold text-slate-600">Nombre / Razón Social</th>
-                            <th className="p-4 font-bold text-slate-600">Teléfono</th>
+                            <th className="p-4 font-bold text-slate-600">Teléfono / Correo</th>
                             <th className="p-4 font-bold text-slate-600">Crédito</th>
                             {esClinica && <th className="p-4 font-bold text-slate-600">Rol</th>}
                             <th className="p-4 font-bold text-slate-600 text-center">Acciones</th>
@@ -341,7 +343,10 @@ const Clientes = () => {
                             <tr key={c.id} className="border-b hover:bg-slate-50 transition-colors">
                                 <td className="p-4 font-mono text-sm">{formatearDocumentoVisual(c.rif, c.tipoIdentificacion) || 'S/RIF'}</td>
                                 <td className="p-4 font-bold text-slate-700">{c.nombre}</td>
-                                <td className="p-4 text-slate-600">{c.telefono || 'N/A'}</td>
+                                <td className="p-4 text-slate-600 text-xs">
+                                    <div>{c.telefono || 'N/A'}</div>
+                                    {c.email && <div className="text-blue-600">{c.email}</div>}
+                                </td>
                                 <td className="p-4 text-center">
                                     <span className={`px-3 py-1 rounded-full text-[10px] font-black ${c.permitirCredito ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-400'}`}>
                                         {c.permitirCredito ? '✅ APTO' : '❌ NO'}
@@ -438,8 +443,16 @@ const Clientes = () => {
                             </div>
 
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">Dirección</label>
-                                <textarea className="w-full p-2 border rounded-lg h-20 uppercase"
+                                <label className="text-[10px] font-black text-slate-500 uppercase">Correo Electrónico (Facturación Digital)</label>
+                                <input type="email" className="w-full p-2 border rounded-lg"
+                                    placeholder="cliente@correo.com"
+                                    value={nuevoCliente.email}
+                                    onChange={e => setNuevoCliente({...nuevoCliente, email: e.target.value})}/>
+                            </div>
+
+                            <div>
+                                <label className="text-[10px] font-black text-slate-500 uppercase">Dirección (máx. 255 caracteres)</label>
+                                <textarea maxLength={255} className="w-full p-2 border rounded-lg h-20 uppercase"
                                     value={nuevoCliente.direccion}
                                     onChange={e => setNuevoCliente({...nuevoCliente, direccion: e.target.value.toUpperCase()})}
                                     onBlur={e => setNuevoCliente({...nuevoCliente, direccion: normalizarMayusculas(e.target.value)})}/>

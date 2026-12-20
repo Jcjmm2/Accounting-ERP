@@ -1,9 +1,10 @@
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Models;
 
 namespace Tyted.API.Data
 {
-    public class TytedContext : DbContext
+    public class TytedContext : DbContext, IDataProtectionKeyContext
     {
         public TytedContext(DbContextOptions<TytedContext> options) : base(options) { }
 
@@ -104,6 +105,11 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
         public DbSet<AsientoContable> AsientosContables { get; set; } = default!;
         public DbSet<AsientoDetalle> AsientosDetalles { get; set; } = default!;
         public DbSet<AuditoriaContable> AuditoriasContables { get; set; } = default!;
+
+        // --- FACTURACIÓN DIGITAL (IMPRENTA DIGITAL + LLAVES DATAPROTECTION EN PG) ---
+        public DbSet<ConfiguracionImprentaDigital> ConfiguracionesImprentaDigital { get; set; } = default!;
+        public DbSet<DocumentoDigitalLog> DocumentosDigitalesLogs { get; set; } = default!;
+        public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = default!;
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -657,6 +663,31 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 entity.HasOne(c => c.Empresa)
                     .WithMany()
                     .HasForeignKey(c => c.EmpresaId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<Cliente>(entity =>
+            {
+                entity.Property(c => c.Pais).HasDefaultValue("VE");
+            });
+
+            modelBuilder.Entity<ConfiguracionImprentaDigital>(entity =>
+            {
+                entity.HasIndex(c => c.EmpresaId).IsUnique();
+                entity.HasOne(c => c.Empresa)
+                    .WithOne()
+                    .HasForeignKey<ConfiguracionImprentaDigital>(c => c.EmpresaId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<DocumentoDigitalLog>(entity =>
+            {
+                entity.HasIndex(d => new { d.EmpresaId, d.VentaId });
+                entity.HasIndex(d => new { d.EmpresaId, d.TransaccionId });
+                entity.HasIndex(d => new { d.EstadoTimbrado, d.ProximoReintentoUtc });
+                entity.HasOne(d => d.Venta)
+                    .WithMany()
+                    .HasForeignKey(d => d.VentaId)
                     .OnDelete(DeleteBehavior.Cascade);
             });
 
