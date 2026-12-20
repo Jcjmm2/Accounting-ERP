@@ -654,4 +654,98 @@ public class NotasCreditoDebitoFase2Tests
             Assert.Equal(13300m, asiento.Detalles.Single(d => d.CuentaContableId == 98).Haber);
         }
     }
+
+    [Fact]
+    public async Task NotaDebitoDiferencialCambiario_ProrrateaIvaMixto_NoInflaCxcUsd_YAjustaHonorariosBs()
+    {
+        await using var context = CrearContexto();
+        await SembrarBaseAsync(context);
+
+        context.CuentasContables.Add(new CuentaContable
+        {
+            Id = 95,
+            EmpresaId = 6,
+            CodigoCuenta = "4.2.1.01",
+            NombreCuenta = "DIFERENCIAL CAMBIARIO GANANCIA",
+            TipoCuenta = "Ingreso",
+            Naturaleza = "C",
+            EsMovimiento = true,
+            Nivel = 4,
+            Activa = true
+        });
+        context.ConceptosOperacionales.Add(new ConceptoOperacional
+        {
+            Id = 95,
+            EmpresaId = 6,
+            NombreConcepto = "DIFERENCIAL_CAMBIARIO_GANANCIA",
+            TipoOperacion = "SISTEMA",
+            CuentaContable = "4.2.1.01",
+            CuentaContableId = 95
+        });
+
+        var cxc = new CuentaPorCobrar
+        {
+            EmpresaId = 6,
+            VentaId = 100,
+            TipoCartera = "PACIENTE",
+            ClienteDeudorId = 50,
+            MontoTotalUSD = 266m,
+            SaldoPendienteUSD = 266m,
+            TasaOrigenBCV = 50m,
+            TasaUltimaRevaluacionBCV = 50m,
+            SaldoRevaluadoBs = 13300m,
+            Estado = "Pendiente"
+        };
+        context.CuentasPorCobrar.Add(cxc);
+        await context.SaveChangesAsync();
+
+        var ctrl = CrearVentasController(context);
+        var res = await ctrl.EmitirNotaAjuste(new CrearNotaAjusteVentaDto
+        {
+            EmpresaId = 6,
+            FacturaOrigenId = 100,
+            TipoDocumento = "ND",
+            TipoAjuste = "DIFERENCIAL_CAMBIARIO",
+            MotivoAjuste = "Diferencial cambiario al cobro tasa BCV 60 vs 50",
+            NumeroControl = "00-000110",
+            EsDiferencialCambiario = true,
+            UsdBaseDiferencial = 266m,
+            TasaPagoDiferencial = 60m
+        });
+
+        var nd = Assert.IsType<Venta>(Assert.IsType<OkObjectResult>(res).Value);
+        Assert.True(nd.EsDiferencialCambiario);
+        Assert.Equal("ND", nd.TipoDocumento);
+        Assert.Equal("02", nd.TipoTransaccion);
+        Assert.Equal(0m, nd.TotalMonedaBase);
+        Assert.Equal(0m, nd.TotalUSD);
+        Assert.Equal(2500m, nd.SubtotalMonedaExt);
+        Assert.Equal(160m, nd.IvaMonedaExt);
+        Assert.Equal(2660m, nd.TotalMonedaExt);
+
+        // CxC USD no se infla; SaldoRevaluadoBs y TasaUltimaRevaluacionBCV se actualizan
+        var cxcAct = await context.CuentasPorCobrar.FindAsync(cxc.Id);
+        Assert.Equal(266m, cxcAct!.SaldoPendienteUSD);
+        Assert.Equal(15960m, cxcAct.SaldoRevaluadoBs);
+        Assert.Equal(60m, cxcAct.TasaUltimaRevaluacionBCV);
+
+        // Stock de INS01 no debe verse alterado por diferencial cambiario puro
+        var prod = await context.Productos.FirstAsync(p => p.CodigoProd == "INS01" && p.EmpresaId == 6);
+        Assert.Equal(50m, prod.StockActual);
+
+        // Ajuste honorarios medicos en Bs (USD 0)
+        var ajusteHon = await context.AjustesHonorariosMedicos.SingleAsync(a => a.NotaAjusteId == nd.VentaId);
+        Assert.Equal("CREDITO_ND", ajusteHon.TipoAjuste);
+        Assert.Equal(0m, ajusteHon.MontoBrutoUSD);
+        Assert.Equal(1000m, ajusteHon.MontoBrutoBs);
+        Assert.Equal(800m, ajusteHon.NetoMedicoBs);
+
+        // Asiento balanceado: Debe CxC 2660 | Haber 4.2.1.01 1500 + IVA 160 + Honorarios Terceros 1000
+        var asiento = await context.AsientosContables.Include(a => a.Detalles).FirstAsync(a => a.Id == nd.AsientoContableId!.Value);
+        Assert.Equal(2660m, asiento.Detalles.Sum(d => d.Debe));
+        Assert.Equal(2660m, asiento.Detalles.Sum(d => d.Haber));
+        Assert.Equal(1500m, asiento.Detalles.Single(d => d.CuentaContableId == 95).Haber);
+        Assert.Equal(160m, asiento.Detalles.Single(d => d.CuentaContableId == 4).Haber);
+        Assert.Equal(1000m, asiento.Detalles.Single(d => d.CuentaContableId == 6).Haber);
+    }
 }

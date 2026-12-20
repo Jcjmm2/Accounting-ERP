@@ -423,6 +423,7 @@ namespace Tyted.API.Controllers
                 } : null,
                 NumeroFactura = venta.NumeroFactura,
                 NumeroControl = venta.NumeroControl,
+                FormatoEmision = string.IsNullOrWhiteSpace(venta.FormatoEmision) ? "FORMA_LIBRE" : venta.FormatoEmision,
                 FechaVenta = venta.FechaVenta,
                 TasaDeCambio = venta.TasaDeCambio,
                 IsAnulada = venta.IsAnulada,

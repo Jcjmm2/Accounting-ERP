@@ -136,6 +136,9 @@ namespace Tyted.API.Models.DTOs
         public string? FormatoEmision { get; set; }
         public decimal? TasaDeCambio { get; set; }
         public bool EsDiferencialCambiario { get; set; }
+        public decimal? UsdBaseDiferencial { get; set; }
+        public decimal? TasaPagoDiferencial { get; set; }
+        public decimal? MontoDiferencialBs { get; set; }
         public int? CajaSesionId { get; set; }
         public string? Usuario { get; set; }
         /// <summary>ANTICIPO (default) | REEMBOLSO (para excedente de NC sobre factura cobrada o Cashea en lote cerrado).</summary>

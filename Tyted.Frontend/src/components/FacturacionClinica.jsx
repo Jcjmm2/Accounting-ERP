@@ -1439,6 +1439,7 @@ export default function FacturacionClinica() {
         esMixto,
         esCashea,
         financiadorTipo,
+        formatoEmision: modoEmision,
         emisionResumida: Boolean(esClinica && emisionResumida)
       };
       imprimirFacturaClinica(facturasEmitidas, cabImpresion, cuentasBancarias, categoriaDe);

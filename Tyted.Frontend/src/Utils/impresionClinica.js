@@ -4,9 +4,28 @@ import { formatearDocumentoVisual } from './identificacionFiscal.js';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
-const fmt2 = (v) => num(v).toFixed(2);
+const fmtUsdEs = (v) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v));
 const fmtBs = (v) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v));
 export const fmtTasa4 = (v) => new Intl.NumberFormat('de-DE', { minimumFractionDigits: 4, maximumFractionDigits: 4 }).format(num(v));
+
+const fmtFecha8 = (val) => {
+  const d = val ? new Date(val) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(d.getFullYear()).padStart(4, '0');
+  return `${dd}/${mm}/${yyyy}`;
+};
+
+const AJUSTE_LABELS = {
+  ANULACION_TOTAL: 'Anulación Total',
+  ANULACION_PARCIAL: 'Anulación Parcial',
+  DESCUENTO: 'Descuento Posterior',
+  CARGO_ADICIONAL: 'Cargo Adicional',
+  REVERSO_NC: 'Reverso de Nota de Crédito',
+  DIFERENCIAL_CAMBIARIO: 'Diferencial Cambiario'
+};
+const formatearTipoAjuste = (cod) => AJUSTE_LABELS[String(cod || '').trim().toUpperCase()] || String(cod || '');
 
 const METODOS_LABEL = {
   EFECTIVO_USD: 'Efectivo USD',
@@ -431,13 +450,13 @@ const construirLeyendaPagos = (
     const etiqueta = METODOS_LABEL[p.metodoPago] || p.metodoPago;
     const pagoBs = num(p.montoMonedaExt) > 0 ? round2(p.montoMonedaExt) : round2(num(p.montoMonedaBase) * tasaVal);
     sumaInicialBs = round2(sumaInicialBs + pagoBs);
-    const montoFmt = esUsd ? `$${fmt2(p.montoMonedaBase)}` : `${fmtBs(pagoBs)} Bs.`;
+    const montoFmt = esUsd ? `Ref. $ ${fmtUsdEs(p.montoMonedaBase)}` : `${fmtBs(pagoBs)} Bs.`;
     partes.push(`${esc(etiqueta)}${detalleBancoRef ? ` (${esc(detalleBancoRef)})` : ''}: ${montoFmt}`);
   }
   for (const a of aplicacionesLote) {
     const antBs = num(a.montoVES) > 0 ? round2(a.montoVES) : round2(num(a.montoUSD) * tasaVal);
     sumaInicialBs = round2(sumaInicialBs + antBs);
-    partes.push(`Anticipo ANT-${a.anticipoPacienteId}: $${fmt2(a.montoUSD)}`);
+    partes.push(`Anticipo ANT-${a.anticipoPacienteId}: ${fmtBs(antBs)} Bs. (Ref. $ ${fmtUsdEs(a.montoUSD)})`);
   }
 
   const es100Financiado = pagosLote.length === 0 && aplicacionesLote.length === 0 && (cab.esCredito || cab.esCashea || num(financiadoLoteUSD) > 0.004);
@@ -448,9 +467,9 @@ const construirLeyendaPagos = (
       : round2(Math.max(0, round2(totalBsFactura) - sumaInicialBs));
     const finBs = fmtBs(finBsNum);
     if (cab.esCashea) {
-      partes.push(`Financiado Cashea (${esc(numeroOrdenCasheaLote || cab.numeroOrdenCashea || 'Orden')}): $${fmt2(finUsd)} (${finBs} Bs.)`);
+      partes.push(`Financiado Cashea (${esc(numeroOrdenCasheaLote || cab.numeroOrdenCashea || 'Orden')}): ${finBs} Bs. (Ref. $ ${fmtUsdEs(finUsd)})`);
     } else {
-      partes.push(`Saldo CxC (${esc(cab.financiadorTipo || 'PACIENTE')}): $${fmt2(finUsd)} (${finBs} Bs.)`);
+      partes.push(`Saldo CxC (${esc(cab.financiadorTipo || 'PACIENTE')}): ${finBs} Bs. (Ref. $ ${fmtUsdEs(finUsd)})`);
     }
   }
 
@@ -471,7 +490,12 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
 
     const esUltimaHoja = idx === listaEmitidas.length - 1;
     const tasaVal = num(venta.tasaDeCambio ?? cab.tasaDeCambio ?? 1);
-    const fechaEmision = new Date(venta.fechaVenta || Date.now()).toLocaleDateString('es-VE');
+    const fechaEmision = fmtFecha8(venta.fechaVenta || Date.now());
+    const modoFormato = String(venta.formatoEmision ?? cab.formatoEmision ?? '').trim().toUpperCase();
+    const controlTexto = String(controlAsignado || venta.numeroControl || '').trim();
+    const esFormaLibreFisica = modoFormato
+      ? modoFormato === 'FORMA_LIBRE'
+      : Boolean(controlTexto && controlTexto.toUpperCase() !== 'DIGITAL');
     const sinInicialEnLote = cab.esCashea && pagosLote.length === 0 && aplicacionesLote.length === 0;
     const formaPagoTxt = cab.esCredito
       ? 'Crédito (15 días)'
@@ -549,8 +573,9 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
     const esNotaCredito = String(venta.tipoDocumento || '').toUpperCase() === 'NC';
     const esNotaDebito = String(venta.tipoDocumento || '').toUpperCase() === 'ND';
     const esNota = esNotaCredito || esNotaDebito;
+    const esDifCambiario = Boolean(venta.esDiferencialCambiario) || String(venta.tipoAjuste || '').toUpperCase() === 'DIFERENCIAL_CAMBIARIO';
     const tituloDocFiscal = esNotaCredito ? 'NOTA DE CRÉDITO' : (esNotaDebito ? 'NOTA DE DÉBITO' : 'FACTURA FISCAL');
-    const etiquetaNumeroDoc = esNotaCredito ? 'Nota de Crédito N°:' : (esNotaDebito ? 'Nota de Débito N°:' : 'Factura N°:');
+    const etiquetaNumeroDoc = esNotaCredito ? 'NOTA DE CRÉDITO N°:' : (esNotaDebito ? 'NOTA DE DÉBITO N°:' : 'Factura N°:');
     const tituloHonorariosSec = esNota
       ? 'HONORARIOS PROFESIONALES (Ajuste por Cuenta de Terceros Art. 10 L.I.V.A.)'
       : 'HONORARIOS PROFESIONALES (Factura por Cuenta de Terceros Art. 10 L.I.V.A.)';
@@ -573,7 +598,7 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
             <td>${esc(l.descripcion)}${infoMedico}</td>
             <td class="num">${fmtBs(l.precioUnitarioBs)} Bs.</td>
             <td class="cen">${l.cantidad}</td>
-            <td class="num referencia-usd">USD $ ${fmt2(l.subtotalUSD)}</td>
+            <td class="num referencia-usd">$ ${fmtUsdEs(l.subtotalUSD)}</td>
             <td class="num monto-bs">${fmtBs(l.montoBs)} Bs.${marcaExento}</td>
           </tr>`;
       }).join('');
@@ -623,17 +648,18 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
         totalUsd
       );
     const facAfectada = venta.facturaAfectada || cab.facturaAfectada || null;
+    const tipoAjusteTexto = formatearTipoAjuste(venta.tipoAjuste);
     const bloqueTrazabilidadHtml = esNota && facAfectada
       ? `<div class="bloque-nota-afectada">
           <div>
             <b>DOCUMENTO AFECTADO (Art. 23 SNAT/2011/0071):</b>
             Factura N° <b>${esc(facAfectada.numeroFactura || '')}</b> &nbsp;|&nbsp;
             N° Control: <b>${esc(facAfectada.numeroControl || 'DIGITAL')}</b> &nbsp;|&nbsp;
-            Fecha Emisión: <b>${new Date(facAfectada.fechaVenta).toLocaleDateString('es-VE')}</b> &nbsp;|&nbsp;
-            Monto Original: <b>$ ${fmt2(facAfectada.totalMonedaBase)} (${fmtBs(facAfectada.totalMonedaExt)} Bs.)</b>
+            Fecha Emisión: <b>${fmtFecha8(facAfectada.fechaVenta)}</b> &nbsp;|&nbsp;
+            Monto Original: <b>${fmtBs(facAfectada.totalMonedaExt)} Bs. (Ref. $ ${fmtUsdEs(facAfectada.totalMonedaBase)})</b>
           </div>
           <div>
-            <b>Tipo Ajuste:</b> ${esc(venta.tipoAjuste || '')}${venta.notaRevertidaNumero ? ` (Revierte NC N° ${esc(venta.notaRevertidaNumero)})` : ''}
+            <b>Tipo Ajuste:</b> ${esc(tipoAjusteTexto)}${venta.notaRevertidaNumero ? ` (Revierte NC N° ${esc(venta.notaRevertidaNumero)})` : ''}
             &nbsp;|&nbsp; <b>Motivo:</b> ${esc(venta.motivoAjuste || 'Ajuste fiscal')}
           </div>
         </div>`
@@ -651,16 +677,24 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
       ? formatearDocumentoVisual(cab.cliente.rif, cab.cliente.tipoIdentificacion)
       : 'N/A';
 
+    const verboOperacion = esNotaCredito ? 'acreditado' : (esNotaDebito ? 'debitado' : 'facturado');
+    const clausulaMoneda = esDifCambiario
+      ? `Ajuste cambiario en moneda de curso legal por ${fmtBs(totalBs)} Bs. (Ref. $ 0,00) calculado conforme a variación de tasa oficial BCV a ${fmtTasa4(tasaVal)} Bs./USD, según el Art. 25 de la LIVA, Art. 51 de su Reglamento General, Art. 13 numeral 14 de la Providencia Administrativa N° SNAT/2011/0071 y Convenio Cambiario N° 1.`
+      : `Total ${verboOperacion} en moneda de curso legal de ${fmtBs(totalBs)} Bs. (equivalente referencial de $ ${fmtUsdEs(totalUsd)}) calculado a la tasa oficial BCV de ${fmtTasa4(tasaVal)} Bs./USD, conforme al Art. 25 de la LIVA, Art. 51 de su Reglamento General, Art. 13 numeral 14 de la Providencia Administrativa N° SNAT/2011/0071 y Convenio Cambiario N° 1.`;
+    const clausulaTerceros = esNota
+      ? 'De conformidad con el Art. 10 de la LIVA y Art. 4 de su Reglamento, los honorarios médicos son facturados/ajustados por cuenta de terceros y no forman parte de los ingresos de la clínica.'
+      : 'De conformidad con el Art. 10 de la LIVA y Art. 4 de su Reglamento, los honorarios médicos son facturados por cuenta de terceros y no forman parte de los ingresos de la clínica.';
+
     return `
       <div class="hoja-factura ${!esUltimaHoja ? 'salto-pagina' : ''}">
         ${marcaAnulado}
         <div class="zona-preimpresa-superior">
-          <div class="ref-control">Ref. Control: ${esc(controlAsignado || venta.numeroControl || 'DIGITAL')}</div>
+          ${esFormaLibreFisica ? '' : `<div class="ref-control">N° Control: ${esc(controlTexto || 'DIGITAL')}</div>`}
         </div>
 
         <div class="cabecera-fiscal">
           <div class="fila-superior">
-            <span>${esNota ? `<b style="font-size:12px;letter-spacing:.4px">${tituloDocFiscal}</b> &nbsp;|&nbsp; ` : ''}<b>${etiquetaNumeroDoc}</b> ${esc(venta.numeroFactura || '')}</span>
+            <span>${esNota ? `<b style="font-size:12px;letter-spacing:.4px">${tituloDocFiscal} N°:</b> ${esc(venta.numeroFactura || '')}` : `<b>${etiquetaNumeroDoc}</b> ${esc(venta.numeroFactura || '')}`}</span>
             <span><b>Fecha:</b> ${fechaEmision}</span>
           </div>
           ${bloqueTrazabilidadHtml}
@@ -697,7 +731,7 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
               <th>Base Imp. Bs.</th>
               <th>% IVA</th>
               <th>IVA Bs.</th>
-              <th>Total USD</th>
+              <th>Ref. Total USD</th>
               <th>Total Bs.</th>
             </tr>
             <tr>
@@ -706,14 +740,14 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
               <td>${fmtBs(baseImpBs)} Bs.</td>
               <td>16,0</td>
               <td>${fmtBs(ivaBs)} Bs.</td>
-              <td><b>$ ${fmt2(totalUsd)}</b></td>
+              <td><b>$ ${fmtUsdEs(esDifCambiario ? 0 : totalUsd)}</b></td>
               <td><b>${fmtBs(totalBs)} Bs.</b></td>
             </tr>
           </table>
 
           <div class="clausulas">
-            <div>Total facturado en USD ${fmt2(totalUsd)} calculado a la tasa oficial BCV de ${fmtTasa4(tasaVal)} Bs./USD, conforme al Art. 25 de la LIVA, Art. 51 de su Reglamento General, Art. 13 numeral 14 de la Providencia Administrativa N° SNAT/2011/0071 y Convenio Cambiario N° 1.</div>
-            ${tieneTercerosEnHoja ? '<div>De conformidad con el Art. 10 de la LIVA y Art. 4 de su Reglamento, los honorarios médicos son facturados por cuenta de terceros y no forman parte de los ingresos de la clínica.</div>' : ''}
+            <div>${clausulaMoneda}</div>
+            ${tieneTercerosEnHoja ? `<div>${clausulaTerceros}</div>` : ''}
             ${leyendaPagosHtml}
           </div>
         </div>
@@ -771,7 +805,7 @@ export const generarHtmlFacturaFiscalClinica = (listaEmitidas, cab, cuentasBanca
 
 export const generarHtmlAnexoNoFiscal = (doc) => {
   const tasaVal = num(doc.tasaDeCambio ?? 1);
-  const fechaEmision = new Date(doc.fechaVenta || Date.now()).toLocaleDateString('es-VE');
+  const fechaEmision = fmtFecha8(doc.fechaVenta || Date.now());
   const detalles = Array.isArray(doc.detalles) ? doc.detalles : [];
   const resueltos = resolverEfectivoEnLista(detalles);
 
@@ -842,7 +876,7 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
           <td class="cen">${esc(d.unidad)}</td>
           <td class="cen">${d.cantidad}</td>
           <td class="num">${fmtBs(d.precioUnitarioBs)} Bs.</td>
-          <td class="num ref-usd">$ ${fmt2(d.subtotalUSD)}</td>
+          <td class="num ref-usd">$ ${fmtUsdEs(d.subtotalUSD)}</td>
           <td class="num">${fmtBs(d.montoBs)} Bs.${d.esExento ? ' (E)' : ''}</td>
         </tr>`;
     }).join('');
@@ -855,7 +889,7 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
       ${rows}
       <tr class="sec-total">
         <td colspan="4" class="num">Subtotal ${esc(tituloSub)}:</td>
-        <td class="num ref-usd">$ ${fmt2(secUsd)}</td>
+        <td class="num ref-usd">$ ${fmtUsdEs(secUsd)}</td>
         <td class="num">${fmtBs(secBs)} Bs.</td>
       </tr>`;
   }).join('');
@@ -877,7 +911,7 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
         <td class="cen">${esc(h.unidad)}</td>
         <td class="cen">${h.cantidad}</td>
         <td class="num">${fmtBs(h.precioUnitarioBs)} Bs.</td>
-        <td class="num ref-usd">$ ${fmt2(h.subtotalUSD)}</td>
+        <td class="num ref-usd">$ ${fmtUsdEs(h.subtotalUSD)}</td>
         <td class="num">${fmtBs(h.montoBs)} Bs.${h.esExento ? ' (E)' : ''}</td>
       </tr>`;
   }).join('');
@@ -986,7 +1020,7 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
                 ${honorariosRows}
                 <tr class="sec-total">
                   <td colspan="4" class="num">Subtotal Honorarios por Cuenta de Terceros:</td>
-                  <td class="num ref-usd">$ ${fmt2(subtotalHonUsd)}</td>
+                  <td class="num ref-usd">$ ${fmtUsdEs(subtotalHonUsd)}</td>
                   <td class="num">${fmtBs(subtotalHonBs)} Bs.</td>
                 </tr>
               </tbody>
@@ -994,8 +1028,8 @@ export const generarHtmlAnexoNoFiscal = (doc) => {
           </div>` : ''}
 
           <div class="resumen-conc">
-            <span>Total Base Conciliada Ref. USD: $ ${fmt2(totalConciliadoUsd)}</span>
             <span>Total Base Conciliada Bs.: ${fmtBs(totalConciliadoBs)} Bs.</span>
+            <span>Ref. Total Conciliada USD: $ ${fmtUsdEs(totalConciliadoUsd)}</span>
           </div>
 
           <div class="pie-firmas">
@@ -1051,6 +1085,7 @@ export const obtenerYImprimirDocumentoClinico = async ({ API_URL, headers, empre
     esCashea: doc.esVentaCashea,
     financiadorTipo: doc.financiadorTipo,
     numeroOrdenCashea: doc.numeroOrdenCashea,
+    formatoEmision: doc.formatoEmision || null,
     emisionResumida: Boolean(doc.emisionResumidaClinica),
     facturaAfectada: doc.facturaAfectada || null
   };
