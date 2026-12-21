@@ -91,6 +91,9 @@ namespace Tyted.API.Models.DTOs
         public string NumeroFactura { get; set; } = string.Empty;
         public string? NumeroOrdenCashea { get; set; }
         public DateTime FechaEmision { get; set; }
+        public int? ClienteId { get; set; }
+        public int? PacienteId { get; set; }
+        public string? PacienteNombre { get; set; }
         public string ClienteNombre { get; set; } = string.Empty;
         public string ClienteRif { get; set; } = string.Empty;
         public decimal TasaEmisionBCV { get; set; }
@@ -170,5 +173,25 @@ namespace Tyted.API.Models.DTOs
         public int EmpresaId { get; set; }
         public string SoporteCasaBolsa { get; set; } = string.Empty;
         public DateTime FechaCertificadoBursatil { get; set; }
+    }
+
+    public class DistribucionExcedenteCasheaDto
+    {
+        public int VentaId { get; set; }
+        public int? OrdenCasheaId { get; set; }
+        public int? ClienteId { get; set; }
+        public int? PacienteId { get; set; }
+        public decimal MontoUSD { get; set; }
+    }
+
+    public class ExcedenteClienteCasheaDto
+    {
+        /// <summary>ANTICIPO_PACIENTE | REEMBOLSO_POR_PAGAR</summary>
+        public string DestinoExcedente { get; set; } = "ANTICIPO_PACIENTE";
+        public int? CuentaContableExcedenteId { get; set; }
+        public string? Motivo { get; set; }
+        public string? UsernameSupervisor { get; set; }
+        public string? ClaveSupervisor { get; set; }
+        public List<DistribucionExcedenteCasheaDto> Distribucion { get; set; } = new();
     }
 }

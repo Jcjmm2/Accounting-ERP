@@ -37,7 +37,17 @@ namespace Tyted.API.Controllers
             if (empresaId <= 0) return BadRequest(new { message = "empresaId es obligatorio." });
             await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
             var cfg = await _cashea.EnsureConfigAsync(empresaId);
+            cfg.CuentasExcedenteCliente = await _cashea.GetCuentasExcedenteClienteAsync(empresaId);
             return Ok(cfg);
+        }
+
+        [HttpGet("cuentas-excedente")]
+        public async Task<IActionResult> GetCuentasExcedente([FromQuery] int empresaId)
+        {
+            if (empresaId <= 0) return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+            var cuentas = await _cashea.GetCuentasExcedenteClienteAsync(empresaId);
+            return Ok(new { cuentasExcedenteCliente = cuentas });
         }
 
         [HttpPut("config")]
@@ -277,11 +287,18 @@ namespace Tyted.API.Controllers
             try
             {
                 var usuarioId = _access.GetUsuarioId(User) ?? 1;
-                var lote = await _cashea.LiquidarLoteSemanalAsync(dto.EmpresaId, dto, usuarioId);
+                var lote = await _cashea.LiquidarLoteSemanalAsync(dto.EmpresaId, dto, usuarioId, User);
                 return Ok(lote);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return StatusCode(403, new { message = ex.Message });
             }
             catch (InvalidOperationException ex)
             {
+                if (ex.Message.Contains("supervisor", StringComparison.OrdinalIgnoreCase)
+                    || ex.Message.Contains("Credenciales de supervisor", StringComparison.OrdinalIgnoreCase))
+                    return StatusCode(403, new { message = ex.Message });
                 return BadRequest(new { message = ex.Message });
             }
         }

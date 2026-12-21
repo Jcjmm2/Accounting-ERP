@@ -355,6 +355,14 @@ export default function FacturacionPOS() {
   const totalAPagarUSD = igtfResumen.totalAPagarUSD;
   const totalAPagarBs = igtfResumen.totalAPagarBs;
   const pagadoNetoFacturaUSD = round2(Math.max(0, totalPagadoBase - igtfResumen.montoIgtfUSD));
+  const planCasheaSel = planesCashea.find((p) => String(p.id) === String(planCasheaId)) || planesCashea[0] || null;
+  const pctInicialCashea = num(planCasheaSel?.porcentajeInicial ?? 40);
+  const montoInicialSugeridoCasheaUSD = round2(totalBase * (pctInicialCashea / 100));
+  const saldoFinanciadoMixtoUSD = esMixto ? round2(Math.max(0, totalBase - pagadoNetoFacturaUSD)) : 0;
+  const diferenciaInicialCasheaUSD = (esCashea && !sinInicialCashea && totalBase > 0)
+    ? round2(Math.abs(pagadoNetoFacturaUSD - montoInicialSugeridoCasheaUSD))
+    : 0;
+  const hayDiscrepanciaInicialCashea = (esCashea && !sinInicialCashea && totalBase > 0 && diferenciaInicialCasheaUSD > 0.50);
   const esControlValido = modoEmision !== 'FORMA_LIBRE' || /^\d{2}-\d{6,8}$/.test(numeroControlInicial.trim());
 
   const buscarClienteEventual = () => clientes.find((c) => esClienteEventual(c)) || null;
@@ -544,6 +552,12 @@ export default function FacturacionPOS() {
     if (modoEmision === 'FORMA_LIBRE') {
       if (!esControlValido) { alert('Ingrese un N° de Control preimpreso válido (ej. 00-000001).'); return; }
       if (!controlConfirmado) { alert('Confirme la alineación física de la Forma Libre.'); return; }
+    }
+    if (hayDiscrepanciaInicialCashea) {
+      const okConfirm = window.confirm(
+        `⚠️ La inicial cobrada ($${fmt2(pagadoNetoFacturaUSD)}) difiere del ${num(pctInicialCashea)}% del plan ($${fmt2(montoInicialSugeridoCasheaUSD)}).\n\nConfirme en la app Cashea que el monto financiado sea exactamente $${fmt2(saldoFinanciadoMixtoUSD)} antes de emitir.\n\n¿Desea continuar y emitir la factura?`
+      );
+      if (!okConfirm) return;
     }
 
     const asignarPagos = crearAsignadorPagosLote(pagosActivos, anticiposAplicados, tasaEfectiva);
@@ -960,6 +974,16 @@ export default function FacturacionPOS() {
                 <input type="checkbox" checked={casheaSinInicial} onChange={(e) => setCasheaSinInicial(e.target.checked)} />
                 <span>Convenio Cashea sin inicial (0%)</span>
               </label>
+              {!sinInicialCashea && totalBase > 0 && (
+                <div style={{ fontSize: '0.72rem', color: C.mute }}>
+                  Cuota inicial sugerida ({pctInicialCashea}%): <b>${fmt2(montoInicialSugeridoCasheaUSD)} USD</b> · Financiado: <b style={{ color: C.morado }}>${fmt2(saldoFinanciadoMixtoUSD)} USD</b>
+                </div>
+              )}
+              {hayDiscrepanciaInicialCashea && (
+                <div style={{ background: '#451a03', border: '1px solid ' + C.ambar, borderRadius: '6px', padding: '5px 8px', fontSize: '0.72rem', color: '#fde68a', fontWeight: 'bold' }}>
+                  ⚠️ La inicial cobrada (${fmt2(pagadoNetoFacturaUSD)}) difiere del {num(pctInicialCashea)}% del plan (${fmt2(montoInicialSugeridoCasheaUSD)}). Confirme en la app Cashea que el monto financiado sea exactamente ${fmt2(saldoFinanciadoMixtoUSD)} antes de emitir.
+                </div>
+              )}
             </div>
           )}
 
