@@ -267,4 +267,66 @@ public class ControlTasaDiariaTests
         Assert.Single(tasasHoy);
         Assert.Equal(52.4567m, tasasHoy[0].Tasa);
     }
+
+    [Fact]
+    public async Task GetTasaBcvPorFecha_FechaExactaRegistrada_DevuelveEsFechaExactaTrueY4Decimales()
+    {
+        await using var context = CrearContexto();
+        await SembrarEmpresasYUsuariosAsync(context);
+
+        context.TasaDeCambio.Add(new TasaDeCambio
+        {
+            Tasa = 938.403712m,
+            FechaVigencia = new DateTime(2026, 11, 23, 0, 0, 0, DateTimeKind.Unspecified),
+            NombreTasa = "BCV",
+            MonedaOrigen = "USD",
+            MonedaDestino = "VES",
+            EmpresaId = null
+        });
+        await context.SaveChangesAsync();
+
+        var ctrl = CrearController(context, CrearUsuario(1, "cajero1"));
+        var res = AJson(await ctrl.GetTasaBcvPorFecha("2026-11-23", empresaId: 1));
+
+        Assert.True(res.GetProperty("encontrada").GetBoolean());
+        Assert.True(res.GetProperty("esFechaExacta").GetBoolean());
+        Assert.Equal("2026-11-23", res.GetProperty("fechaConsultada").GetString());
+        Assert.Equal("2026-11-23", res.GetProperty("fechaTasaAplicada").GetString());
+        Assert.Equal(938.4037m, res.GetProperty("valorTasa").GetDecimal());
+        Assert.Equal("BD_GLOBAL", res.GetProperty("origen").GetString());
+    }
+
+    [Fact]
+    public async Task GetTasaBcvPorFecha_FinDeSemanaOSinRegistro_DevuelveUltimaTasaPreviaConEsFechaExactaFalse()
+    {
+        await using var context = CrearContexto();
+        await SembrarEmpresasYUsuariosAsync(context);
+
+        context.TasaDeCambio.Add(new TasaDeCambio
+        {
+            Tasa = 935.1234m,
+            FechaVigencia = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Unspecified),
+            NombreTasa = "BCV",
+            MonedaOrigen = "USD",
+            MonedaDestino = "VES",
+            EmpresaId = null
+        });
+        await context.SaveChangesAsync();
+
+        var ctrl = CrearController(context, CrearUsuario(1, "cajero1"));
+
+        // Consulta domingo 22/11/2026 -> debe retroceder al viernes 20/11/2026
+        var resDomingo = AJson(await ctrl.GetTasaBcvPorFecha("2026-11-22", empresaId: 1));
+        Assert.True(resDomingo.GetProperty("encontrada").GetBoolean());
+        Assert.False(resDomingo.GetProperty("esFechaExacta").GetBoolean());
+        Assert.Equal("2026-11-22", resDomingo.GetProperty("fechaConsultada").GetString());
+        Assert.Equal("2026-11-20", resDomingo.GetProperty("fechaTasaAplicada").GetString());
+        Assert.Equal(935.1234m, resDomingo.GetProperty("valorTasa").GetDecimal());
+
+        // Fecha anterior a cualquier registro -> encontrada = false, valorTasa = 0
+        var resSinRegistro = AJson(await ctrl.GetTasaBcvPorFecha("2026-01-01", empresaId: 1));
+        Assert.False(resSinRegistro.GetProperty("encontrada").GetBoolean());
+        Assert.False(resSinRegistro.GetProperty("esFechaExacta").GetBoolean());
+        Assert.Equal(0m, resSinRegistro.GetProperty("valorTasa").GetDecimal());
+    }
 }

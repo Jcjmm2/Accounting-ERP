@@ -1,10 +1,15 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const fmt2 = (v) => num(v).toFixed(2);
 const fmtBs = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const round2 = (v) => Math.round((num(v)) * 100) / 100;
+const fmtFechaCorta = (iso) => {
+    if (!iso || typeof iso !== 'string') return '';
+    const [y, m, d] = iso.slice(0, 10).split('-');
+    return (y && m && d) ? `${d}/${m}/${y}` : iso;
+};
 
 const ESTADO_BADGE = {
     BORRADOR_EXCEL: { bg: '#f1f5f9', color: '#475569', label: '📝 Borrador Excel' },
@@ -16,7 +21,7 @@ const ESTADO_BADGE = {
 
 export default function Cashea() {
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
-    const empresaId = Number(empresaActiva?.id ?? 1);
+    const empresaId = Number(empresaActiva?.id ?? 0);
 
     const [tab, setTab] = useState('lotes'); // 'lotes' | 'ordenes' | 'planes' | 'rentabilidad'
     const [config, setConfig] = useState(null);
@@ -43,15 +48,21 @@ export default function Cashea() {
         fechaLiquidacion: new Date().toISOString().split('T')[0],
         tasaLiquidacionBCV: String(num(tasa) || ''),
         cuentaBancariaId: '',
-        referenciaBancaria: '',
-        tieneFacturaFiscal: false,
-        tieneCertificadoBursatil: false,
-        numeroFacturaCashea: '',
-        numeroControlCashea: 'SNAT/2024/000102',
-        soporteCasaBolsa: '',
-        compensacionDescontoRetenciones: true,
-        registrarDiferencialTerceros: false
+        referenciaBancaria: ''
     });
+
+    // Estado de consulta automática de Tasa BCV por fecha (Momento 1 y Momento 2)
+    const [cargandoTasaM1, setCargandoTasaM1] = useState(false);
+    const [infoTasaM1, setInfoTasaM1] = useState(null);
+    const [importandoBcvM1, setImportandoBcvM1] = useState(false);
+    const [avisoImportM1, setAvisoImportM1] = useState('');
+    const reqSeqM1Ref = useRef(0);
+
+    const [cargandoTasaM2, setCargandoTasaM2] = useState(false);
+    const [infoTasaM2, setInfoTasaM2] = useState(null);
+    const [importandoBcvM2, setImportandoBcvM2] = useState(false);
+    const [avisoImportM2, setAvisoImportM2] = useState('');
+    const reqSeqM2Ref = useRef(0);
 
     // Modales Momento 2 (Factura Fiscal) y Momento 2B (Certificado Bursátil)
     const [modalFactura, setModalFactura] = useState(null);
@@ -92,8 +103,103 @@ export default function Cashea() {
         return h;
     };
 
+    const consultarTasaBcvPorFecha = async (fechaIso) => {
+        if (!fechaIso || empresaId <= 0) return null;
+        try {
+            const params = new URLSearchParams({
+                fecha: fechaIso,
+                empresaId: String(empresaId)
+            });
+            const res = await fetch(`${API_URL}/TasaDeCambio/por-fecha?${params.toString()}`, {
+                headers: getAuthHeaders(false)
+            });
+            const d = await res.json().catch(() => null);
+            if (!res.ok) {
+                return {
+                    encontrada: false,
+                    esFechaExacta: false,
+                    fechaConsultada: fechaIso,
+                    valorTasa: 0,
+                    mensaje: d?.message || 'No se pudo consultar la tasa BCV para esta fecha.'
+                };
+            }
+            return d;
+        } catch {
+            return {
+                encontrada: false,
+                esFechaExacta: false,
+                fechaConsultada: fechaIso,
+                valorTasa: 0,
+                mensaje: 'Error de conexión consultando tasa BCV.'
+            };
+        }
+    };
+
+    const sincronizarTasaDepositoPorFecha = async (fechaIso) => {
+        if (!fechaIso || empresaId <= 0) return null;
+        const seq = ++reqSeqM1Ref.current;
+        setCargandoTasaM1(true);
+        setAvisoImportM1('');
+        const res = await consultarTasaBcvPorFecha(fechaIso);
+        if (seq !== reqSeqM1Ref.current) return null;
+        setCargandoTasaM1(false);
+        setInfoTasaM1(res);
+        if (res?.encontrada && num(res.valorTasa) > 0) {
+            setFormLote(prev => ({ ...prev, tasaLiquidacionBCV: num(res.valorTasa).toFixed(4) }));
+        }
+        return res;
+    };
+
+    const importarBcvDeFecha = async (fechaIso, destino = 'M1', loteRef = null) => {
+        if (!fechaIso || empresaId <= 0) return;
+        if (destino === 'M1') {
+            setImportandoBcvM1(true);
+            setAvisoImportM1('');
+        } else {
+            setImportandoBcvM2(true);
+            setAvisoImportM2('');
+        }
+        try {
+            const params = new URLSearchParams({
+                desde: fechaIso,
+                hasta: fechaIso,
+                empresaId: String(empresaId)
+            });
+            const res = await fetch(`${API_URL}/TasaDeCambio/importar-historico-bcv?${params.toString()}`, {
+                method: 'POST',
+                headers: getAuthHeaders(true),
+                body: JSON.stringify({ desde: fechaIso, hasta: fechaIso })
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+                const msg = data?.message || 'No se pudo importar la tasa histórica del BCV.';
+                if (destino === 'M1') setAvisoImportM1('❌ ' + msg);
+                else setAvisoImportM2('❌ ' + msg);
+                return;
+            }
+            const refreshed = destino === 'M1'
+                ? await sincronizarTasaDepositoPorFecha(fechaIso)
+                : await sincronizarTasaFacturaM2(fechaIso, loteRef);
+            if ((data?.guardadas ?? 0) === 0 && !refreshed?.esFechaExacta) {
+                const info = 'El histórico BCV no publicó tasa nueva para esa fecha (posible fin de semana o feriado).';
+                if (destino === 'M1') setAvisoImportM1(info);
+                else setAvisoImportM2(info);
+            }
+        } catch {
+            const msg = 'Error de conexión al importar tasa BCV.';
+            if (destino === 'M1') setAvisoImportM1('❌ ' + msg);
+            else setAvisoImportM2('❌ ' + msg);
+        } finally {
+            if (destino === 'M1') setImportandoBcvM1(false);
+            else setImportandoBcvM2(false);
+        }
+    };
+
     const cargarTodo = async () => {
-        if (empresaId <= 0) return;
+        if (empresaId <= 0) {
+            setLoading(false);
+            return;
+        }
         try {
             setLoading(true);
             const [resCfg, resPl, resOrd, resLot, resBan, resRep] = await Promise.all([
@@ -137,6 +243,11 @@ export default function Cashea() {
         setAnalisisExcel(null);
         setPreview(null);
         setLoteBorradorId(null);
+        if (empresaId > 0) {
+            sincronizarTasaDepositoPorFecha(formLote.fechaLiquidacion);
+        } else {
+            setInfoTasaM1(null);
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [empresaId]);
 
@@ -185,10 +296,6 @@ export default function Cashea() {
             // Respetamos control manual del usuario: no forzamos selección automática
             setSelOrdenIds([]);
             setVentasManualesSel({});
-            setFormLote(prev => ({
-                ...prev,
-                compensacionDescontoRetenciones: Boolean(d?.retencionesYaDescontadasPorCashea)
-            }));
         } catch (err) {
             alert('❌ Error analizando Excel: ' + (err?.message || err));
         } finally {
@@ -286,6 +393,11 @@ export default function Cashea() {
     const t1Num = num(formLote.tasaLiquidacionBCV) || num(tasa);
     const netoBsCalculado = round2(netoUsdLote * t1Num);
 
+    const tieneExcelValido = Boolean(analisisExcel && num(analisisExcel.montoFinanciadoUSD) > 0);
+    const compensacionDescontoRetencionesAuto = tieneExcelValido
+        ? Boolean(analisisExcel.retencionesYaDescontadasPorCashea)
+        : Boolean(config?.aplicaRetencionIva);
+
     const liquidarLote = async (e) => {
         e.preventDefault();
         const totalManuales = Object.keys(ventasManualesSel).length;
@@ -301,14 +413,6 @@ export default function Cashea() {
             alert('Indique la tasa BCV de liquidación (T1).');
             return;
         }
-        if (formLote.tieneFacturaFiscal && !formLote.numeroFacturaCashea.trim()) {
-            alert('Indique el N° de Factura Digital Cashea o desmarque el switch si aún no la recibe.');
-            return;
-        }
-        if (formLote.tieneCertificadoBursatil && !formLote.soporteCasaBolsa.trim()) {
-            alert('Indique la referencia del Certificado Bursátil o desmarque el switch si aún no dispone de él.');
-            return;
-        }
 
         const ventasVinculadas = Object.entries(ventasManualesSel).map(([vId, ord]) => ({
             ventaId: Number(vId),
@@ -316,7 +420,6 @@ export default function Cashea() {
             numeroOrdenCashea: ord?.trim() || null
         }));
 
-        const tieneExcelValido = Boolean(analisisExcel && num(analisisExcel.montoFinanciadoUSD) > 0);
         const aDesembolsarExcel = tieneExcelValido
             ? (num(analisisExcel.montoFinanciadoADesembolsarUSD) > 0
                 ? num(analisisExcel.montoFinanciadoADesembolsarUSD)
@@ -342,11 +445,11 @@ export default function Cashea() {
             tasaLiquidacionBCV: t1Num,
             cuentaBancariaId: Number(formLote.cuentaBancariaId),
             referenciaBancaria: formLote.referenciaBancaria.trim() || null,
-            tieneFacturaFiscal: Boolean(formLote.tieneFacturaFiscal),
-            tieneCertificadoBursatil: Boolean(formLote.tieneCertificadoBursatil),
-            numeroFacturaCashea: formLote.tieneFacturaFiscal ? (formLote.numeroFacturaCashea.trim() || null) : null,
-            numeroControlCashea: formLote.tieneFacturaFiscal ? (formLote.numeroControlCashea.trim() || null) : null,
-            soporteCasaBolsa: formLote.tieneCertificadoBursatil ? (formLote.soporteCasaBolsa.trim() || null) : null,
+            tieneFacturaFiscal: false,
+            tieneCertificadoBursatil: false,
+            numeroFacturaCashea: null,
+            numeroControlCashea: null,
+            soporteCasaBolsa: null,
             montoNetoBancarioBs: netoUsdLote > 0 ? netoBsCalculado : null,
             montoBrutoFinanciadoExcelUSD: tieneExcelValido ? num(analisisExcel.montoFinanciadoUSD) : null,
             montoFinanciadoADesembolsarExcelUSD: aDesembolsarExcel,
@@ -359,8 +462,8 @@ export default function Cashea() {
             montoAjustesCancelacionesUSD: tieneExcelValido ? num(analisisExcel.ajustesPeriodosAnterioresUSD) : null,
             montoCuponesUSD: tieneExcelValido ? num(analisisExcel.cuponesUSD) : null,
             montoErroresBancariosUSD: tieneExcelValido ? num(analisisExcel.erroresBancariosUSD) : null,
-            compensacionDescontoRetenciones: formLote.compensacionDescontoRetenciones,
-            registrarDiferencialTerceros: formLote.registrarDiferencialTerceros,
+            compensacionDescontoRetenciones: compensacionDescontoRetencionesAuto,
+            registrarDiferencialTerceros: Boolean(config?.registrarDiferencialTerceros),
             ordenIds: selOrdenIds,
             lineas: lineasOrdenes.length > 0 ? lineasOrdenes : null,
             ventasVinculadas
@@ -386,30 +489,10 @@ export default function Cashea() {
         }
     };
 
-    const abrirModalFacturaFiscal = (lote) => {
-        const tDefault = num(lote.tasaLiquidacionBCV) || num(tasa) || 1;
-        const baseDefault = round2(num(lote.montoComisionTecUSD) * tDefault);
-        const ivaDefault = round2(baseDefault * 0.16);
-        const retIvaDefault = config?.aplicaRetencionIva ? round2(ivaDefault * (num(config.porcentajeRetencionIva || 75) / 100)) : round2(ivaDefault * 0.75);
-        const retIslrDefault = round2(baseDefault * (num(config?.porcentajeIslrComision || 2) / 100));
-        setConflictoUmbral(null);
-        setModalFactura(lote);
-        setFormFacturaM2({
-            numeroFacturaCashea: lote.numeroFacturaCashea || '',
-            numeroControlCashea: lote.numeroControlCashea || 'SNAT/2024/000102',
-            fechaFacturaCashea: new Date().toISOString().split('T')[0],
-            tasaFacturaCasheaBCV: String(tDefault),
-            baseImponibleFacturaBs: String(baseDefault),
-            ivaFacturaBs: String(ivaDefault),
-            retencionIvaSeniatBs: String(retIvaDefault),
-            retencionIslrSeniatBs: String(retIslrDefault)
-        });
-    };
-
-    const recalcularFacturaPorTasa = (nuevaTasa) => {
-        if (!modalFactura) return;
+    const recalcularFacturaPorTasa = (nuevaTasa, loteObj = modalFactura) => {
+        if (!loteObj) return;
         const t2 = num(nuevaTasa);
-        const base = round2(num(modalFactura.montoComisionTecUSD) * t2);
+        const base = round2(num(loteObj.montoComisionTecUSD) * t2);
         const iva = round2(base * 0.16);
         const retIva = round2(iva * (num(config?.porcentajeRetencionIva || 75) / 100));
         const retIslr = round2(base * (num(config?.porcentajeIslrComision || 2) / 100));
@@ -421,6 +504,45 @@ export default function Cashea() {
             retencionIvaSeniatBs: String(retIva),
             retencionIslrSeniatBs: String(retIslr)
         }));
+    };
+
+    const sincronizarTasaFacturaM2 = async (fechaIso, loteObj = modalFactura) => {
+        if (!fechaIso || empresaId <= 0 || !loteObj) return null;
+        const seq = ++reqSeqM2Ref.current;
+        setCargandoTasaM2(true);
+        setAvisoImportM2('');
+        const res = await consultarTasaBcvPorFecha(fechaIso);
+        if (seq !== reqSeqM2Ref.current) return null;
+        setCargandoTasaM2(false);
+        setInfoTasaM2(res);
+        if (res?.encontrada && num(res.valorTasa) > 0) {
+            recalcularFacturaPorTasa(num(res.valorTasa).toFixed(4), loteObj);
+        }
+        return res;
+    };
+
+    const abrirModalFacturaFiscal = (lote) => {
+        const tDefault = num(lote.tasaLiquidacionBCV) || num(tasa) || 1;
+        const baseDefault = round2(num(lote.montoComisionTecUSD) * tDefault);
+        const ivaDefault = round2(baseDefault * 0.16);
+        const retIvaDefault = config?.aplicaRetencionIva ? round2(ivaDefault * (num(config.porcentajeRetencionIva || 75) / 100)) : round2(ivaDefault * 0.75);
+        const retIslrDefault = round2(baseDefault * (num(config?.porcentajeIslrComision || 2) / 100));
+        const fechaHoyIso = new Date().toISOString().split('T')[0];
+        setConflictoUmbral(null);
+        setInfoTasaM2(null);
+        setAvisoImportM2('');
+        setModalFactura(lote);
+        setFormFacturaM2({
+            numeroFacturaCashea: lote.numeroFacturaCashea || '',
+            numeroControlCashea: lote.numeroControlCashea || 'SNAT/2024/000102',
+            fechaFacturaCashea: fechaHoyIso,
+            tasaFacturaCasheaBCV: tDefault.toFixed(4),
+            baseImponibleFacturaBs: String(baseDefault),
+            ivaFacturaBs: String(ivaDefault),
+            retencionIvaSeniatBs: String(retIvaDefault),
+            retencionIslrSeniatBs: String(retIslrDefault)
+        });
+        sincronizarTasaFacturaM2(fechaHoyIso, lote);
     };
 
     const recalcularRetencionesFactura = (baseStr, ivaStr) => {
@@ -755,17 +877,90 @@ export default function Cashea() {
                                 </div>
                             )}
 
-                            {/* 2. FORMULARIO DE LIQUIDACIÓN EN 2 BLOQUES */}
+                            {/* 2. MOMENTO 1 — REGISTRO DEL DEPÓSITO BANCARIO */}
                             <form onSubmit={liquidarLote} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '14px', display: 'grid', gap: '12px' }}>
-                                <strong>2. Momento 1 — Liquidación Bancaria y Estatus Documental Fiscal</strong>
+                                <strong>2. Momento 1 — Registro del Depósito Bancario</strong>
 
                                 {/* BLOQUE A: TESORERÍA OBLIGATORIA */}
-                                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px', display: 'grid', gap: '8px' }}>
+                                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '12px', display: 'grid', gap: '10px' }}>
                                     <span style={{ fontWeight: 'bold', fontSize: '0.84rem', color: '#0f172a' }}>Bloque A · Tesorería (Obligatorio)</span>
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: '8px' }}>
+
+                                    {/* Sub-contenedor visual unificado: Fecha del Depósito + Tasa BCV (T1) */}
+                                    <div style={{ background: '#eef2ff', border: '1.5px solid #818cf8', borderRadius: '8px', padding: '10px', display: 'grid', gap: '8px' }}>
+                                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
+                                            <div>
+                                                <label style={{ fontWeight: 'bold', color: '#312e81' }}>Fecha del Depósito *</label>
+                                                <input
+                                                    type="date"
+                                                    required
+                                                    value={formLote.fechaLiquidacion}
+                                                    onChange={e => {
+                                                        const nuevaFecha = e.target.value;
+                                                        setFormLote(prev => ({ ...prev, fechaLiquidacion: nuevaFecha }));
+                                                        if (nuevaFecha) sincronizarTasaDepositoPorFecha(nuevaFecha);
+                                                    }}
+                                                    style={{ width: '100%' }}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label style={{ fontWeight: 'bold', color: '#312e81' }}>Tasa BCV del Depósito (T1) *</label>
+                                                <input
+                                                    type="number"
+                                                    step="0.0001"
+                                                    required
+                                                    value={formLote.tasaLiquidacionBCV}
+                                                    onChange={e => setFormLote({ ...formLote, tasaLiquidacionBCV: e.target.value })}
+                                                    style={{ width: '100%' }}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '0.8rem' }}>
+                                            {cargandoTasaM1 ? (
+                                                <span style={{ color: '#4338ca', fontWeight: 'bold' }}>⏳ Buscando tasa BCV…</span>
+                                            ) : infoTasaM1 ? (
+                                                infoTasaM1.encontrada && infoTasaM1.esFechaExacta ? (
+                                                    <span style={{ padding: '3px 9px', borderRadius: '999px', background: '#dcfce7', color: '#15803d', fontWeight: 'bold' }}>
+                                                        ✅ BCV oficial del {fmtFechaCorta(infoTasaM1.fechaTasaAplicada)}: {num(infoTasaM1.valorTasa).toFixed(4)} Bs./$
+                                                    </span>
+                                                ) : infoTasaM1.encontrada ? (
+                                                    <>
+                                                        <span style={{ padding: '3px 9px', borderRadius: '999px', background: '#fef3c7', color: '#92400e', fontWeight: 'bold' }}>
+                                                            ⚠️ Sin tasa exacta para {fmtFechaCorta(infoTasaM1.fechaConsultada)}; usando última BCV previa ({fmtFechaCorta(infoTasaM1.fechaTasaAplicada)}: {num(infoTasaM1.valorTasa).toFixed(4)} Bs./$)
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            disabled={importandoBcvM1}
+                                                            onClick={() => importarBcvDeFecha(formLote.fechaLiquidacion, 'M1')}
+                                                            className="btn-secondary"
+                                                            style={{ padding: '3px 10px', fontSize: '0.76rem' }}
+                                                        >
+                                                            {importandoBcvM1 ? '⏳ Importando…' : '📥 Importar BCV de esta fecha'}
+                                                        </button>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <span style={{ padding: '3px 9px', borderRadius: '999px', background: '#fee2e2', color: '#b91c1c', fontWeight: 'bold' }}>
+                                                            ❌ Sin tasa BCV en BD para {fmtFechaCorta(formLote.fechaLiquidacion)}. Ingrese la tasa manual (4 decimales) o importe del BCV.
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            disabled={importandoBcvM1}
+                                                            onClick={() => importarBcvDeFecha(formLote.fechaLiquidacion, 'M1')}
+                                                            className="btn-secondary"
+                                                            style={{ padding: '3px 10px', fontSize: '0.76rem' }}
+                                                        >
+                                                            {importandoBcvM1 ? '⏳ Importando…' : '📥 Importar BCV de esta fecha'}
+                                                        </button>
+                                                    </>
+                                                )
+                                            ) : null}
+                                            {avisoImportM1 && <span style={{ color: '#92400e' }}>{avisoImportM1}</span>}
+                                        </div>
+                                    </div>
+
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: '8px' }}>
                                         <div><label>N° Lote Semanal</label><input value={formLote.numeroLote} onChange={e => setFormLote({ ...formLote, numeroLote: e.target.value })} placeholder="Auto si vacío" style={{ width: '100%' }} /></div>
-                                        <div><label>Fecha Liquidación *</label><input type="date" required value={formLote.fechaLiquidacion} onChange={e => setFormLote({ ...formLote, fechaLiquidacion: e.target.value })} style={{ width: '100%' }} /></div>
-                                        <div><label>Tasa BCV Pago (T1) *</label><input type="number" step="0.0001" required value={formLote.tasaLiquidacionBCV} onChange={e => setFormLote({ ...formLote, tasaLiquidacionBCV: e.target.value })} style={{ width: '100%' }} /></div>
                                         <div>
                                             <label>Banco Receptor *</label>
                                             <select required value={formLote.cuentaBancariaId} onChange={e => setFormLote({ ...formLote, cuentaBancariaId: e.target.value })} style={{ width: '100%', padding: '8px' }}>
@@ -781,44 +976,16 @@ export default function Cashea() {
                                             </div>
                                         </div>
                                     </div>
-                                </div>
 
-                                {/* BLOQUE B: ESTATUS DOCUMENTAL FISCAL */}
-                                <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '10px', display: 'grid', gap: '8px' }}>
-                                    <span style={{ fontWeight: 'bold', fontSize: '0.84rem', color: '#92400e' }}>Bloque B · Estatus Documental Fiscal (Momento 2 / 2B)</span>
-                                    <div style={{ display: 'grid', gap: '6px', fontSize: '0.84rem' }}>
-                                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                            <input type="checkbox" checked={formLote.tieneFacturaFiscal} onChange={e => setFormLote({ ...formLote, tieneFacturaFiscal: e.target.checked })} />
-                                            <span><strong>¿Cashea ya envió su factura fiscal?</strong> (Si no la tiene aún, Base + IVA irá a <em>{config?.politicaMomento1 || 'ANTICIPADO_BRUTO'}</em> y las retenciones a Provisión)</span>
-                                        </label>
-                                        {formLote.tieneFacturaFiscal && (
-                                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '8px', paddingLeft: '22px' }}>
-                                                <div><label>N° Factura Digital Cashea *</label><input value={formLote.numeroFacturaCashea} onChange={e => setFormLote({ ...formLote, numeroFacturaCashea: e.target.value })} placeholder="FAC-CASHEA-001" style={{ width: '100%' }} /></div>
-                                                <div><label>N° Control Digital *</label><input value={formLote.numeroControlCashea} onChange={e => setFormLote({ ...formLote, numeroControlCashea: e.target.value })} style={{ width: '100%' }} /></div>
-                                            </div>
-                                        )}
-
-                                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                            <input type="checkbox" checked={formLote.tieneCertificadoBursatil} onChange={e => setFormLote({ ...formLote, tieneCertificadoBursatil: e.target.checked })} />
-                                            <span><strong>¿Dispone del Certificado Bursátil?</strong> (Si no, el descuento Factoring irá a Gasto Pagado por Anticipado)</span>
-                                        </label>
-                                        {formLote.tieneCertificadoBursatil && (
-                                            <div style={{ paddingLeft: '22px', maxWidth: '300px' }}>
-                                                <label>Soporte / N° Certificado Bursátil *</label>
-                                                <input value={formLote.soporteCasaBolsa} onChange={e => setFormLote({ ...formLote, soporteCasaBolsa: e.target.value })} placeholder="CB-2026-001" style={{ width: '100%' }} />
-                                            </div>
-                                        )}
-
-                                        <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '4px' }}>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                <input type="checkbox" checked={formLote.compensacionDescontoRetenciones} onChange={e => setFormLote({ ...formLote, compensacionDescontoRetenciones: e.target.checked })} />
-                                                Cashea ya descontó las retenciones en la liquidación
-                                            </label>
-                                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                <input type="checkbox" checked={formLote.registrarDiferencialTerceros} onChange={e => setFormLote({ ...formLote, registrarDiferencialTerceros: e.target.checked })} />
-                                                Contabilizar diferencial cambiario en pasivo a médicos (T1 vs T0)
-                                            </label>
-                                        </div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', fontSize: '0.78rem', color: '#475569' }}>
+                                        <span>
+                                            Retenciones descontadas en Excel:{' '}
+                                            <strong>{compensacionDescontoRetencionesAuto ? 'Sí' : 'No'}</strong>
+                                            {tieneExcelValido ? ' (detectado en reporte .xlsx)' : ' (según maestro Cashea)'}
+                                        </span>
+                                        <span>
+                                            Factura fiscal y certificado bursátil se cargan luego desde la tabla de lotes (Momento 2 / 2B).
+                                        </span>
                                     </div>
                                 </div>
 
@@ -971,8 +1138,17 @@ export default function Cashea() {
                                         <div><label>Cta Dif. Cambio Factura</label><input value={config.cuentaDifCambioFacturaCodigo || ''} onChange={e => setConfig({ ...config, cuentaDifCambioFacturaCodigo: e.target.value })} style={{ width: '100%' }} /></div>
                                         <div><label>% Ret. ISLR</label><input type="number" step="0.01" value={config.porcentajeIslrComision} onChange={e => setConfig({ ...config, porcentajeIslrComision: num(e.target.value) })} style={{ width: '100%' }} /></div>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                            <input type="checkbox" checked={config.aplicaRetencionIva} onChange={e => setConfig({ ...config, aplicaRetencionIva: e.target.checked })} />
+                                            <input type="checkbox" checked={Boolean(config.aplicaRetencionIva)} onChange={e => setConfig({ ...config, aplicaRetencionIva: e.target.checked })} />
                                             <label>Ret. IVA 75% (SPE)</label>
+                                        </div>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', gridColumn: '1 / -1' }}>
+                                            <input
+                                                id="chkDifTercerosCashea"
+                                                type="checkbox"
+                                                checked={Boolean(config.registrarDiferencialTerceros)}
+                                                onChange={e => setConfig({ ...config, registrarDiferencialTerceros: e.target.checked })}
+                                            />
+                                            <label htmlFor="chkDifTercerosCashea">Contabilizar diferencial cambiario en pasivo a médicos (T1 vs T0)</label>
                                         </div>
                                     </div>
                                     <button type="submit" className="btn-primary" style={{ justifySelf: 'start' }}>💾 Guardar Configuración</button>
@@ -1059,8 +1235,64 @@ export default function Cashea() {
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                             <div><label>N° Factura Cashea *</label><input required value={formFacturaM2.numeroFacturaCashea} onChange={e => setFormFacturaM2({ ...formFacturaM2, numeroFacturaCashea: e.target.value })} style={{ width: '100%' }} /></div>
                             <div><label>N° Control *</label><input required value={formFacturaM2.numeroControlCashea} onChange={e => setFormFacturaM2({ ...formFacturaM2, numeroControlCashea: e.target.value })} style={{ width: '100%' }} /></div>
-                            <div><label>Fecha Factura *</label><input type="date" required value={formFacturaM2.fechaFacturaCashea} onChange={e => setFormFacturaM2({ ...formFacturaM2, fechaFacturaCashea: e.target.value })} style={{ width: '100%' }} /></div>
-                            <div><label>Tasa BCV Factura (T2) *</label><input type="number" step="0.0001" required value={formFacturaM2.tasaFacturaCasheaBCV} onChange={e => recalcularFacturaPorTasa(e.target.value)} style={{ width: '100%' }} /></div>
+                            <div style={{ gridColumn: '1 / -1', background: '#eef2ff', border: '1.5px solid #818cf8', borderRadius: '8px', padding: '8px', display: 'grid', gap: '6px' }}>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                                    <div>
+                                        <label>Fecha Factura *</label>
+                                        <input
+                                            type="date"
+                                            required
+                                            value={formFacturaM2.fechaFacturaCashea}
+                                            onChange={e => {
+                                                const nf = e.target.value;
+                                                setFormFacturaM2(prev => ({ ...prev, fechaFacturaCashea: nf }));
+                                                if (nf) sincronizarTasaFacturaM2(nf, modalFactura);
+                                            }}
+                                            style={{ width: '100%' }}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label>Tasa BCV Factura (T2) *</label>
+                                        <input
+                                            type="number"
+                                            step="0.0001"
+                                            required
+                                            value={formFacturaM2.tasaFacturaCasheaBCV}
+                                            onChange={e => recalcularFacturaPorTasa(e.target.value, modalFactura)}
+                                            style={{ width: '100%' }}
+                                        />
+                                    </div>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '0.76rem' }}>
+                                    {cargandoTasaM2 ? (
+                                        <span style={{ color: '#4338ca', fontWeight: 'bold' }}>⏳ Buscando tasa BCV…</span>
+                                    ) : infoTasaM2 ? (
+                                        infoTasaM2.encontrada && infoTasaM2.esFechaExacta ? (
+                                            <span style={{ padding: '2px 8px', borderRadius: '999px', background: '#dcfce7', color: '#15803d', fontWeight: 'bold' }}>
+                                                ✅ BCV oficial del {fmtFechaCorta(infoTasaM2.fechaTasaAplicada)}: {num(infoTasaM2.valorTasa).toFixed(4)} Bs./$
+                                            </span>
+                                        ) : (
+                                            <>
+                                                <span style={{ padding: '2px 8px', borderRadius: '999px', background: infoTasaM2.encontrada ? '#fef3c7' : '#fee2e2', color: infoTasaM2.encontrada ? '#92400e' : '#b91c1c', fontWeight: 'bold' }}>
+                                                    {infoTasaM2.encontrada
+                                                        ? `⚠️ Sin tasa exacta para ${fmtFechaCorta(infoTasaM2.fechaConsultada)}; usando última previa (${fmtFechaCorta(infoTasaM2.fechaTasaAplicada)}: ${num(infoTasaM2.valorTasa).toFixed(4)} Bs./$)`
+                                                        : `❌ Sin tasa BCV para ${fmtFechaCorta(formFacturaM2.fechaFacturaCashea)}`}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    disabled={importandoBcvM2}
+                                                    onClick={() => importarBcvDeFecha(formFacturaM2.fechaFacturaCashea, 'M2', modalFactura)}
+                                                    className="btn-secondary"
+                                                    style={{ padding: '2px 8px', fontSize: '0.72rem' }}
+                                                >
+                                                    {importandoBcvM2 ? '⏳ Importando…' : '📥 Importar BCV de esta fecha'}
+                                                </button>
+                                            </>
+                                        )
+                                    ) : null}
+                                    {avisoImportM2 && <span style={{ color: '#92400e' }}>{avisoImportM2}</span>}
+                                </div>
+                            </div>
                             <div><label>Base Imponible (Bs.) *</label><input type="number" step="0.01" required value={formFacturaM2.baseImponibleFacturaBs} onChange={e => recalcularRetencionesFactura(e.target.value, formFacturaM2.ivaFacturaBs)} style={{ width: '100%' }} /></div>
                             <div><label>IVA 16% SENIAT (Bs.) *</label><input type="number" step="0.01" required value={formFacturaM2.ivaFacturaBs} onChange={e => recalcularRetencionesFactura(formFacturaM2.baseImponibleFacturaBs, e.target.value)} style={{ width: '100%' }} /></div>
                             <div><label>Ret. IVA 75% (Bs.)</label><input type="number" step="0.01" value={formFacturaM2.retencionIvaSeniatBs} onChange={e => setFormFacturaM2({ ...formFacturaM2, retencionIvaSeniatBs: e.target.value })} style={{ width: '100%' }} /></div>

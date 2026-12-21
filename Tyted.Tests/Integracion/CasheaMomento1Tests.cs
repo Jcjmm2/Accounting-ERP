@@ -515,4 +515,64 @@ public class CasheaMomento1Tests
         Assert.Equal("237000808", cand.NumeroOrdenCashea);
         Assert.Equal("Coincide N° Orden Cashea", cand.MotivoSugerencia);
     }
+
+    [Fact]
+    public async Task LiquidarLote_SinOverrideDiferencialTerceros_UsaPoliticaDeCasheaConfig()
+    {
+        await using var context = CrearContexto();
+        var (bancoId, _, plan4Id, _) = await SembrarClinicaAsync(context);
+
+        var ctaHonorarios = new CuentaContable
+        {
+            EmpresaId = 6,
+            CodigoCuenta = "2.1.1.1.08",
+            NombreCuenta = "Honorarios Médicos por Pagar",
+            TipoCuenta = "Pasivo",
+            Naturaleza = "C",
+            EsMovimiento = true,
+            Nivel = 5,
+            Activa = true
+        };
+        context.CuentasContables.Add(ctaHonorarios);
+        await context.SaveChangesAsync();
+
+        var cfg = await context.CasheaConfigsEmpresa.FirstAsync(c => c.EmpresaId == 6);
+        cfg.RegistrarDiferencialTerceros = true;
+        await context.SaveChangesAsync();
+
+        var orden = await CrearOrdenAsync(
+            context, plan4Id, "ORD-TERC-CFG", "00018099",
+            totalUsd: 100.00m, inicialUsd: 40.00m, financiadoUsd: 60.00m,
+            t0: 900.0000m, fecha: new DateTime(2026, 11, 20));
+        orden.MontoPropiosUSD = 50.00m;
+        orden.MontoTercerosUSD = 50.00m;
+        await context.SaveChangesAsync();
+
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        var cashea = new CasheaService(context, motor, new BancosService(context));
+
+        // RegistrarDiferencialTerceros = null -> debe tomar true desde CasheaConfigEmpresa
+        var lote = await cashea.LiquidarLoteSemanalAsync(6, new LiquidarLoteCasheaDto
+        {
+            EmpresaId = 6,
+            NumeroLote = "CASHEA-CFG-TERC",
+            FechaLiquidacion = new DateTime(2026, 11, 25),
+            TasaLiquidacionBCV = 940.0000m,
+            CuentaBancariaId = bancoId,
+            ReferenciaBancaria = "TRF-TERC",
+            TieneFacturaFiscal = false,
+            TieneCertificadoBursatil = false,
+            CompensacionDescontoRetenciones = false,
+            RegistrarDiferencialTerceros = null,
+            OrdenIds = new List<int> { orden.Id }
+        }, 1);
+
+        Assert.True(lote.DiferencialTercerosBs > 0m);
+        var asiento = await context.AsientosContables
+            .Include(a => a.Detalles)
+            .SingleAsync(a => a.Id == lote.AsientoCompuestoId);
+
+        Assert.Contains(asiento.Detalles, d => d.CuentaContableId == ctaHonorarios.Id && d.Haber == lote.DiferencialTercerosBs);
+        Assert.Equal(asiento.Detalles.Sum(d => d.Debe), asiento.Detalles.Sum(d => d.Haber));
+    }
 }

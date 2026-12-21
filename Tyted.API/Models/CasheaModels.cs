@@ -106,6 +106,9 @@ namespace Tyted.API.Models
         [StringLength(30)]
         public string CuentaDifCambioFacturaCodigo { get; set; } = "5.2.1.06";
 
+        /// <summary>Si true, contabiliza el diferencial cambiario T1 vs T0 sobre honorarios de terceros al liquidar lote.</summary>
+        public bool RegistrarDiferencialTerceros { get; set; } = false;
+
         public bool Activa { get; set; } = true;
     }
 

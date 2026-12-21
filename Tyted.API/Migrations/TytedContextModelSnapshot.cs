@@ -628,6 +628,9 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
 
+                    b.Property<bool>("RegistrarDiferencialTerceros")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("RifCashea")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");

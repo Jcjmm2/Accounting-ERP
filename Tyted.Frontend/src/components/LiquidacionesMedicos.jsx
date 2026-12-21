@@ -18,7 +18,6 @@ export default function LiquidacionesMedicos() {
     const [resumenMedicos, setResumenMedicos] = useState([]);
     const [liquidaciones, setLiquidaciones] = useState([]);
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
-    const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
     const [loading, setLoading] = useState(true);
 
     // Filtros y selección
@@ -33,7 +32,6 @@ export default function LiquidacionesMedicos() {
     const [aplicaSustraendo, setAplicaSustraendo] = useState(true);
     const [pagarYa, setPagarYa] = useState(true);
     const [cuentaBancariaId, setCuentaBancariaId] = useState('');
-    const [cuentaContableBancoId, setCuentaContableBancoId] = useState('');
     const [referenciaPago, setReferenciaPago] = useState('');
     const [observaciones, setObservaciones] = useState('');
     const [procesando, setProcesando] = useState(false);
@@ -59,11 +57,10 @@ export default function LiquidacionesMedicos() {
         }
         try {
             setLoading(true);
-            const [resPend, resHist, resBancos, resCtas] = await Promise.all([
+            const [resPend, resHist, resBancos] = await Promise.all([
                 fetch(`${API_URL}/LiquidacionesMedicos/pendientes?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }),
                 fetch(`${API_URL}/LiquidacionesMedicos?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }),
-                fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }).catch(() => ({ ok: false })),
-                fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaId}`, { headers: getAuthHeaders(false) })
+                fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }).catch(() => ({ ok: false }))
             ]);
             if (resPend.ok) {
                 const d = await resPend.json();
@@ -81,11 +78,6 @@ export default function LiquidacionesMedicos() {
                 const lista = Array.isArray(d) ? d : (d?.$values || []);
                 setCuentasBancarias(lista.filter(b => b.activa !== false));
             }
-            if (resCtas.ok) {
-                const d = await resCtas.json();
-                const lista = Array.isArray(d) ? d : (d?.$values || []);
-                setCuentasCajaBanco(lista.filter(c => String(c.codigoCuenta || '').startsWith('1.1.1')));
-            }
         } catch (e) {
             console.error('Error cargando liquidaciones médicas:', e);
         } finally {
@@ -97,6 +89,9 @@ export default function LiquidacionesMedicos() {
         setSeleccionIds([]);
         setAjusteIdsSel([]);
         setFiltroMedicoId('');
+        setCuentaBancariaId('');
+        setReferenciaPago('');
+        setPagarModal(null);
         cargarTodo();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [empresaId]);
@@ -156,9 +151,15 @@ export default function LiquidacionesMedicos() {
     const netoAntesIslrBs = Math.max(0, round2(brutoSelBs - comSelBs));
     const islrEstBs = round2(netoAntesIslrBs * (num(pctIslr) / 100));
 
+    const bancoSeleccionado = cuentasBancarias.find(x => String(x.id) === String(cuentaBancariaId)) || null;
+
     const crearLiquidacion = async () => {
         if (!medicoSeleccionado || itemsSeleccionados.length === 0) {
             alert('Seleccione al menos un honorario pendiente.');
+            return;
+        }
+        if (pagarYa && !cuentaBancariaId) {
+            alert('Seleccione un Banco Emisor para emitir el pago inmediato al médico.');
             return;
         }
         setProcesando(true);
@@ -174,8 +175,8 @@ export default function LiquidacionesMedicos() {
                 tasaDeCambio: num(tasa) > 0 ? num(tasa) : 1,
                 observaciones: observaciones.trim() || null,
                 pagarInmediatamente: pagarYa,
-                cuentaBancariaId: pagarYa && cuentaBancariaId ? Number(cuentaBancariaId) : null,
-                cuentaContableBancoId: pagarYa && cuentaContableBancoId ? Number(cuentaContableBancoId) : null,
+                cuentaBancariaId: pagarYa ? Number(cuentaBancariaId) : null,
+                cuentaContableBancoId: null,
                 referenciaPago: pagarYa && referenciaPago.trim() ? referenciaPago.trim() : null
             };
             const res = await fetch(`${API_URL}/LiquidacionesMedicos`, {
@@ -188,6 +189,7 @@ export default function LiquidacionesMedicos() {
                 alert(`✅ Liquidación ${data.numeroLiquidacion} procesada (${data.estado}). Neto a pagar: ${fmtBs(data.netoAPagarMedicoBs)} Bs.`);
                 setSeleccionIds([]);
                 setAjusteIdsSel([]);
+                if (pagarYa) setCuentaBancariaId('');
                 setReferenciaPago('');
                 setObservaciones('');
                 await cargarTodo();
@@ -205,14 +207,18 @@ export default function LiquidacionesMedicos() {
     const confirmarPagoPosterior = async (e) => {
         e.preventDefault();
         if (!pagarModal) return;
+        if (!cuentaBancariaId) {
+            alert('Seleccione el Banco Emisor desde el cual se realizó el pago.');
+            return;
+        }
         setProcesando(true);
         try {
             const res = await fetch(`${API_URL}/LiquidacionesMedicos/${pagarModal.id}/pagar`, {
                 method: 'POST',
                 headers: getAuthHeaders(true),
                 body: JSON.stringify({
-                    cuentaBancariaId: cuentaBancariaId ? Number(cuentaBancariaId) : null,
-                    cuentaContableBancoId: cuentaContableBancoId ? Number(cuentaContableBancoId) : null,
+                    cuentaBancariaId: Number(cuentaBancariaId),
+                    cuentaContableBancoId: null,
                     referenciaPago: referenciaPago.trim() || null,
                     tasaDeCambio: num(tasa) > 0 ? num(tasa) : null
                 })
@@ -221,6 +227,7 @@ export default function LiquidacionesMedicos() {
             if (res.ok) {
                 alert('✅ Pago al médico registrado y contabilizado.');
                 setPagarModal(null);
+                setCuentaBancariaId('');
                 setReferenciaPago('');
                 cargarTodo();
             } else {
@@ -469,29 +476,26 @@ export default function LiquidacionesMedicos() {
                             </div>
 
                             {pagarYa && (
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px', marginBottom: '12px' }}>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px', marginBottom: '12px' }}>
                                     <div>
-                                        <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>Banco Emisor (Conciliación)</label>
+                                        <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>Banco Emisor (Conciliación) *</label>
                                         <select
                                             value={cuentaBancariaId}
-                                            onChange={(e) => {
-                                                const bId = e.target.value;
-                                                setCuentaBancariaId(bId);
-                                                const b = cuentasBancarias.find(x => String(x.id) === String(bId));
-                                                if (b?.cuentaContableId) setCuentaContableBancoId(String(b.cuentaContableId));
-                                            }}
+                                            onChange={(e) => setCuentaBancariaId(e.target.value)}
+                                            required
                                             style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
                                         >
-                                            <option value="">— Seleccione banco (opcional) —</option>
+                                            <option value="">— Seleccione banco emisor —</option>
                                             {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
                                         </select>
-                                    </div>
-                                    <div>
-                                        <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>Cuenta Contable Banco/Caja</label>
-                                        <select value={cuentaContableBancoId} onChange={(e) => setCuentaContableBancoId(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-                                            <option value="">Cuenta por defecto (Caja)</option>
-                                            {cuentasCajaBanco.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
-                                        </select>
+                                        {bancoSeleccionado && (
+                                            <small style={{ display: 'block', marginTop: '4px', color: '#475569', fontSize: '0.73rem' }}>
+                                                Cta. contable vinculada:{' '}
+                                                {bancoSeleccionado.codigoCuenta
+                                                    ? `${bancoSeleccionado.codigoCuenta} · ${bancoSeleccionado.nombreCuenta || ''}`
+                                                    : 'Sin cuenta contable vinculada'}
+                                            </small>
+                                        )}
                                     </div>
                                     <div>
                                         <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>N° Referencia Pago</label>
@@ -627,27 +631,24 @@ export default function LiquidacionesMedicos() {
                         <p>Neto a pagar: <strong style={{ color: '#0f766e' }}>{fmtBs(pagarModal.netoAPagarMedicoBs)} Bs.</strong></p>
                         <form onSubmit={confirmarPagoPosterior} style={{ display: 'grid', gap: '10px' }}>
                             <div>
-                                <label>Banco Emisor</label>
+                                <label>Banco Emisor *</label>
                                 <select
                                     value={cuentaBancariaId}
-                                    onChange={(e) => {
-                                        const bId = e.target.value;
-                                        setCuentaBancariaId(bId);
-                                        const b = cuentasBancarias.find(x => String(x.id) === String(bId));
-                                        if (b?.cuentaContableId) setCuentaContableBancoId(String(b.cuentaContableId));
-                                    }}
+                                    onChange={(e) => setCuentaBancariaId(e.target.value)}
+                                    required
                                     style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
                                 >
-                                    <option value="">— Seleccione banco —</option>
+                                    <option value="">— Seleccione banco emisor —</option>
                                     {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
                                 </select>
-                            </div>
-                            <div>
-                                <label>Cuenta Contable Banco/Caja</label>
-                                <select value={cuentaContableBancoId} onChange={(e) => setCuentaContableBancoId(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-                                    <option value="">Cuenta por defecto (Caja)</option>
-                                    {cuentasCajaBanco.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
-                                </select>
+                                {bancoSeleccionado && (
+                                    <small style={{ display: 'block', marginTop: '4px', color: '#475569', fontSize: '0.73rem' }}>
+                                        Cta. contable vinculada:{' '}
+                                        {bancoSeleccionado.codigoCuenta
+                                            ? `${bancoSeleccionado.codigoCuenta} · ${bancoSeleccionado.nombreCuenta || ''}`
+                                            : 'Sin cuenta contable vinculada'}
+                                    </small>
+                                )}
                             </div>
                             <div>
                                 <label>N° Referencia</label>

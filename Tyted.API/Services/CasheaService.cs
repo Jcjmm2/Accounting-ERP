@@ -339,6 +339,7 @@ public class CasheaService
             throw new InvalidOperationException("La tasa BCV de liquidación (T1) debe ser mayor que cero.");
 
         var cfg = await EnsureConfigAsync(empresaId);
+        bool registrarDiferencialTerceros = dto.RegistrarDiferencialTerceros ?? cfg.RegistrarDiferencialTerceros;
         var t1 = dto.TasaLiquidacionBCV;
         var fechaLiq = dto.FechaLiquidacion == default ? DateHelper.GetVenezuelaTime() : dto.FechaLiquidacion;
 
@@ -678,7 +679,7 @@ public class CasheaService
                     tieneFacturaFiscal ? 0m : provRetIvaBs,
                     tieneFacturaFiscal ? 0m : provRetIslrBs,
                     cxcHistT0Bs, diferencialCxcBs, difTercerosBs,
-                    dto.RegistrarDiferencialTerceros,
+                    registrarDiferencialTerceros,
                     tieneFacturaFiscal, tieneCertificadoBursatil,
                     fechaLiq, dto.ReferenciaBancaria ?? numeroLote, conceptoM1, usuarioId);
 
@@ -837,7 +838,7 @@ public class CasheaService
                 empresaId, cfg, banco.CuentaContableId,
                 netoBancoBs, comBaseBs, ivaComBs, factoringBs, asumeMedicoBs,
                 islrBs, ivaRetBs, reintegroBs, cxcHistT0Bs, diferencialCxcBs, difTercerosBs,
-                dto.RegistrarDiferencialTerceros, fechaLiq, dto.ReferenciaBancaria ?? numeroLote,
+                registrarDiferencialTerceros, fechaLiq, dto.ReferenciaBancaria ?? numeroLote,
                 conceptoAsiento, usuarioId);
 
             if (!asientoRes.Generada)
@@ -865,7 +866,7 @@ public class CasheaService
                 compraCashea, retIslr, retIva,
                 asientoRes.AsientoId, movBanco?.Id, cxcReintegro?.Id,
                 estado: "CERRADO_FISCAL", usuarioId: usuarioId);
-            lote.AjusteRedondeoBs = Math.Round(asientoRes.TotalDebe - (netoBancoBs + comBaseBs + ivaComBs + factoringBs + reintegroBs + (dto.RegistrarDiferencialTerceros && difTercerosBs > 0 ? difTercerosBs : 0m)), 2);
+            lote.AjusteRedondeoBs = Math.Round(asientoRes.TotalDebe - (netoBancoBs + comBaseBs + ivaComBs + factoringBs + reintegroBs + (registrarDiferencialTerceros && difTercerosBs > 0 ? difTercerosBs : 0m)), 2);
             lote.MontoIslrRetenidoBs = islrBs;
             lote.MontoIvaRetenidoBs = ivaRetBs;
             lote.MontoReintegroRetencionesBs = reintegroBs;
@@ -1534,7 +1535,7 @@ public class LiquidarLoteCasheaDto
     public decimal? MontoCuponesUSD { get; set; }
     public decimal? MontoErroresBancariosUSD { get; set; }
     public bool CompensacionDescontoRetenciones { get; set; } = false;
-    public bool RegistrarDiferencialTerceros { get; set; } = false;
+    public bool? RegistrarDiferencialTerceros { get; set; }
     public List<int> OrdenIds { get; set; } = new();
     public List<VinculoVentaManualCasheaDto>? VentasVinculadas { get; set; }
     public List<OverrideLineaLoteCasheaDto>? Lineas { get; set; }

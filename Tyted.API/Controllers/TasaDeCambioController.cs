@@ -37,6 +37,13 @@ namespace Tyted.API.Controllers
 
         private static DateTime GetVenezuelaTime() => FechaVenezuelaHelper.AhoraVenezuela();
 
+        private static DateOnly ConvertirAFechaVenezuela(DateTime fecha, TimeZoneInfo tzVen)
+        {
+            if (fecha.Kind == DateTimeKind.Utc)
+                return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(fecha, tzVen));
+            return DateOnly.FromDateTime(fecha);
+        }
+
         private string ObtenerUsuarioJwt()
         {
             return User?.Identity?.Name
@@ -232,6 +239,113 @@ namespace Tyted.API.Controllers
             if (tasaActual == null) return Ok(new { valor = 1.0m });
 
             return Ok(new { valor = tasaActual.Tasa, fecha = tasaActual.FechaVigencia });
+        }
+
+        /// <summary>
+        /// Consulta la tasa BCV oficial vigente para una fecha específica en hora de Venezuela (UTC-4),
+        /// o la tasa BCV hábil inmediatamente anterior si esa fecha puntual no tiene registro.
+        /// </summary>
+        [HttpGet("por-fecha")]
+        [Authorize]
+        public async Task<IActionResult> GetTasaBcvPorFecha([FromQuery] string? fecha, [FromQuery] int empresaId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+
+            if (string.IsNullOrWhiteSpace(fecha) ||
+                !DateOnly.TryParseExact(fecha.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fechaObjetivo))
+            {
+                return BadRequest(new { message = "fecha es obligatoria en formato YYYY-MM-DD." });
+            }
+
+            await _access.ValidarAccesoAsync(User, empresaId);
+
+            var tzVen = FechaVenezuelaHelper.ResolverZonaVenezuela();
+            var fechaConsultadaStr = fechaObjetivo.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            var candidatosRaw = await _context.TasaDeCambio
+                .AsNoTracking()
+                .Where(t => t.Tasa > 0 && t.NombreTasa == "BCV" && (t.EmpresaId == empresaId || t.EmpresaId == null))
+                .Select(t => new
+                {
+                    t.IdTasa,
+                    t.Tasa,
+                    t.FechaVigencia,
+                    t.FechaRegistro,
+                    t.EmpresaId
+                })
+                .ToListAsync();
+
+            var candidatos = candidatosRaw
+                .Select(t => new
+                {
+                    t.IdTasa,
+                    t.Tasa,
+                    t.FechaVigencia,
+                    t.FechaRegistro,
+                    t.EmpresaId,
+                    FechaVen = ConvertirAFechaVenezuela(t.FechaVigencia, tzVen)
+                })
+                .Where(t => t.FechaVen <= fechaObjetivo)
+                .ToList();
+
+            var exacta = candidatos
+                .Where(t => t.FechaVen == fechaObjetivo)
+                .OrderByDescending(t => t.EmpresaId == empresaId)
+                .ThenByDescending(t => t.FechaVigencia)
+                .ThenByDescending(t => t.FechaRegistro)
+                .ThenByDescending(t => t.IdTasa)
+                .FirstOrDefault();
+
+            if (exacta != null)
+            {
+                var valor = Math.Round(exacta.Tasa, 4, MidpointRounding.AwayFromZero);
+                return Ok(new
+                {
+                    encontrada = true,
+                    esFechaExacta = true,
+                    fechaConsultada = fechaConsultadaStr,
+                    fechaTasaAplicada = fechaConsultadaStr,
+                    valorTasa = valor,
+                    origen = exacta.EmpresaId.HasValue ? "BD_EMPRESA" : "BD_GLOBAL",
+                    mensaje = $"Tasa BCV oficial del {fechaObjetivo.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}"
+                });
+            }
+
+            var previa = candidatos
+                .OrderByDescending(t => t.FechaVen)
+                .ThenByDescending(t => t.EmpresaId == empresaId)
+                .ThenByDescending(t => t.FechaVigencia)
+                .ThenByDescending(t => t.FechaRegistro)
+                .ThenByDescending(t => t.IdTasa)
+                .FirstOrDefault();
+
+            if (previa != null)
+            {
+                var valor = Math.Round(previa.Tasa, 4, MidpointRounding.AwayFromZero);
+                var fechaAplicadaStr = previa.FechaVen.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                return Ok(new
+                {
+                    encontrada = true,
+                    esFechaExacta = false,
+                    fechaConsultada = fechaConsultadaStr,
+                    fechaTasaAplicada = fechaAplicadaStr,
+                    valorTasa = valor,
+                    origen = previa.EmpresaId.HasValue ? "BD_EMPRESA" : "BD_GLOBAL",
+                    mensaje = $"Sin tasa exacta para {fechaObjetivo.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}; usando última BCV previa del {previa.FechaVen.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}"
+                });
+            }
+
+            return Ok(new
+            {
+                encontrada = false,
+                esFechaExacta = false,
+                fechaConsultada = fechaConsultadaStr,
+                fechaTasaAplicada = (string?)null,
+                valorTasa = 0m,
+                origen = "SIN_REGISTRO",
+                mensaje = $"No existen tasas BCV registradas para el {fechaObjetivo.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)} ni fechas anteriores."
+            });
         }
 
         [HttpGet("estado-dia")]
@@ -607,10 +721,16 @@ namespace Tyted.API.Controllers
         public async Task<IActionResult> ImportarHistoricoBcv(
             [FromQuery] DateTime? desde,
             [FromQuery] DateTime? hasta,
+            [FromQuery] int? empresaId,
             [FromBody] RangoHistoricoDto? body)
         {
             if (!await _access.EsAdminSistemaAsync(User))
-                return Forbid();
+            {
+                if (empresaId.HasValue && empresaId.Value > 0)
+                    await _access.ValidarAccesoYRolAsync(User, empresaId.Value, "AdminEmpresa", "Contador");
+                else
+                    return Forbid();
+            }
             var hoyVzla = DateTime.UtcNow.AddHours(-4).Date;
             var mesInicioTrimestre = ((hoyVzla.Month - 1) / 3) * 3 + 1;
 
