@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Claims;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
@@ -21,15 +22,64 @@ public class CasheaService
     private readonly TytedContext _context;
     private readonly MotorAsientosAutomaticos _motor;
     private readonly BancosService _bancos;
+    private readonly EmpresaAccessService? _access;
 
     public CasheaService(
         TytedContext context,
         MotorAsientosAutomaticos motor,
-        BancosService bancos)
+        BancosService bancos,
+        EmpresaAccessService? access = null)
     {
         _context = context;
         _motor = motor;
         _bancos = bancos;
+        _access = access;
+    }
+
+    /// <summary>
+    /// Resuelve en vivo las cuentas SISTEMA de excedente a favor del cliente/paciente
+    /// (ANTICIPOS_PACIENTES y REEMBOLSOS_POR_PAGAR) desde ConceptosOperacionales + CuentasContables.
+    /// </summary>
+    public async Task<List<CuentaSistemaExcedenteDto>> GetCuentasExcedenteClienteAsync(int empresaId)
+    {
+        var clavesSistema = new[] { "ANTICIPOS_PACIENTES", "REEMBOLSOS_POR_PAGAR" };
+        var conceptosSis = await _context.ConceptosOperacionales
+            .AsNoTracking()
+            .Where(c => c.EmpresaId == empresaId
+                && c.TipoOperacion == "SISTEMA"
+                && clavesSistema.Contains(c.NombreConcepto))
+            .ToListAsync();
+
+        var cuentasEmpresa = await _context.CuentasContables
+            .AsNoTracking()
+            .Where(c => c.EmpresaId == empresaId)
+            .ToListAsync();
+        var cuentasPorId = cuentasEmpresa.ToDictionary(c => c.Id);
+        var cuentasPorCod = cuentasEmpresa
+            .GroupBy(c => (c.CodigoCuenta ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        return clavesSistema.Select(clave =>
+        {
+            var con = conceptosSis.FirstOrDefault(x =>
+                string.Equals(x.NombreConcepto, clave, StringComparison.OrdinalIgnoreCase));
+            CuentaContable? cta = null;
+            if (con != null)
+            {
+                if (con.CuentaContableId.HasValue)
+                    cuentasPorId.TryGetValue(con.CuentaContableId.Value, out cta);
+                if (cta == null && !string.IsNullOrWhiteSpace(con.CuentaContable))
+                    cuentasPorCod.TryGetValue(con.CuentaContable.Trim(), out cta);
+            }
+            return new CuentaSistemaExcedenteDto
+            {
+                ClaveSistema = clave,
+                CuentaContableId = cta?.Id ?? con?.CuentaContableId,
+                CodigoCuenta = cta?.CodigoCuenta ?? con?.CuentaContable,
+                NombreCuenta = cta?.NombreCuenta,
+                Valida = cta != null && cta.Activa && cta.EsMovimiento
+            };
+        }).ToList();
     }
 
     /// <summary>
@@ -328,7 +378,8 @@ public class CasheaService
     public async Task<LoteLiquidacionCashea> LiquidarLoteSemanalAsync(
         int empresaId,
         LiquidarLoteCasheaDto dto,
-        int usuarioId)
+        int usuarioId,
+        ClaimsPrincipal? userActual = null)
     {
         if ((dto.OrdenIds == null || dto.OrdenIds.Count == 0)
             && (dto.VentasVinculadas == null || dto.VentasVinculadas.Count == 0))
@@ -633,6 +684,120 @@ public class CasheaService
                 : esperadoBancoBs;
             var diferencialCxcBs = Math.Round(cxcValorT1Bs - cxcHistT0Bs, 2, MidpointRounding.AwayFromZero);
 
+            // Detección y validación estricta de cobro en exceso / saldo a favor del cliente
+            bool hayExcedenteCliente = capitalADesembolsarObjetivoUsd > totalPendienteOrdenesUsd + 0.05m;
+            decimal excedenteUsd = 0m;
+            decimal excedenteBs = 0m;
+            string? destinoExcedente = null;
+            string? motivoExcedente = null;
+            string? supervisorExcedente = null;
+            CuentaContable? ctaExcedente = null;
+            string? referenciaExcedente = null;
+
+            if (hayExcedenteCliente)
+            {
+                excedenteUsd = Math.Round(capitalADesembolsarObjetivoUsd - totalPendienteOrdenesUsd, 2, MidpointRounding.AwayFromZero);
+                excedenteBs = Math.Round(excedenteUsd * t1, 2, MidpointRounding.AwayFromZero);
+
+                if (dto.ExcedenteCliente == null
+                    || string.IsNullOrWhiteSpace(dto.ExcedenteCliente.Motivo)
+                    || dto.ExcedenteCliente.Distribucion == null
+                    || dto.ExcedenteCliente.Distribucion.Count == 0)
+                {
+                    throw new InvalidOperationException(string.Create(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        $"Cobro en exceso detectado: Cashea desembolsa ${capitalADesembolsarObjetivoUsd:0.00} USD sobre ${totalPendienteOrdenesUsd:0.00} USD seleccionados en ERP (excedente ${excedenteUsd:0.00} USD). Defina beneficiario, motivo y destino del saldo a favor."));
+                }
+
+                var sumaDist = Math.Round(dto.ExcedenteCliente.Distribucion.Sum(d => Math.Round(d.MontoUSD, 2)), 2);
+                if (dto.ExcedenteCliente.Distribucion.Any(d => d.MontoUSD <= 0m)
+                    || Math.Abs(sumaDist - excedenteUsd) > 0.01m)
+                {
+                    throw new InvalidOperationException(string.Create(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        $"La distribución del excedente (${sumaDist:0.00} USD) debe ser positiva por línea y sumar exactamente ${excedenteUsd:0.00} USD."));
+                }
+
+                var ventaIdsLote = ordenes.Select(o => o.VentaId).ToHashSet();
+                var ordenIdsLote = ordenes.Select(o => o.Id).ToHashSet();
+                foreach (var dist in dto.ExcedenteCliente.Distribucion)
+                {
+                    var pertenece = (dist.VentaId > 0 && ventaIdsLote.Contains(dist.VentaId))
+                        || (dist.OrdenCasheaId.HasValue && ordenIdsLote.Contains(dist.OrdenCasheaId.Value));
+                    if (!pertenece)
+                        throw new InvalidOperationException($"La factura/orden de distribución (VentaId={dist.VentaId}) no pertenece a las órdenes seleccionadas en el lote.");
+                }
+
+                destinoExcedente = string.IsNullOrWhiteSpace(dto.ExcedenteCliente.DestinoExcedente)
+                    ? "ANTICIPO_PACIENTE"
+                    : dto.ExcedenteCliente.DestinoExcedente.Trim().ToUpperInvariant();
+                if (destinoExcedente != "ANTICIPO_PACIENTE" && destinoExcedente != "REEMBOLSO_POR_PAGAR")
+                    throw new InvalidOperationException("DestinoExcedente inválido. Use ANTICIPOS_PACIENTES (ANTICIPO_PACIENTE) o REEMBOLSO_POR_PAGAR.");
+
+                motivoExcedente = dto.ExcedenteCliente.Motivo.Trim();
+                if (motivoExcedente.Length > 500) motivoExcedente = motivoExcedente[..500];
+
+                var accessSvc = _access ?? new EmpresaAccessService(_context);
+                var principalEval = userActual;
+                if (principalEval == null)
+                {
+                    var usrDb = await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Id == usuarioId);
+                    var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, usuarioId.ToString()) };
+                    if (usrDb != null)
+                    {
+                        claims.Add(new Claim(ClaimTypes.Name, usrDb.Username));
+                        if (!string.IsNullOrWhiteSpace(usrDb.Rol))
+                            claims.Add(new Claim(ClaimTypes.Role, usrDb.Rol));
+                    }
+                    principalEval = new ClaimsPrincipal(new ClaimsIdentity(claims, "Internal"));
+                }
+
+                supervisorExcedente = await SupervisorAuthHelper.ValidarAutorizacionSupervisorAsync(
+                    _context,
+                    accessSvc,
+                    empresaId,
+                    principalEval,
+                    dto.ExcedenteCliente.ClaveSupervisor,
+                    dto.ExcedenteCliente.UsernameSupervisor,
+                    "Se requiere autorización de supervisor (AdminEmpresa o AdministradorSistema) para registrar un cobro en exceso en la liquidación Cashea.");
+
+                if (dto.ExcedenteCliente.CuentaContableExcedenteId.HasValue && dto.ExcedenteCliente.CuentaContableExcedenteId.Value > 0)
+                {
+                    ctaExcedente = await _context.CuentasContables
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.Id == dto.ExcedenteCliente.CuentaContableExcedenteId.Value && c.EmpresaId == empresaId);
+                    if (ctaExcedente == null || !ctaExcedente.Activa || !ctaExcedente.EsMovimiento)
+                        throw new InvalidOperationException("La cuenta contable seleccionada para el excedente no existe en esta empresa, está inactiva o no es de movimiento.");
+                }
+                else
+                {
+                    var claveRequerida = destinoExcedente == "REEMBOLSO_POR_PAGAR"
+                        ? "REEMBOLSOS_POR_PAGAR"
+                        : "ANTICIPOS_PACIENTES";
+                    var conSis = await _context.ConceptosOperacionales
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.EmpresaId == empresaId
+                            && c.TipoOperacion == "SISTEMA"
+                            && c.NombreConcepto == claveRequerida);
+                    if (conSis != null)
+                    {
+                        if (conSis.CuentaContableId.HasValue)
+                            ctaExcedente = await _context.CuentasContables.AsNoTracking()
+                                .FirstOrDefaultAsync(c => c.Id == conSis.CuentaContableId.Value && c.EmpresaId == empresaId);
+                        if (ctaExcedente == null && !string.IsNullOrWhiteSpace(conSis.CuentaContable))
+                            ctaExcedente = await _context.CuentasContables.AsNoTracking()
+                                .FirstOrDefaultAsync(c => c.EmpresaId == empresaId && c.CodigoCuenta == conSis.CuentaContable.Trim());
+                    }
+                    if (ctaExcedente == null || !ctaExcedente.Activa || !ctaExcedente.EsMovimiento)
+                        throw new InvalidOperationException($"Configure una cuenta contable válida (activa y de movimiento) para '{claveRequerida}' en Conceptos → ⚙️ SISTEMA, o seleccione una cuenta desde el Plan de Cuentas.");
+                }
+
+                var primerDist = dto.ExcedenteCliente.Distribucion[0];
+                var ordRef = ordenes.FirstOrDefault(o => o.VentaId == primerDist.VentaId || (primerDist.OrdenCasheaId.HasValue && o.Id == primerDist.OrdenCasheaId.Value));
+                var benId = primerDist.PacienteId ?? primerDist.ClienteId;
+                referenciaExcedente = $"EXCEDENTE Lote {numeroLote} · Fact. {ordRef?.NumeroFactura ?? $"#{primerDist.VentaId}"} · Cli #{benId?.ToString() ?? "-"}";
+            }
+
             // =========================================================================
             // RUTA A: FLUJO DESACOPLADO (Momento 1 pendiente de Factura Fiscal / Cert.)
             // =========================================================================
@@ -681,7 +846,8 @@ public class CasheaService
                     cxcHistT0Bs, diferencialCxcBs, difTercerosBs,
                     registrarDiferencialTerceros,
                     tieneFacturaFiscal, tieneCertificadoBursatil,
-                    fechaLiq, dto.ReferenciaBancaria ?? numeroLote, conceptoM1, usuarioId);
+                    fechaLiq, dto.ReferenciaBancaria ?? numeroLote, conceptoM1, usuarioId,
+                    ctaExcedente?.Id, excedenteBs, referenciaExcedente);
 
                 if (!asientoM1.Generada)
                     throw new InvalidOperationException(asientoM1.Advertencia ?? asientoM1.Mensaje);
@@ -712,6 +878,11 @@ public class CasheaService
                     asientoM1.AsientoId, movBancoM1?.Id, null,
                     estado: (tieneFacturaFiscal && tieneCertificadoBursatil) ? "CERRADO_FISCAL" : "LIQUIDADO_PENDIENTE_FISCAL",
                     usuarioId: usuarioId);
+
+                await RegistrarExcedenteYAnticiposAsync(
+                    empresaId, loteM1, ordenes, banco.Id, fechaLiq, t1, asientoM1.AsientoId,
+                    hayExcedenteCliente, excedenteUsd, excedenteBs, destinoExcedente,
+                    motivoExcedente, supervisorExcedente, dto.ExcedenteCliente);
 
                 await CerrarOrdenesYCxCAsync(ordenes, capitalPorOrden, loteM1.Id, fechaLiq, t1);
                 await _context.SaveChangesAsync();
@@ -839,7 +1010,8 @@ public class CasheaService
                 netoBancoBs, comBaseBs, ivaComBs, factoringBs, asumeMedicoBs,
                 islrBs, ivaRetBs, reintegroBs, cxcHistT0Bs, diferencialCxcBs, difTercerosBs,
                 registrarDiferencialTerceros, fechaLiq, dto.ReferenciaBancaria ?? numeroLote,
-                conceptoAsiento, usuarioId);
+                conceptoAsiento, usuarioId,
+                ctaExcedente?.Id, excedenteBs, referenciaExcedente);
 
             if (!asientoRes.Generada)
                 throw new InvalidOperationException(asientoRes.Advertencia ?? asientoRes.Mensaje);
@@ -879,6 +1051,11 @@ public class CasheaService
             lote.AsientoCierreFiscalId = asientoRes.AsientoId;
             lote.FechaCertificadoBursatil = fechaLiq;
             lote.AsientoFactoringId = asientoRes.AsientoId;
+
+            await RegistrarExcedenteYAnticiposAsync(
+                empresaId, lote, ordenes, banco.Id, fechaLiq, t1, asientoRes.AsientoId,
+                hayExcedenteCliente, excedenteUsd, excedenteBs, destinoExcedente,
+                motivoExcedente, supervisorExcedente, dto.ExcedenteCliente);
 
             await CerrarOrdenesYCxCAsync(ordenes, capitalPorOrden, lote.Id, fechaLiq, t1);
             await _context.SaveChangesAsync();
@@ -1090,6 +1267,115 @@ public class CasheaService
 
         await _context.SaveChangesAsync();
         return lote;
+    }
+
+    private async Task RegistrarExcedenteYAnticiposAsync(
+        int empresaId,
+        LoteLiquidacionCashea lote,
+        List<OrdenCashea> ordenes,
+        int bancoId,
+        DateTime fechaLiq,
+        decimal t1,
+        int asientoId,
+        bool hayExcedenteCliente,
+        decimal excedenteUsd,
+        decimal excedenteBs,
+        string? destinoExcedente,
+        string? motivoExcedente,
+        string? supervisorExcedente,
+        ExcedenteClienteCasheaDto? excedenteDto)
+    {
+        if (!hayExcedenteCliente || excedenteDto == null)
+        {
+            lote.TieneIncidenciaExcedente = false;
+            lote.MontoExcedenteClienteUSD = 0m;
+            lote.MontoExcedenteClienteBs = 0m;
+            lote.DestinoExcedenteCliente = null;
+            lote.MotivoExcedenteCliente = null;
+            lote.SupervisorAutorizadorExcedente = null;
+            lote.AnticipoPacienteGeneradoId = null;
+            return;
+        }
+
+        lote.TieneIncidenciaExcedente = true;
+        lote.MontoExcedenteClienteUSD = excedenteUsd;
+        lote.MontoExcedenteClienteBs = excedenteBs;
+        lote.DestinoExcedenteCliente = destinoExcedente;
+        lote.MotivoExcedenteCliente = motivoExcedente;
+        lote.SupervisorAutorizadorExcedente = supervisorExcedente;
+
+        if (!string.Equals(destinoExcedente, "ANTICIPO_PACIENTE", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var ventaIds = ordenes.Select(o => o.VentaId).Distinct().ToList();
+        var ventasDict = await _context.Ventas
+            .AsNoTracking()
+            .Where(v => v.EmpresaId == empresaId && ventaIds.Contains(v.VentaId))
+            .ToDictionaryAsync(v => v.VentaId);
+
+        var creados = new List<AnticipoPaciente>();
+        decimal acumuladoBs = 0m;
+        var items = excedenteDto.Distribucion;
+        for (int i = 0; i < items.Count; i++)
+        {
+            var dist = items[i];
+            var ord = ordenes.FirstOrDefault(o =>
+                (dist.OrdenCasheaId.HasValue && o.Id == dist.OrdenCasheaId.Value)
+                || o.VentaId == dist.VentaId);
+            Venta? venta = null;
+            if (ord != null) ventasDict.TryGetValue(ord.VentaId, out venta);
+            else if (dist.VentaId > 0) ventasDict.TryGetValue(dist.VentaId, out venta);
+
+            var beneficiarioId = dist.PacienteId ?? dist.ClienteId ?? venta?.PacienteId ?? venta?.ClienteId ?? 0;
+            var existeBeneficiario = beneficiarioId > 0 && await _context.Clientes
+                .AsNoTracking()
+                .AnyAsync(c => c.Id == beneficiarioId && c.EmpresaId == empresaId);
+            if (!existeBeneficiario)
+                throw new InvalidOperationException($"El cliente/paciente beneficiario #{beneficiarioId} no pertenece a esta empresa.");
+
+            var dUsd = Math.Round(dist.MontoUSD, 2, MidpointRounding.AwayFromZero);
+            var dBs = (i == items.Count - 1)
+                ? Math.Round(excedenteBs - acumuladoBs, 2, MidpointRounding.AwayFromZero)
+                : Math.Round(dUsd * t1, 2, MidpointRounding.AwayFromZero);
+            acumuladoBs += dBs;
+
+            var numFactTxt = venta?.NumeroFactura ?? ord?.NumeroFactura ?? $"#{dist.VentaId}";
+            var refTxt = $"EXCEDENTE CASHEA Lote {lote.NumeroLote} / Fact. {numFactTxt}";
+            var ordenTxt = !string.IsNullOrWhiteSpace(ord?.NumeroOrdenCashea)
+                ? $" [Orden ERP: {ord.NumeroOrdenCashea}]"
+                : string.Empty;
+            var obsTxt = $"{motivoExcedente}{ordenTxt}";
+
+            var anticipo = new AnticipoPaciente
+            {
+                EmpresaId = empresaId,
+                Fecha = fechaLiq,
+                PacienteId = beneficiarioId,
+                Usuario = supervisorExcedente,
+                Departamento = "CASHEA",
+                MetodoPago = "EXCEDENTE_CASHEA",
+                CuentaBancariaId = bancoId,
+                Referencia = refTxt.Length > 100 ? refTxt[..100] : refTxt,
+                MontoUSD = dUsd,
+                MontoVES = dBs,
+                TasaDeCambio = t1,
+                SaldoDisponibleUSD = dUsd,
+                SaldoDisponibleVES = dBs,
+                Estado = "DISPONIBLE",
+                Observacion = obsTxt.Length > 300 ? obsTxt[..300] : obsTxt,
+                AsientoContableId = asientoId,
+                LoteCasheaOrigenId = lote.Id
+            };
+            _context.AnticiposPacientes.Add(anticipo);
+            creados.Add(anticipo);
+        }
+
+        await _context.SaveChangesAsync();
+        if (creados.Count == 1)
+        {
+            lote.AnticipoPacienteGeneradoId = creados[0].Id;
+            await _context.SaveChangesAsync();
+        }
     }
 
     private async Task CerrarOrdenesYCxCAsync(
@@ -1536,6 +1822,7 @@ public class LiquidarLoteCasheaDto
     public decimal? MontoErroresBancariosUSD { get; set; }
     public bool CompensacionDescontoRetenciones { get; set; } = false;
     public bool? RegistrarDiferencialTerceros { get; set; }
+    public ExcedenteClienteCasheaDto? ExcedenteCliente { get; set; }
     public List<int> OrdenIds { get; set; } = new();
     public List<VinculoVentaManualCasheaDto>? VentasVinculadas { get; set; }
     public List<OverrideLineaLoteCasheaDto>? Lineas { get; set; }

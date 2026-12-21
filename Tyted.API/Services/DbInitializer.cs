@@ -249,6 +249,15 @@ namespace Tyted.API.Services
                 ALTER TABLE "PlanesCashea" ADD COLUMN IF NOT EXISTS "ComisionSobreVentaTotal" boolean NOT NULL DEFAULT TRUE;
                 ALTER TABLE "CasheaConfigsEmpresa" ADD COLUMN IF NOT EXISTS "RegistrarDiferencialTerceros" boolean NOT NULL DEFAULT FALSE;
                 ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "MontoFinanciadoADesembolsarUSD" numeric(18,4) NOT NULL DEFAULT 0;
+                ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "TieneIncidenciaExcedente" boolean NOT NULL DEFAULT FALSE;
+                ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "MontoExcedenteClienteUSD" numeric(18,2) NOT NULL DEFAULT 0;
+                ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "MontoExcedenteClienteBs" numeric(18,2) NOT NULL DEFAULT 0;
+                ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "DestinoExcedenteCliente" character varying(30) NULL;
+                ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "MotivoExcedenteCliente" character varying(500) NULL;
+                ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "SupervisorAutorizadorExcedente" character varying(100) NULL;
+                ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "AnticipoPacienteGeneradoId" integer NULL;
+                ALTER TABLE "AnticiposPacientes" ADD COLUMN IF NOT EXISTS "LoteCasheaOrigenId" integer NULL;
+                CREATE INDEX IF NOT EXISTS "IX_AnticiposPacientes_LoteCasheaOrigenId" ON "AnticiposPacientes" ("LoteCasheaOrigenId");
                 ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "NotaCreditoReemplazoId" integer NULL;
                 ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "UsaTasaHistoricaOrigen" boolean NOT NULL DEFAULT FALSE;
                 ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "SupervisorAutorizadorTasa" character varying(100) NULL;

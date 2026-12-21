@@ -94,7 +94,8 @@ namespace Tyted.API.Controllers
                     a.SaldoDisponibleVES,
                     a.Estado,
                     a.Observacion,
-                    a.AsientoContableId
+                    a.AsientoContableId,
+                    a.LoteCasheaOrigenId
                 })
                 .ToListAsync();
 
@@ -102,7 +103,10 @@ namespace Tyted.API.Controllers
         }
 
         [HttpGet("disponibles")]
-        public async Task<IActionResult> ObtenerDisponibles([FromQuery] int empresaId, [FromQuery] int? pacienteId = null)
+        public async Task<IActionResult> ObtenerDisponibles(
+            [FromQuery] int empresaId,
+            [FromQuery] int? pacienteId = null,
+            [FromQuery] int? clienteId = null)
         {
             if (empresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio." });
@@ -119,8 +123,9 @@ namespace Tyted.API.Controllers
                     && a.Estado != "APLICADO_TOTAL"
                     && a.Estado != "DEVUELTO");
 
-            if (pacienteId.HasValue && pacienteId.Value > 0)
-                query = query.Where(a => a.PacienteId == pacienteId.Value);
+            var targetId = (pacienteId.HasValue && pacienteId.Value > 0) ? pacienteId : clienteId;
+            if (targetId.HasValue && targetId.Value > 0)
+                query = query.Where(a => a.PacienteId == targetId.Value);
 
             var disponibles = await query
                 .OrderBy(a => a.Fecha)
@@ -143,7 +148,8 @@ namespace Tyted.API.Controllers
                     a.SaldoDisponibleUSD,
                     a.SaldoDisponibleVES,
                     a.Estado,
-                    a.Observacion
+                    a.Observacion,
+                    a.LoteCasheaOrigenId
                 })
                 .ToListAsync();
 
@@ -449,6 +455,183 @@ namespace Tyted.API.Controllers
             }
         }
 
+        [HttpPost("{id:int}/devolver")]
+        public async Task<IActionResult> Devolver(int id, [FromBody] DevolverAnticipoDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador", "FacturacionCaja");
+
+            var anticipo = await _context.AnticiposPacientes
+                .Include(a => a.Paciente)
+                .FirstOrDefaultAsync(a => a.Id == id && a.EmpresaId == dto.EmpresaId);
+            if (anticipo == null)
+                return NotFound(new { message = "Anticipo no encontrado." });
+            if (anticipo.Estado == "ANULADO" || anticipo.Estado == "DEVUELTO")
+                return BadRequest(new { message = $"El anticipo ya se encuentra en estado '{anticipo.Estado}'." });
+            if (anticipo.SaldoDisponibleUSD <= 0.005m)
+                return BadRequest(new { message = "El anticipo no tiene saldo disponible para devolver." });
+            if (dto.MontoUSD <= 0m || dto.MontoUSD > anticipo.SaldoDisponibleUSD + 0.005m)
+                return BadRequest(new { message = $"Monto inválido. Debe ser mayor a 0 y no exceder el saldo disponible (${anticipo.SaldoDisponibleUSD:0.00} USD)." });
+
+            var montoDevolverUsd = Math.Min(Math.Round(dto.MontoUSD, 2, MidpointRounding.AwayFromZero), Math.Round(anticipo.SaldoDisponibleUSD, 2, MidpointRounding.AwayFromZero));
+            var tasaDev = dto.TasaDeCambio > 0m ? dto.TasaDeCambio : anticipo.TasaDeCambio;
+            if (tasaDev <= 0m)
+                return BadRequest(new { message = "La tasa de cambio para la devolución debe ser mayor que cero." });
+
+            var fechaDev = DateHelper.GetVenezuelaTime();
+            try
+            {
+                await _access.ValidarPeriodoAbiertoAsync(dto.EmpresaId, fechaDev);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+
+            CuentaBancaria? bancoSalida = null;
+            if (dto.CuentaBancariaId.HasValue && dto.CuentaBancariaId.Value > 0)
+            {
+                bancoSalida = await _context.CuentasBancarias
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(b => b.Id == dto.CuentaBancariaId.Value && b.EmpresaId == dto.EmpresaId && b.Activa);
+                if (bancoSalida == null)
+                    return BadRequest(new { message = "La cuenta bancaria seleccionada no existe o está inactiva." });
+            }
+
+            var usuarioActual = ObtenerUsuarioAutenticado();
+            CajaSesion? sesionAbierta = null;
+            if (bancoSalida == null && !dto.CuentaContableCajaBancoId.HasValue)
+            {
+                sesionAbierta = await _context.CajaSesiones
+                    .AsNoTracking()
+                    .OrderByDescending(s => s.FechaApertura)
+                    .FirstOrDefaultAsync(s => s.IsAbierta && s.EmpresaId == dto.EmpresaId && s.Usuario == usuarioActual);
+                if (sesionAbierta == null)
+                {
+                    return BadRequest(new { message = "Indique una cuenta bancaria o cuenta contable de caja/banco, o abra una sesión de caja." });
+                }
+            }
+
+            var esDevolucionTotal = montoDevolverUsd >= Math.Round(anticipo.SaldoDisponibleUSD, 2, MidpointRounding.AwayFromZero) - 0.005m;
+            var tasaOrigen = anticipo.TasaDeCambio > 0m ? anticipo.TasaDeCambio : tasaDev;
+            var montoAnticipoOrigenBs = esDevolucionTotal
+                ? Math.Round(anticipo.SaldoDisponibleVES, 2, MidpointRounding.AwayFromZero)
+                : Math.Round(montoDevolverUsd * tasaOrigen, 2, MidpointRounding.AwayFromZero);
+            if (montoAnticipoOrigenBs <= 0.005m)
+                montoAnticipoOrigenBs = Math.Round(montoDevolverUsd * tasaOrigen, 2, MidpointRounding.AwayFromZero);
+
+            var montoEgresoRealBs = Math.Round(montoDevolverUsd * tasaDev, 2, MidpointRounding.AwayFromZero);
+            var usuarioId = await ObtenerUsuarioIdAsync();
+            var refNorm = string.IsNullOrWhiteSpace(dto.Referencia) ? $"DEV-ANT-{anticipo.Id}" : dto.Referencia.Trim();
+
+            using var tx = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var resAsiento = await _motor.GenerarAsientoDevolucionAnticipoAsync(
+                    anticipo,
+                    montoAnticipoOrigenBs,
+                    montoEgresoRealBs,
+                    bancoSalida?.CuentaContableId ?? dto.CuentaContableCajaBancoId,
+                    sesionAbierta?.CuentaContableId,
+                    refNorm,
+                    dto.Motivo,
+                    fechaDev,
+                    usuarioId);
+
+                if (!resAsiento.Generada)
+                {
+                    await tx.RollbackAsync();
+                    return BadRequest(new { message = resAsiento.Advertencia ?? resAsiento.Mensaje });
+                }
+
+                if (bancoSalida != null)
+                {
+                    var montoCuenta = string.Equals(bancoSalida.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                        ? montoDevolverUsd : montoEgresoRealBs;
+                    await _bancos.RegistrarMovimientoAutomaticoAsync(
+                        dto.EmpresaId,
+                        bancoSalida.Id,
+                        bancoSalida.CuentaContableId,
+                        resAsiento.AsientoId,
+                        fechaDev,
+                        "EGRESO",
+                        "DEVOLUCION_ANTICIPO",
+                        refNorm,
+                        $"Devolución Anticipo #{anticipo.Id} ({anticipo.Paciente?.Nombre ?? "Paciente"})",
+                        "ANTICIPO",
+                        anticipo.Id,
+                        montoEgresoRealBs,
+                        tasaDev,
+                        montoCuenta,
+                        saveChanges: false);
+                }
+                else if (sesionAbierta != null)
+                {
+                    _context.MovimientosCaja.Add(new MovimientoCaja
+                    {
+                        EmpresaId = dto.EmpresaId,
+                        CajaSesionId = sesionAbierta.Id,
+                        Tipo = "EGRESO",
+                        MetodoPago = "EFECTIVO_USD",
+                        Moneda = "USD",
+                        MontoUSD = montoDevolverUsd,
+                        MontoVES = montoEgresoRealBs,
+                        Referencia = refNorm,
+                        OrigenModulo = "ANTICIPO",
+                        OrigenId = anticipo.Id,
+                        CuentaContableCajaId = sesionAbierta.CuentaContableId,
+                        EstadoLiquidacion = "PENDIENTE_CIERRE",
+                        Concepto = $"Devolución Anticipo #{anticipo.Id} ({anticipo.Paciente?.Nombre ?? "Paciente"})",
+                        Fecha = fechaDev,
+                        Usuario = usuarioActual
+                    });
+                }
+
+                anticipo.SaldoDisponibleUSD = Math.Round(Math.Max(0m, anticipo.SaldoDisponibleUSD - montoDevolverUsd), 2, MidpointRounding.AwayFromZero);
+                anticipo.SaldoDisponibleVES = Math.Round(Math.Max(0m, anticipo.SaldoDisponibleVES - montoAnticipoOrigenBs), 2, MidpointRounding.AwayFromZero);
+                if (anticipo.SaldoDisponibleUSD <= 0.005m)
+                {
+                    anticipo.SaldoDisponibleUSD = 0m;
+                    anticipo.SaldoDisponibleVES = 0m;
+                    anticipo.Estado = "DEVUELTO";
+                }
+                else
+                {
+                    anticipo.Estado = "APLICADO_PARCIAL";
+                }
+
+                if (!string.IsNullOrWhiteSpace(dto.Motivo))
+                {
+                    var notaDev = $"[Devolución ${montoDevolverUsd:0.00}: {dto.Motivo.Trim()}]";
+                    var obsCombinada = string.IsNullOrWhiteSpace(anticipo.Observacion)
+                        ? notaDev
+                        : $"{anticipo.Observacion} | {notaDev}";
+                    anticipo.Observacion = obsCombinada.Length > 300 ? obsCombinada[..300] : obsCombinada;
+                }
+
+                await _context.SaveChangesAsync();
+                await tx.CommitAsync();
+
+                return Ok(new
+                {
+                    anticipo.Id,
+                    anticipo.Estado,
+                    anticipo.SaldoDisponibleUSD,
+                    anticipo.SaldoDisponibleVES,
+                    montoDevueltoUSD = montoDevolverUsd,
+                    montoDevueltoBs = montoEgresoRealBs,
+                    diferencialCambiarioBs = Math.Round(montoEgresoRealBs - montoAnticipoOrigenBs, 2),
+                    asientoId = resAsiento.AsientoId
+                });
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                return BadRequest(new { message = $"Error al devolver anticipo: {ex.Message}" });
+            }
+        }
+
         private string ObtenerUsuarioAutenticado()
         {
             return User.FindFirstValue(ClaimTypes.Name)
@@ -477,5 +660,16 @@ namespace Tyted.API.Controllers
         public decimal MontoVES { get; set; }
         public decimal TasaDeCambio { get; set; }
         public string? Observacion { get; set; }
+    }
+
+    public class DevolverAnticipoDto
+    {
+        public int EmpresaId { get; set; }
+        public decimal MontoUSD { get; set; }
+        public decimal TasaDeCambio { get; set; }
+        public int? CuentaBancariaId { get; set; }
+        public int? CuentaContableCajaBancoId { get; set; }
+        public string? Referencia { get; set; }
+        public string? Motivo { get; set; }
     }
 }

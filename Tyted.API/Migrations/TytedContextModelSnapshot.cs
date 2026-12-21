@@ -261,6 +261,9 @@ namespace Tyted.API.Migrations
                     b.Property<DateTime>("Fecha")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<int?>("LoteCasheaOrigenId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("MetodoPago")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -301,6 +304,8 @@ namespace Tyted.API.Migrations
                     b.HasIndex("CajaSesionId");
 
                     b.HasIndex("CuentaBancariaId");
+
+                    b.HasIndex("LoteCasheaOrigenId");
 
                     b.HasIndex("PacienteId");
 
@@ -2326,6 +2331,9 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("AjusteRedondeoBs")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<int?>("AnticipoPacienteGeneradoId")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("AsientoCierreFiscalId")
                         .HasColumnType("integer");
 
@@ -2346,6 +2354,10 @@ namespace Tyted.API.Migrations
 
                     b.Property<int?>("CuentaReintegroId")
                         .HasColumnType("integer");
+
+                    b.Property<string>("DestinoExcedenteCliente")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<decimal>("DiferencialComisionesBs")
                         .HasColumnType("decimal(18, 4)");
@@ -2412,6 +2424,12 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("MontoErroresBancariosUSD")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<decimal>("MontoExcedenteClienteBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoExcedenteClienteUSD")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<decimal>("MontoFinanciadoADesembolsarUSD")
                         .HasColumnType("decimal(18, 4)");
 
@@ -2438,6 +2456,10 @@ namespace Tyted.API.Migrations
 
                     b.Property<decimal>("MontoReintegroRetencionesBs")
                         .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("MotivoExcedenteCliente")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<int?>("MovimientoBancarioId")
                         .HasColumnType("integer");
@@ -2473,6 +2495,10 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
+                    b.Property<string>("SupervisorAutorizadorExcedente")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<decimal?>("TasaFacturaCasheaBCV")
                         .HasColumnType("decimal(18, 4)");
 
@@ -2483,6 +2509,9 @@ namespace Tyted.API.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<bool>("TieneFacturaFiscal")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("TieneIncidenciaExcedente")
                         .HasColumnType("boolean");
 
                     b.Property<int>("UsuarioId")
@@ -4612,6 +4641,11 @@ namespace Tyted.API.Migrations
                         .HasForeignKey("CuentaBancariaId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("Tyted.API.Models.LoteLiquidacionCashea", "LoteCasheaOrigen")
+                        .WithMany()
+                        .HasForeignKey("LoteCasheaOrigenId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("Tyted.API.Models.Cliente", "Paciente")
                         .WithMany()
                         .HasForeignKey("PacienteId")
@@ -4621,6 +4655,8 @@ namespace Tyted.API.Migrations
                     b.Navigation("CajaSesion");
 
                     b.Navigation("CuentaBancaria");
+
+                    b.Navigation("LoteCasheaOrigen");
 
                     b.Navigation("Paciente");
                 });

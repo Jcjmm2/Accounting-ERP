@@ -72,6 +72,11 @@ namespace Tyted.API.Models
         public string? Observacion { get; set; }
 
         public int? AsientoContableId { get; set; }
+
+        public int? LoteCasheaOrigenId { get; set; }
+
+        [ForeignKey(nameof(LoteCasheaOrigenId))]
+        public LoteLiquidacionCashea? LoteCasheaOrigen { get; set; }
     }
 
     /// <summary>

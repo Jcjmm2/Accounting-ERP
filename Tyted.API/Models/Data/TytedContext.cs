@@ -619,6 +619,10 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                     .WithMany()
                     .HasForeignKey(a => a.CajaSesionId)
                     .OnDelete(DeleteBehavior.SetNull);
+                entity.HasOne(a => a.LoteCasheaOrigen)
+                    .WithMany()
+                    .HasForeignKey(a => a.LoteCasheaOrigenId)
+                    .OnDelete(DeleteBehavior.SetNull);
             });
 
             modelBuilder.Entity<VentaAnticipoAplicado>(entity =>

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using Tyted.API.Models.DTOs;
 
 namespace Tyted.API.Models
 {
@@ -110,6 +111,9 @@ namespace Tyted.API.Models
         public bool RegistrarDiferencialTerceros { get; set; } = false;
 
         public bool Activa { get; set; } = true;
+
+        [NotMapped]
+        public List<CuentaSistemaExcedenteDto>? CuentasExcedenteCliente { get; set; }
     }
 
     /// <summary>
@@ -389,6 +393,26 @@ namespace Tyted.API.Models
         // --- Momento 2B: Cierre Certificado Bursátil ---
         public DateTime? FechaCertificadoBursatil { get; set; }
         public int? AsientoFactoringId { get; set; }
+
+        // --- Cobro en Exceso / Excedente de Liquidación a favor del Cliente/Paciente ---
+        public bool TieneIncidenciaExcedente { get; set; } = false;
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoExcedenteClienteUSD { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18, 2)")]
+        public decimal MontoExcedenteClienteBs { get; set; } = 0m;
+
+        [StringLength(30)]
+        public string? DestinoExcedenteCliente { get; set; }
+
+        [StringLength(500)]
+        public string? MotivoExcedenteCliente { get; set; }
+
+        [StringLength(100)]
+        public string? SupervisorAutorizadorExcedente { get; set; }
+
+        public int? AnticipoPacienteGeneradoId { get; set; }
 
         public int UsuarioId { get; set; } = 1;
 

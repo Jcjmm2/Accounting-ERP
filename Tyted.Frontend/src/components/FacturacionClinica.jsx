@@ -591,6 +591,10 @@ export default function FacturacionClinica() {
   const pagadoNetoFacturaUSD = round2(Math.max(0, totalPagadoBase - igtfResumen.montoIgtfUSD));
   const montoInicialSugeridoCasheaUSD = round2(totalBase * (pctInicialCashea / 100));
   const saldoFinanciadoMixtoUSD = esMixto ? round2(Math.max(0, totalBase - pagadoNetoFacturaUSD)) : 0;
+  const diferenciaInicialCasheaUSD = (esCashea && !casheaSinInicial && totalBase > 0)
+    ? round2(Math.abs(pagadoNetoFacturaUSD - montoInicialSugeridoCasheaUSD))
+    : 0;
+  const hayDiscrepanciaInicialCashea = (esCashea && !casheaSinInicial && totalBase > 0 && diferenciaInicialCasheaUSD > 0.50);
 
   useEffect(() => {
     let activo = true;
@@ -1165,6 +1169,12 @@ export default function FacturacionClinica() {
         alert('El monto recibido ya cubre el 100% de la factura. Cambie a Contado.');
         return;
       }
+    }
+    if (hayDiscrepanciaInicialCashea) {
+      const okConfirm = window.confirm(
+        `⚠️ La inicial cobrada ($${fmt2(pagadoNetoFacturaUSD)}) difiere del ${num(pctInicialCashea)}% del plan ($${fmt2(montoInicialSugeridoCasheaUSD)}).\n\nConfirme en la app Cashea que el monto financiado sea exactamente $${fmt2(saldoFinanciadoMixtoUSD)} antes de emitir.\n\n¿Desea continuar y emitir la factura?`
+      );
+      if (!okConfirm) return;
     }
     if (!esCredito && !sinInicialCashea) {
       for (const fila of pagosActivos) {
@@ -2184,9 +2194,16 @@ export default function FacturacionClinica() {
                         100% financiado por Cashea ($0.00 en caja hoy)
                       </div>
                     ) : (
-                      <div style={{ fontSize: '0.7rem', color: C.mute }}>
-                        Cuota inicial sugerida ({pctInicialCashea}%): <b>${fmt2(montoInicialSugeridoCasheaUSD)} USD</b> (puede cobrar cualquier inicial real o $0.00)
-                      </div>
+                      <>
+                        <div style={{ fontSize: '0.7rem', color: C.mute }}>
+                          Cuota inicial sugerida ({pctInicialCashea}%): <b>${fmt2(montoInicialSugeridoCasheaUSD)} USD</b> (puede cobrar cualquier inicial real o $0.00)
+                        </div>
+                        {hayDiscrepanciaInicialCashea && (
+                          <div style={{ background: '#451a03', border: '1px solid ' + C.ambar, borderRadius: '5px', padding: '5px 7px', fontSize: '0.71rem', color: '#fde68a', fontWeight: 'bold' }}>
+                            ⚠️ La inicial cobrada (${fmt2(pagadoNetoFacturaUSD)}) difiere del {num(pctInicialCashea)}% del plan (${fmt2(montoInicialSugeridoCasheaUSD)}). Confirme en la app Cashea que el monto financiado sea exactamente ${fmt2(saldoFinanciadoMixtoUSD)} antes de emitir.
+                          </div>
+                        )}
+                      </>
                     )}
                   </>
                 )}
