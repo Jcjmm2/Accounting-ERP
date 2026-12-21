@@ -76,6 +76,7 @@ namespace Tyted.API.Controllers
             cfg.CuentaDifRetIslrCodigo = string.IsNullOrWhiteSpace(dto.CuentaDifRetIslrCodigo) ? cfg.CuentaDifRetIslrCodigo : dto.CuentaDifRetIslrCodigo.Trim();
             cfg.CuentaDifRedondeoIvaCodigo = string.IsNullOrWhiteSpace(dto.CuentaDifRedondeoIvaCodigo) ? cfg.CuentaDifRedondeoIvaCodigo : dto.CuentaDifRedondeoIvaCodigo.Trim();
             cfg.CuentaDifCambioFacturaCodigo = string.IsNullOrWhiteSpace(dto.CuentaDifCambioFacturaCodigo) ? cfg.CuentaDifCambioFacturaCodigo : dto.CuentaDifCambioFacturaCodigo.Trim();
+            cfg.RegistrarDiferencialTerceros = dto.RegistrarDiferencialTerceros;
 
             await _context.SaveChangesAsync();
             return Ok(cfg);

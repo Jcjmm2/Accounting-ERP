@@ -247,6 +247,7 @@ namespace Tyted.API.Services
         {
             const string ddl = """
                 ALTER TABLE "PlanesCashea" ADD COLUMN IF NOT EXISTS "ComisionSobreVentaTotal" boolean NOT NULL DEFAULT TRUE;
+                ALTER TABLE "CasheaConfigsEmpresa" ADD COLUMN IF NOT EXISTS "RegistrarDiferencialTerceros" boolean NOT NULL DEFAULT FALSE;
                 ALTER TABLE "LotesLiquidacionCashea" ADD COLUMN IF NOT EXISTS "MontoFinanciadoADesembolsarUSD" numeric(18,4) NOT NULL DEFAULT 0;
                 ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "NotaCreditoReemplazoId" integer NULL;
                 ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "UsaTasaHistoricaOrigen" boolean NOT NULL DEFAULT FALSE;
