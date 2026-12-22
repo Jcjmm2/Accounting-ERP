@@ -525,16 +525,16 @@ const AuditoriaExpedienteCxc = ({
 
                 {/* Resultados de búsqueda */}
                 {resultados.length > 0 && (
-                    <div style={{ marginTop: '10px', maxHeight: '210px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff' }}>
-                        <table style={{ width: '100%', marginTop: 0, fontSize: '0.83rem' }}>
+                    <div style={{ marginTop: '10px', maxHeight: '210px', overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff' }}>
+                        <table style={{ width: '100%', minWidth: '640px', marginTop: 0, fontSize: '0.81rem' }}>
                             <thead>
                                 <tr>
-                                    {modo === 'HISTORIA' && <th>Historia</th>}
+                                    {modo === 'HISTORIA' && <th style={{ whiteSpace: 'nowrap' }}>Historia</th>}
                                     <th>{modo === 'HISTORIA' ? 'Paciente' : 'Cliente / Pagador'}</th>
-                                    <th>Cédula / RIF</th>
-                                    {modo === 'HISTORIA' && <th>Nacimiento HC</th>}
-                                    <th style={{ textAlign: 'right' }}>Facturas</th>
-                                    <th style={{ textAlign: 'right' }}>Saldo Pend.</th>
+                                    <th style={{ whiteSpace: 'nowrap' }}>Cédula / RIF</th>
+                                    {modo === 'HISTORIA' && <th style={{ whiteSpace: 'nowrap' }}>Nacimiento HC</th>}
+                                    <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Facturas</th>
+                                    <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Saldo Pend.</th>
                                     <th></th>
                                 </tr>
                             </thead>
@@ -542,7 +542,7 @@ const AuditoriaExpedienteCxc = ({
                                 {resultados.map((r, idx) => (
                                     <tr key={`${r.historiaClinicaId || 0}-${r.clienteId || 0}-${idx}`}>
                                         {modo === 'HISTORIA' && (
-                                            <td>
+                                            <td style={{ whiteSpace: 'nowrap' }}>
                                                 <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#0f766e' }}>
                                                     {r.numeroHistoria}
                                                 </span>
@@ -561,8 +561,8 @@ const AuditoriaExpedienteCxc = ({
                                                 </span>
                                             )}
                                         </td>
-                                        <td style={{ fontFamily: 'monospace' }}>{r.rifCedula || 'S/R'}</td>
-                                        {modo === 'HISTORIA' && <td>{fmtFecha(r.fechaCreacion)}</td>}
+                                        <td style={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{r.rifCedula || 'S/R'}</td>
+                                        {modo === 'HISTORIA' && <td style={{ whiteSpace: 'nowrap' }}>{fmtFecha(r.fechaCreacion)}</td>}
                                         <td style={{ textAlign: 'right' }}>{r.cantidadFacturas}</td>
                                         <td style={{ textAlign: 'right', fontWeight: 700, color: r.saldoPendienteUSD > 0.005 ? '#dc2626' : '#16a34a' }}>
                                             {fmtUsd(r.saldoPendienteUSD)}
