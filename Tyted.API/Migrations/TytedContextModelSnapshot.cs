@@ -49,10 +49,19 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("AsientoContableId")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("CuentaBancariaId")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("CuentaContableId")
+                        .HasColumnType("integer");
+
                     b.Property<int>("CuentaPorCobrarId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("EmpresaId")
                         .HasColumnType("integer");
 
                     b.Property<DateTime>("FechaAbono")
@@ -61,6 +70,9 @@ namespace Tyted.API.Migrations
                     b.Property<string>("MetodoPago")
                         .HasColumnType("text");
 
+                    b.Property<decimal?>("MontoAbonadoBs")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<decimal>("MontoAbonadoMonedaBase")
                         .HasColumnType("decimal(18, 4)");
 
@@ -68,6 +80,13 @@ namespace Tyted.API.Migrations
                         .HasColumnType("text");
 
                     b.Property<string>("Referencia")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<decimal?>("TasaDeCambio")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("Usuario")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 

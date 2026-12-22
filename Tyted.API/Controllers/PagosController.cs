@@ -187,12 +187,18 @@ namespace Tyted.API.Controllers
 
                 var historial = new AbonoCXC
                 {
+                    EmpresaId = empresaId,
                     CuentaPorCobrarId = cuenta.Id,
                     MontoAbonadoMonedaBase = totalAplicadoUSD,
+                    TasaDeCambio = tasaEfectiva,
+                    MontoAbonadoBs = Math.Round(montoBs + montoRetBs, 2, MidpointRounding.AwayFromZero),
                     MetodoPago = metodo,
                     Notas = notasAbono,
+                    CuentaContableId = cuentaContableId,
                     CuentaBancariaId = (montoEfectivoBancoUSD > 0m && !esEfectivo) ? dto.CuentaBancariaId : null,
                     Referencia = dto.Referencia ?? (tieneRetencion ? numCompRet : null),
+                    Usuario = usuarioNombre,
+                    AsientoContableId = asientoRes.AsientoId,
                     FechaAbono = DateTime.Now
                 };
                 _context.AbonosCXC.Add(historial);
@@ -531,10 +537,78 @@ namespace Tyted.API.Controllers
         }
 
         // ==========================================
-        // 3. VER TODAS LAS DEUDAS PENDIENTES (CXC)
+        // 3. VER CUENTAS POR COBRAR (PENDIENTES / PAGADAS / TODAS) E HISTORIAL DE ABONOS
         // ==========================================
+        [HttpGet("cxc/abonos/{cuentaId}")]
+        public async Task<ActionResult> GetAbonosCXC(int cuentaId, [FromQuery] int empresaId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            var cuenta = await _context.CuentasPorCobrar
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == cuentaId && c.EmpresaId == empresaId);
+            if (cuenta == null)
+                return NotFound(new { message = "La cuenta por cobrar no existe." });
+
+            var abonos = await _context.AbonosCXC
+                .AsNoTracking()
+                .Where(a => a.CuentaPorCobrarId == cuentaId)
+                .OrderByDescending(a => a.FechaAbono)
+                .ThenByDescending(a => a.Id)
+                .ToListAsync();
+
+            var bancoIds = abonos.Where(a => a.CuentaBancariaId.HasValue).Select(a => a.CuentaBancariaId!.Value).Distinct().ToList();
+            var bancosMap = bancoIds.Count > 0
+                ? await _context.CuentasBancarias.AsNoTracking()
+                    .Where(b => b.EmpresaId == empresaId && bancoIds.Contains(b.Id))
+                    .ToDictionaryAsync(b => b.Id, b => $"{b.Banco} · {b.NumeroCuenta}")
+                : new Dictionary<int, string>();
+
+            var abonoIds = abonos.Select(a => a.Id).ToList();
+            var retPorAbono = abonoIds.Count > 0
+                ? (await _context.RetencionesIvaRecibidas.AsNoTracking()
+                    .Where(r => r.EmpresaId == empresaId && r.AbonoCxcId.HasValue && abonoIds.Contains(r.AbonoCxcId.Value) && r.Estado == "Vigente")
+                    .ToListAsync())
+                    .GroupBy(r => r.AbonoCxcId!.Value)
+                    .ToDictionary(g => g.Key, g => g.First())
+                : new Dictionary<int, RetencionIvaRecibida>();
+
+            return Ok(abonos.Select(a =>
+            {
+                retPorAbono.TryGetValue(a.Id, out var ret);
+                var tasaRef = a.TasaDeCambio ?? (cuenta.TasaOrigenBCV > 0m ? cuenta.TasaOrigenBCV : 1m);
+                var montoBs = a.MontoAbonadoBs ?? Math.Round(a.MontoAbonadoMonedaBase * tasaRef, 2);
+                return new
+                {
+                    a.Id,
+                    a.CuentaPorCobrarId,
+                    a.FechaAbono,
+                    a.MontoAbonadoMonedaBase,
+                    TasaDeCambio = a.TasaDeCambio,
+                    MontoAbonadoBs = montoBs,
+                    a.MetodoPago,
+                    a.CuentaBancariaId,
+                    BancoNombre = a.CuentaBancariaId.HasValue && bancosMap.TryGetValue(a.CuentaBancariaId.Value, out var bNom) ? bNom : null,
+                    a.Referencia,
+                    Usuario = a.Usuario ?? ret?.Usuario,
+                    AsientoContableId = a.AsientoContableId ?? ret?.AsientoContableId,
+                    a.Notas,
+                    TieneRetencionIva = ret != null,
+                    NumeroComprobanteRetencion = ret?.NumeroComprobante,
+                    FechaComprobanteRetencion = ret?.FechaComprobante,
+                    MontoRetencionIvaBs = ret?.MontoTotalRetenidoBs
+                };
+            }));
+        }
+
         [HttpGet("cxc/pendientes")]
-        public async Task<ActionResult> GetCXCPendientes([FromQuery] int empresaId, [FromQuery] string? tipoCartera = null)
+        public async Task<ActionResult> GetCXCPendientes(
+            [FromQuery] int empresaId,
+            [FromQuery] string? tipoCartera = null,
+            [FromQuery] string? estadoFiltro = null)
         {
             if (empresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
@@ -545,24 +619,54 @@ namespace Tyted.API.Controllers
                 .AsNoTracking()
                 .Include(c => c.Venta)
                 .ThenInclude(v => v!.Cliente)
-                .Where(c => c.EmpresaId == empresaId
-                    && c.Estado != "Pagada"
+                .Where(c => c.EmpresaId == empresaId);
+
+            var estNorm = (estadoFiltro ?? "PENDIENTES").Trim().ToUpperInvariant();
+            if (estNorm == "PAGADAS")
+            {
+                query = query.Where(c => c.Estado != "Anulada" && (c.Estado == "Pagada" || c.SaldoPendienteUSD <= 0.005m));
+            }
+            else if (estNorm == "TODAS")
+            {
+                query = query.Where(c => c.Estado != "Anulada");
+            }
+            else
+            {
+                query = query.Where(c => c.Estado != "Pagada"
                     && c.Estado != "Anulada"
                     && (c.Estado == "Pendiente" || c.SaldoPendienteUSD > 0.005m));
+            }
 
             if (!string.IsNullOrWhiteSpace(tipoCartera))
                 query = query.Where(c => c.TipoCartera == tipoCartera);
 
-            var lista = await query.OrderBy(c => c.FechaVencimiento).ToListAsync();
+            var lista = await query
+                .OrderByDescending(c => estNorm == "PENDIENTES" ? DateTime.MinValue : c.FechaEmision)
+                .ThenBy(c => c.FechaVencimiento)
+                .ToListAsync();
             var deudorIds = lista.Where(c => c.ClienteDeudorId.HasValue).Select(c => c.ClienteDeudorId!.Value).Distinct().ToList();
             var deudores = deudorIds.Count > 0
                 ? await _context.Clientes.AsNoTracking().Where(cl => deudorIds.Contains(cl.Id)).ToDictionaryAsync(cl => cl.Id)
+                : new Dictionary<int, Cliente>();
+
+            var pacienteIds = lista.Where(c => c.Venta?.PacienteId != null).Select(c => c.Venta!.PacienteId!.Value).Distinct().ToList();
+            var pacientesMap = pacienteIds.Count > 0
+                ? await _context.Clientes.AsNoTracking().Where(cl => pacienteIds.Contains(cl.Id)).ToDictionaryAsync(cl => cl.Id)
                 : new Dictionary<int, Cliente>();
 
             var ordenIds = lista.Where(c => c.OrdenCasheaId.HasValue).Select(c => c.OrdenCasheaId!.Value).Distinct().ToList();
             var ordenes = ordenIds.Count > 0
                 ? await _context.OrdenesCashea.AsNoTracking().Where(o => ordenIds.Contains(o.Id)).ToDictionaryAsync(o => o.Id)
                 : new Dictionary<int, OrdenCashea>();
+
+            var cxcIds = lista.Select(c => c.Id).ToList();
+            var conteoAbonosPorCxc = cxcIds.Count > 0
+                ? await _context.AbonosCXC.AsNoTracking()
+                    .Where(a => cxcIds.Contains(a.CuentaPorCobrarId))
+                    .GroupBy(a => a.CuentaPorCobrarId)
+                    .Select(g => new { CuentaId = g.Key, Cantidad = g.Count(), TotalAbonado = g.Sum(x => x.MontoAbonadoMonedaBase) })
+                    .ToDictionaryAsync(x => x.CuentaId)
+                : new();
 
             var ventaIds = lista.Where(c => c.VentaId.HasValue).Select(c => c.VentaId!.Value).Distinct().ToList();
             var retenidoPorVenta = ventaIds.Count > 0
@@ -582,10 +686,13 @@ namespace Tyted.API.Controllers
             {
                 Cliente? deudor = null;
                 if (c.ClienteDeudorId.HasValue) deudores.TryGetValue(c.ClienteDeudorId.Value, out deudor);
+                Cliente? pacienteCli = null;
+                if (c.Venta?.PacienteId != null) pacientesMap.TryGetValue(c.Venta.PacienteId.Value, out pacienteCli);
                 OrdenCashea? ord = null;
                 if (c.OrdenCasheaId.HasValue) ordenes.TryGetValue(c.OrdenCasheaId.Value, out ord);
                 decimal yaRetenido = 0m;
                 if (c.VentaId.HasValue) retenidoPorVenta.TryGetValue(c.VentaId.Value, out yaRetenido);
+                conteoAbonosPorCxc.TryGetValue(c.Id, out var abInfo);
 
                 return new
                 {
@@ -593,7 +700,7 @@ namespace Tyted.API.Controllers
                     c.VentaId,
                     c.CompraId,
                     c.TipoCartera,
-                    Estado = c.SaldoPendienteUSD > 0.005m ? "Pendiente" : c.Estado,
+                    Estado = c.SaldoPendienteUSD > 0.005m ? "Pendiente" : "Pagada",
                     EsCredito = c.Venta?.EsCredito ?? false,
                     EsVentaMixta = c.Venta?.EsVentaMixta ?? false,
                     EsVentaCashea = c.Venta?.EsVentaCashea ?? false,
@@ -611,10 +718,15 @@ namespace Tyted.API.Controllers
                     TotalMonedaExt = c.Venta?.TotalMonedaExt ?? 0m,
                     TasaVenta = c.Venta?.TasaDeCambio ?? 0m,
                     YaRetenidoIvaBs = yaRetenido,
-                    PacienteNombre = c.Venta?.Paciente ?? c.Venta?.Cliente?.Nombre,
+                    PacienteId = c.Venta?.PacienteId,
+                    HistoriaClinicaId = pacienteCli?.HistoriaClinicaId ?? c.Venta?.Cliente?.HistoriaClinicaId,
+                    NumeroHistoriaClinica = pacienteCli?.NumeroHistoriaClinica ?? c.Venta?.CedulaHistoria,
+                    PacienteNombre = pacienteCli?.Nombre ?? c.Venta?.Paciente ?? c.Venta?.Cliente?.Nombre,
                     Cliente = deudor ?? c.Venta?.Cliente,
                     TotalOriginalUSD = c.MontoTotalUSD,
                     SaldoRestanteUSD = c.SaldoPendienteUSD,
+                    TotalAbonadoUSD = abInfo?.TotalAbonado ?? Math.Max(0m, c.MontoTotalUSD - c.SaldoPendienteUSD),
+                    CantidadAbonos = abInfo?.Cantidad ?? 0,
                     c.TasaOrigenBCV,
                     c.TasaUltimaRevaluacionBCV,
                     c.SaldoRevaluadoBs,

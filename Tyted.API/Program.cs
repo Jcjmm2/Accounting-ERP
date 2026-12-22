@@ -169,6 +169,7 @@ builder.Services.AddScoped<CasheaExcelParserService>();
 builder.Services.AddScoped<BcvTasaService>();
 builder.Services.AddScoped<IBcvVigenteProvider, BcvVigenteLiveService>();
 builder.Services.AddScoped<HistoriaClinicaService>();
+builder.Services.AddScoped<AuditoriaExpedienteCxcService>();
 builder.Services.AddScoped<TfhkaImprentaProvider>();
 builder.Services.AddScoped<IImprentaDigitalProvider>(sp => sp.GetRequiredService<TfhkaImprentaProvider>());
 builder.Services.AddScoped<ImprentaDigitalService>();

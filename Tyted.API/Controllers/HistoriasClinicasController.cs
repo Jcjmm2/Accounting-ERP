@@ -17,15 +17,18 @@ namespace Tyted.API.Controllers
         private readonly TytedContext _context;
         private readonly EmpresaAccessService _access;
         private readonly HistoriaClinicaService _historias;
+        private readonly AuditoriaExpedienteCxcService _auditoriaFinanciera;
 
         public HistoriasClinicasController(
             TytedContext context,
             EmpresaAccessService access,
-            HistoriaClinicaService? historias = null)
+            HistoriaClinicaService? historias = null,
+            AuditoriaExpedienteCxcService? auditoriaFinanciera = null)
         {
             _context = context;
             _access = access;
             _historias = historias ?? new HistoriaClinicaService(context, access);
+            _auditoriaFinanciera = auditoriaFinanciera ?? new AuditoriaExpedienteCxcService(context, access);
         }
 
         [HttpGet]
@@ -144,6 +147,52 @@ namespace Tyted.API.Controllers
                 .ToListAsync();
 
             return Ok(historial);
+        }
+
+        [HttpGet("auditoria-financiera/buscar")]
+        public async Task<IActionResult> BuscarAuditoriaFinanciera(
+            [FromQuery] int empresaId,
+            [FromQuery] string? modo = null,
+            [FromQuery] string? termino = null)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            try
+            {
+                var lista = await _auditoriaFinanciera.BuscarObjetivosAsync(empresaId, modo, termino);
+                return Ok(lista);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        [HttpGet("auditoria-financiera/detalle")]
+        public async Task<IActionResult> GetDetalleAuditoriaFinanciera(
+            [FromQuery] int empresaId,
+            [FromQuery] string? modo = null,
+            [FromQuery] int? historiaClinicaId = null,
+            [FromQuery] int? clienteId = null)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            try
+            {
+                var detalle = await _auditoriaFinanciera.ObtenerDetalleAuditoriaAsync(
+                    empresaId, modo, historiaClinicaId, clienteId);
+                return Ok(detalle);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
         }
 
         [HttpPost("corregir-o-fusionar")]
