@@ -491,8 +491,8 @@ public class CasheaService
 
             if (ordenes.Count != ids.Count)
                 throw new InvalidOperationException("Una o más órdenes Cashea no pertenecen a esta empresa.");
-            if (ordenes.Any(o => o.Estado != "PENDIENTE_LIQUIDAR" && o.Estado != "AJUSTADA"))
-                throw new InvalidOperationException("Todas las órdenes del lote deben estar pendientes o ajustadas.");
+            if (ordenes.Any(o => o.Estado != "PENDIENTE_LIQUIDAR" && o.Estado != "LIQUIDADA_PARCIAL" && o.Estado != "AJUSTADA"))
+                throw new InvalidOperationException("Todas las órdenes del lote deben estar pendientes, liquidadas parcialmente o ajustadas.");
 
             var planes = await _context.PlanesCashea
                 .AsNoTracking()
@@ -608,6 +608,15 @@ public class CasheaService
                     asumeMedicoBs += Math.Round(gastoOrdenBs * (o.PorcentajeAsumeMedico / 100m), 2, MidpointRounding.AwayFromZero);
                 }
 
+                var notaBase = brutoUsd < o.MontoPendienteUSD - 0.005m
+                    ? $"Desembolso parcial (${brutoUsd:0.00} de ${o.MontoPendienteUSD:0.00} USD)"
+                    : null;
+                var notaVinculo = !string.IsNullOrWhiteSpace(overrideLinea?.NumeroOrdenExcelVinculada)
+                    && !string.Equals(overrideLinea.NumeroOrdenExcelVinculada.Trim(), o.NumeroOrdenCashea, StringComparison.OrdinalIgnoreCase)
+                    ? $"Orden Excel: {overrideLinea.NumeroOrdenExcelVinculada.Trim()}"
+                    : null;
+                var notaFinal = string.Join(" · ", new[] { notaBase, notaVinculo }.Where(s => !string.IsNullOrWhiteSpace(s)));
+
                 detallesLote.Add(new LoteCasheaDetalle
                 {
                     OrdenCasheaId = o.Id,
@@ -620,9 +629,7 @@ public class CasheaService
                     MontoNetoUSD = netoUsd,
                     TasaEmisionBCV = o.TasaEmisionBCV,
                     DiferencialCxcBs = difOrdenCxc,
-                    Notas = brutoUsd < o.MontoPendienteUSD - 0.005m
-                        ? $"Desembolso parcial (${brutoUsd:0.00} de ${o.MontoPendienteUSD:0.00} USD)"
-                        : null
+                    Notas = string.IsNullOrWhiteSpace(notaFinal) ? null : (notaFinal.Length > 250 ? notaFinal[..250] : notaFinal)
                 });
             }
 
@@ -684,6 +691,18 @@ public class CasheaService
                 : esperadoBancoBs;
             var diferencialCxcBs = Math.Round(cxcValorT1Bs - cxcHistT0Bs, 2, MidpointRounding.AwayFromZero);
 
+            // Candado contra falsos anticipos: no permitir excedente si aún faltan órdenes del Excel por conciliar
+            int totalOrdenesSeleccionadas = ids.Count;
+            bool faltanOrdenesExcel = dto.CantidadOrdenesExcel.HasValue
+                && dto.CantidadOrdenesExcel.Value > 0
+                && totalOrdenesSeleccionadas < dto.CantidadOrdenesExcel.Value;
+
+            if (faltanOrdenesExcel && dto.ExcedenteCliente != null)
+            {
+                throw new InvalidOperationException(
+                    $"No puede registrar un Saldo a Favor / Anticipo mientras falten órdenes del Excel por conciliar (seleccionó {totalOrdenesSeleccionadas} de {dto.CantidadOrdenesExcel!.Value} órdenes). Vincule todas las órdenes correspondientes primero.");
+            }
+
             // Detección y validación estricta de cobro en exceso / saldo a favor del cliente
             bool hayExcedenteCliente = capitalADesembolsarObjetivoUsd > totalPendienteOrdenesUsd + 0.05m;
             decimal excedenteUsd = 0m;
@@ -699,8 +718,22 @@ public class CasheaService
                 excedenteUsd = Math.Round(capitalADesembolsarObjetivoUsd - totalPendienteOrdenesUsd, 2, MidpointRounding.AwayFromZero);
                 excedenteBs = Math.Round(excedenteUsd * t1, 2, MidpointRounding.AwayFromZero);
 
-                if (dto.ExcedenteCliente == null
-                    || string.IsNullOrWhiteSpace(dto.ExcedenteCliente.Motivo)
+                if (dto.ExcedenteCliente == null)
+                {
+                    if (faltanOrdenesExcel)
+                    {
+                        int faltantes = dto.CantidadOrdenesExcel!.Value - totalOrdenesSeleccionadas;
+                        throw new InvalidOperationException(string.Create(
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            $"Faltan {faltantes} de {dto.CantidadOrdenesExcel.Value} orden(es) del Excel por vincular (${totalPendienteOrdenesUsd:0.00} USD seleccionados en ERP vs ${capitalADesembolsarObjetivoUsd:0.00} USD en Excel). Seleccione todas las órdenes del Excel primero."));
+                    }
+
+                    throw new InvalidOperationException(string.Create(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        $"Cobro en exceso detectado: Cashea desembolsa ${capitalADesembolsarObjetivoUsd:0.00} USD sobre ${totalPendienteOrdenesUsd:0.00} USD seleccionados en ERP (excedente ${excedenteUsd:0.00} USD). Como ya vinculó todas las órdenes del Excel, puede activar la opción excepcional de Saldo a Favor / Anticipo del cliente."));
+                }
+
+                if (string.IsNullOrWhiteSpace(dto.ExcedenteCliente.Motivo)
                     || dto.ExcedenteCliente.Distribucion == null
                     || dto.ExcedenteCliente.Distribucion.Count == 0)
                 {
@@ -1822,6 +1855,7 @@ public class LiquidarLoteCasheaDto
     public decimal? MontoErroresBancariosUSD { get; set; }
     public bool CompensacionDescontoRetenciones { get; set; } = false;
     public bool? RegistrarDiferencialTerceros { get; set; }
+    public int? CantidadOrdenesExcel { get; set; }
     public ExcedenteClienteCasheaDto? ExcedenteCliente { get; set; }
     public List<int> OrdenIds { get; set; } = new();
     public List<VinculoVentaManualCasheaDto>? VentasVinculadas { get; set; }
@@ -1832,6 +1866,7 @@ public class LiquidarLoteCasheaDto
 public class OverrideLineaLoteCasheaDto
 {
     public int OrdenCasheaId { get; set; }
+    public string? NumeroOrdenExcelVinculada { get; set; }
     public int? CantidadCuotas { get; set; }
     public decimal? MontoFinanciadoUSD { get; set; }
     public decimal? MontoComisionTecUSD { get; set; }

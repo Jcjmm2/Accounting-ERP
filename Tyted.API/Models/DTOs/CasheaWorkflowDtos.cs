@@ -100,6 +100,10 @@ namespace Tyted.API.Models.DTOs
         public decimal MontoTotalUSD { get; set; }
         public decimal MontoInicialUSD { get; set; }
         public decimal MontoFinanciadoUSD { get; set; }
+        public string? CedulaCliente { get; set; }
+        public int NivelCoincidencia { get; set; } = 10; // 100=Orden, 80=Total+Financiado, 60=Total/Cedula, 10=Sin coincidencia
+        public bool EsCoincidenciaSugerida { get; set; } = false;
+        public int? CantidadCuotasExcelSugerida { get; set; }
         public string? OrdenExcelSugerida { get; set; }
         public string? MotivoSugerencia { get; set; }
     }

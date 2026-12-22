@@ -688,52 +688,92 @@ namespace Tyted.API.Services
             }
 
             // -----------------------------------------------------------------
-            // 6. CANDIDATOS DEL ERP PARA CONCILIACIÓN MANUAL (sin bloquear ni forzar match)
+            // 6. MOTOR DE COINCIDENCIAS MULTI-CRITERIO SOBRE TODAS LAS ÓRDENES PENDIENTES
             // -----------------------------------------------------------------
             DateTime? rangoIni = resultado.FechaInicioPeriodo?.AddDays(-Math.Max(0, margenDias));
             DateTime? rangoFinExcl = resultado.FechaFinPeriodo?.AddDays(Math.Max(0, margenDias) + 1);
-            var fechasExcelOrdenes = resultado.OrdenesAgrupadas
-                .Where(x => x.FechaCompra.HasValue)
-                .Select(x => x.FechaCompra!.Value.Date)
-                .ToList();
-            DateTime? rangoOrdenIni = fechasExcelOrdenes.Count > 0 ? fechasExcelOrdenes.Min().AddDays(-Math.Max(0, margenDias)) : null;
-            DateTime? rangoOrdenFinExcl = fechasExcelOrdenes.Count > 0 ? fechasExcelOrdenes.Max().AddDays(Math.Max(0, margenDias) + 1) : null;
-            var ordenesExcelSet = resultado.OrdenesAgrupadas
-                .Select(x => x.NumeroOrdenCashea.Trim())
-                .Where(s => !string.IsNullOrEmpty(s))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            var todasPendientes = await _context.OrdenesCashea
+            var ordenesErp = await _context.OrdenesCashea
                 .AsNoTracking()
                 .Include(o => o.Venta)
                     .ThenInclude(v => v!.Cliente)
-                .Where(o => o.EmpresaId == empresaId && (o.Estado == "PENDIENTE_LIQUIDAR" || o.Estado == "AJUSTADA"))
+                .Where(o => o.EmpresaId == empresaId
+                    && (o.Estado == "PENDIENTE_LIQUIDAR" || o.Estado == "LIQUIDADA_PARCIAL" || o.Estado == "AJUSTADA"))
                 .OrderBy(o => o.FechaEmision)
                 .ThenBy(o => o.Id)
                 .ToListAsync();
 
-            var ordenesErp = (rangoIni.HasValue && rangoFinExcl.HasValue)
-                ? todasPendientes.Where(o =>
-                    (o.FechaEmision >= rangoIni.Value && o.FechaEmision < rangoFinExcl.Value)
-                    || (rangoOrdenIni.HasValue && rangoOrdenFinExcl.HasValue && o.FechaEmision >= rangoOrdenIni.Value && o.FechaEmision < rangoOrdenFinExcl.Value)
-                    || (!string.IsNullOrWhiteSpace(o.NumeroOrdenCashea) && ordenesExcelSet.Contains(o.NumeroOrdenCashea.Trim())))
-                  .ToList()
-                : todasPendientes;
-
-            if (ordenesErp.Count == 0 && todasPendientes.Count > 0)
-                ordenesErp = todasPendientes;
-
             var ventaIdsYaCashea = ordenesErp.Select(o => o.VentaId).ToHashSet();
 
+            var asignadasExcel = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var matchesOrden = new Dictionary<int, (OrdenAgrupadaExcelDto? Excel, int Nivel, string? Motivo)>();
+
+            // Nivel 1 (100): Coincidencia exacta por NumeroOrdenCashea normalizado
             foreach (var o in ordenesErp)
             {
-                var sugExacta = resultado.OrdenesAgrupadas.FirstOrDefault(x =>
-                    string.Equals(x.NumeroOrdenCashea, o.NumeroOrdenCashea, StringComparison.OrdinalIgnoreCase));
-                var sugMonto = sugExacta ?? resultado.OrdenesAgrupadas.FirstOrDefault(x =>
-                    Math.Abs(x.MontoFinanciadoUSD - o.MontoPendienteUSD) <= 0.05m
-                    && Math.Abs(x.MontoTotalOrdenUSD - o.MontoFacturaUSD) <= 0.05m);
+                var ordNorm = NormalizarNumeroOrden(o.NumeroOrdenCashea);
+                if (string.IsNullOrEmpty(ordNorm)) continue;
 
-                resultado.CandidatosErp.Add(new VentaSugerenciaErpDto
+                var sugExacta = resultado.OrdenesAgrupadas.FirstOrDefault(x =>
+                    NormalizarNumeroOrden(x.NumeroOrdenCashea) == ordNorm);
+                if (sugExacta != null)
+                {
+                    asignadasExcel.Add(sugExacta.NumeroOrdenCashea);
+                    matchesOrden[o.Id] = (sugExacta, 100, "Coincide N° Orden Cashea");
+                }
+            }
+
+            // Nivel 2 (80): Coincide MontoTotalUSD (±0.05) Y MontoFinanciadoUSD (±0.05) en orden Excel aún no asignada
+            foreach (var o in ordenesErp.Where(o => !matchesOrden.ContainsKey(o.Id)))
+            {
+                var sugNivel2 = resultado.OrdenesAgrupadas
+                    .Where(x => !asignadasExcel.Contains(x.NumeroOrdenCashea)
+                        && Math.Abs(x.MontoTotalOrdenUSD - o.MontoFacturaUSD) <= 0.05m
+                        && (Math.Abs(x.MontoFinanciadoUSD - o.MontoPendienteUSD) <= 0.05m
+                            || Math.Abs(x.MontoFinanciadoUSD - o.MontoFinanciadoUSD) <= 0.05m))
+                    .OrderBy(x => Math.Abs(x.MontoFinanciadoUSD - o.MontoPendienteUSD))
+                    .ThenBy(x => x.FechaCompra.HasValue ? Math.Abs((x.FechaCompra.Value.Date - o.FechaEmision.Date).TotalDays) : 999d)
+                    .FirstOrDefault();
+
+                if (sugNivel2 != null)
+                {
+                    asignadasExcel.Add(sugNivel2.NumeroOrdenCashea);
+                    matchesOrden[o.Id] = (sugNivel2, 80, "Coincide Monto Total y Financiado");
+                }
+            }
+
+            // Nivel 3 (60): Coincide MontoTotalUSD (±1.00) O Cédula numérica del cliente/paciente
+            foreach (var o in ordenesErp.Where(o => !matchesOrden.ContainsKey(o.Id)))
+            {
+                var cedulaOrd = LimpiarCedulaDigitos(o.Venta?.Cliente?.Rif);
+                var sugNivel3 = resultado.OrdenesAgrupadas
+                    .Where(x => !asignadasExcel.Contains(x.NumeroOrdenCashea)
+                        && (Math.Abs(x.MontoTotalOrdenUSD - o.MontoFacturaUSD) <= 1.00m
+                            || CedulasCoinciden(cedulaOrd, x.CedulaUsuario)))
+                    .OrderByDescending(x => CedulasCoinciden(cedulaOrd, x.CedulaUsuario))
+                    .ThenBy(x => Math.Abs(x.MontoTotalOrdenUSD - o.MontoFacturaUSD))
+                    .FirstOrDefault();
+
+                if (sugNivel3 != null)
+                {
+                    asignadasExcel.Add(sugNivel3.NumeroOrdenCashea);
+                    matchesOrden[o.Id] = (sugNivel3, 60, "Coincide Monto Total / Cédula");
+                }
+            }
+
+            var ordenesConDistancia = new List<(VentaSugerenciaErpDto Dto, decimal DistanciaMonto)>();
+            foreach (var o in ordenesErp)
+            {
+                var hasMatch = matchesOrden.TryGetValue(o.Id, out var match);
+                var nivel = hasMatch ? match.Nivel : 10;
+                var excelOrd = hasMatch ? match.Excel : null;
+                var motivo = hasMatch ? match.Motivo : null;
+                var dist = excelOrd != null
+                    ? Math.Abs(excelOrd.MontoFinanciadoUSD - o.MontoPendienteUSD) + Math.Abs(excelOrd.MontoTotalOrdenUSD - o.MontoFacturaUSD)
+                    : 999999m;
+
+                var cedulaLimpia = LimpiarCedulaDigitos(o.Venta?.Cliente?.Rif);
+                ordenesConDistancia.Add((new VentaSugerenciaErpDto
                 {
                     TipoRegistro = "ORDEN_CASHEA",
                     OrdenCasheaId = o.Id,
@@ -746,15 +786,17 @@ namespace Tyted.API.Services
                     PacienteNombre = !string.IsNullOrWhiteSpace(o.Venta?.Paciente) ? o.Venta!.Paciente : o.Venta?.Cliente?.Nombre,
                     ClienteNombre = o.Venta?.Cliente?.Nombre ?? "Cliente",
                     ClienteRif = o.Venta?.Cliente?.Rif ?? string.Empty,
+                    CedulaCliente = cedulaLimpia,
                     TasaEmisionBCV = o.TasaEmisionBCV,
                     MontoTotalUSD = o.MontoFacturaUSD,
                     MontoInicialUSD = o.MontoInicialUSD,
                     MontoFinanciadoUSD = o.MontoPendienteUSD,
-                    OrdenExcelSugerida = sugExacta?.NumeroOrdenCashea ?? sugMonto?.NumeroOrdenCashea,
-                    MotivoSugerencia = sugExacta != null
-                        ? "Coincide N° Orden Cashea"
-                        : (sugMonto != null ? "Coincide Total/Financiado USD" : null)
-                });
+                    NivelCoincidencia = nivel,
+                    EsCoincidenciaSugerida = nivel >= 60,
+                    CantidadCuotasExcelSugerida = excelOrd?.CantidadCuotas,
+                    OrdenExcelSugerida = excelOrd?.NumeroOrdenCashea,
+                    MotivoSugerencia = motivo
+                }, dist));
             }
 
             if (rangoIni.HasValue && rangoFinExcl.HasValue)
@@ -776,9 +818,17 @@ namespace Tyted.API.Services
 
                 foreach (var v in ventasSinOrden)
                 {
+                    var finVenta = Math.Max(0m, Math.Round(v.TotalMonedaBase - v.MontoInicialPagadoUSD, 2));
+                    var cedulaLimpia = LimpiarCedulaDigitos(v.Cliente?.Rif);
                     var sugPorMonto = resultado.OrdenesAgrupadas.FirstOrDefault(x =>
-                        Math.Abs(x.MontoTotalOrdenUSD - v.TotalMonedaBase) <= 0.05m);
-                    resultado.CandidatosErp.Add(new VentaSugerenciaErpDto
+                        !asignadasExcel.Contains(x.NumeroOrdenCashea)
+                        && Math.Abs(x.MontoTotalOrdenUSD - v.TotalMonedaBase) <= 0.05m);
+                    var nivel = sugPorMonto != null ? 60 : 10;
+                    var dist = sugPorMonto != null
+                        ? Math.Abs(sugPorMonto.MontoFinanciadoUSD - finVenta) + Math.Abs(sugPorMonto.MontoTotalOrdenUSD - v.TotalMonedaBase)
+                        : 999999m;
+
+                    ordenesConDistancia.Add((new VentaSugerenciaErpDto
                     {
                         TipoRegistro = "VENTA_SIN_ORDEN",
                         OrdenCasheaId = null,
@@ -791,17 +841,51 @@ namespace Tyted.API.Services
                         PacienteNombre = !string.IsNullOrWhiteSpace(v.Paciente) ? v.Paciente : v.Cliente?.Nombre,
                         ClienteNombre = v.Cliente?.Nombre ?? "Cliente",
                         ClienteRif = v.Cliente?.Rif ?? string.Empty,
+                        CedulaCliente = cedulaLimpia,
                         TasaEmisionBCV = v.TasaDeCambio,
                         MontoTotalUSD = v.TotalMonedaBase,
                         MontoInicialUSD = v.MontoInicialPagadoUSD,
-                        MontoFinanciadoUSD = Math.Max(0m, Math.Round(v.TotalMonedaBase - v.MontoInicialPagadoUSD, 2)),
+                        MontoFinanciadoUSD = finVenta,
+                        NivelCoincidencia = nivel,
+                        EsCoincidenciaSugerida = nivel >= 60,
+                        CantidadCuotasExcelSugerida = sugPorMonto?.CantidadCuotas,
                         OrdenExcelSugerida = sugPorMonto?.NumeroOrdenCashea,
-                        MotivoSugerencia = sugPorMonto != null ? "Posible venta Cashea sin N° Orden asignado (coincide Total USD)" : null
-                    });
+                        MotivoSugerencia = sugPorMonto != null ? "Coincide Monto Total / Cédula" : null
+                    }, dist));
                 }
             }
 
+            resultado.CandidatosErp = ordenesConDistancia
+                .OrderByDescending(x => x.Dto.NivelCoincidencia)
+                .ThenBy(x => x.DistanciaMonto)
+                .ThenBy(x => x.Dto.FechaEmision)
+                .ThenBy(x => x.Dto.VentaId)
+                .Select(x => x.Dto)
+                .ToList();
+
             return resultado;
+        }
+
+        private static string NormalizarNumeroOrden(string? raw)
+            => string.IsNullOrWhiteSpace(raw) ? string.Empty : raw.Trim().ToUpperInvariant();
+
+        private static string LimpiarCedulaDigitos(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            return new string(raw.Where(char.IsDigit).ToArray());
+        }
+
+        private static bool CedulasCoinciden(string digitosErp, string? rawExcel)
+        {
+            var a = digitosErp.TrimStart('0');
+            var b = LimpiarCedulaDigitos(rawExcel).TrimStart('0');
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || a.Length < 5 || b.Length < 5)
+                return false;
+            if (a == b) return true;
+            // En RIF venezolano V-XXXXXXXX-DV vs CI XXXXXXXX el ERP puede incluir el dígito verificador al final
+            if (a.Length == b.Length + 1 && a.StartsWith(b, StringComparison.Ordinal)) return true;
+            if (b.Length == a.Length + 1 && b.StartsWith(a, StringComparison.Ordinal)) return true;
+            return false;
         }
 
         private static List<AjusteCancelacionExcelDto> LeerFilasAjustesOCanceladas(
