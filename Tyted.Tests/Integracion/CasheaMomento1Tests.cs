@@ -1,10 +1,15 @@
 using System.IO.Compression;
+using System.Security.Claims;
 using System.Xml.Linq;
 using ClosedXML.Excel;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Tyted.API.Controllers;
 using Tyted.API.Data;
 using Tyted.API.Models;
+using Tyted.API.Models.DTOs;
 using Tyted.API.Services;
 
 namespace Tyted.Tests.Integracion;
@@ -574,5 +579,189 @@ public class CasheaMomento1Tests
 
         Assert.Contains(asiento.Detalles, d => d.CuentaContableId == ctaHonorarios.Id && d.Haber == lote.DiferencialTercerosBs);
         Assert.Equal(asiento.Detalles.Sum(d => d.Debe), asiento.Detalles.Sum(d => d.Haber));
+    }
+
+    [Fact]
+    public async Task Caso4_CoincidenciasMultiCriterio_OrdenesDiciembreContraExcelNoviembre_SugiereNiveles1a3SinOcultarPorFecha()
+    {
+        await using var context = CrearContexto();
+        var (_, _, _, plan5Id) = await SembrarClinicaAsync(context);
+
+        var fechaDic = new DateTime(2026, 12, 5);
+        var o1 = await CrearOrdenAsync(context, plan5Id, "249501001", "FAC-201", 120.00m, 20.00m, 100.00m, 940m, fechaDic); // Nivel 1 (Orden exacta)
+        var o2 = await CrearOrdenAsync(context, plan5Id, "00002", "FAC-202", 113.00m, 20.00m, 93.00m, 940m, fechaDic);      // Nivel 2 (Total + Financiado)
+        var o3 = await CrearOrdenAsync(context, plan5Id, "00003", "FAC-203", 122.74m, 42.74m, 80.00m, 940m, fechaDic);      // Nivel 3 (Total ±1.00)
+        var o6 = await CrearOrdenAsync(context, plan5Id, "00004", "FAC-204", 420.00m, 8.26m, 411.74m, 940m, fechaDic);      // Nivel 2 (Total + Financiado, 6 cuotas)
+        var oExtra = await CrearOrdenAsync(context, plan5Id, "99999", "FAC-205", 99.00m, 40.00m, 59.00m, 940m, fechaDic);   // Nivel 4 (sin match)
+
+        var parser = new CasheaExcelParserService(context);
+        using var stream = CrearExcelClinicaCacer112026(); // Período Excel: 16/11/2026 - 22/11/2026
+        var analisis = await parser.AnalizarExcelAsync(stream, "Reporte_Factoring Casa de Bolsa_112026.xlsx", 6, margenDias: 3);
+
+        Assert.Equal(5, analisis.CandidatosErp.Count);
+
+        var c1 = analisis.CandidatosErp.Single(c => c.OrdenCasheaId == o1.Id);
+        var c2 = analisis.CandidatosErp.Single(c => c.OrdenCasheaId == o2.Id);
+        var c3 = analisis.CandidatosErp.Single(c => c.OrdenCasheaId == o3.Id);
+        var c6 = analisis.CandidatosErp.Single(c => c.OrdenCasheaId == o6.Id);
+        var cEx = analisis.CandidatosErp.Single(c => c.OrdenCasheaId == oExtra.Id);
+
+        Assert.Equal(100, c1.NivelCoincidencia);
+        Assert.True(c1.EsCoincidenciaSugerida);
+        Assert.Equal("249501001", c1.OrdenExcelSugerida);
+
+        Assert.Equal(80, c2.NivelCoincidencia);
+        Assert.True(c2.EsCoincidenciaSugerida);
+        Assert.Equal("249501002", c2.OrdenExcelSugerida);
+
+        Assert.Equal(60, c3.NivelCoincidencia);
+        Assert.True(c3.EsCoincidenciaSugerida);
+        Assert.Equal("249501003", c3.OrdenExcelSugerida);
+
+        Assert.Equal(80, c6.NivelCoincidencia);
+        Assert.True(c6.EsCoincidenciaSugerida);
+        Assert.Equal("249507933", c6.OrdenExcelSugerida);
+        Assert.Equal(6, c6.CantidadCuotasExcelSugerida);
+
+        Assert.Equal(10, cEx.NivelCoincidencia);
+        Assert.False(cEx.EsCoincidenciaSugerida);
+        Assert.Equal("201112223", cEx.CedulaCliente);
+    }
+
+    [Fact]
+    public async Task Caso5_CandadoAntiAnticipo_SeleccionParcial1De4Ordenes_RechazaCon400YNoCreaAnticipoFalso()
+    {
+        await using var context = CrearContexto();
+        var (bancoId, _, _, plan5Id) = await SembrarClinicaAsync(context);
+
+        var o1 = await CrearOrdenAsync(context, plan5Id, "249501001", "FAC-301", 120.00m, 20.00m, 100.00m, 1m, new DateTime(2026, 11, 18));
+        await CrearOrdenAsync(context, plan5Id, "00002", "FAC-302", 113.00m, 20.00m, 93.00m, 1m, new DateTime(2026, 11, 18));
+        await CrearOrdenAsync(context, plan5Id, "00003", "FAC-303", 122.74m, 22.74m, 100.00m, 1m, new DateTime(2026, 11, 18));
+        await CrearOrdenAsync(context, plan5Id, "00004", "FAC-304", 420.00m, 8.26m, 411.74m, 1m, new DateTime(2026, 11, 18));
+
+        var access = new EmpresaAccessService(context);
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        var cashea = new CasheaService(context, motor, new BancosService(context), access);
+        var admin = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim(ClaimTypes.NameIdentifier, "1"),
+            new Claim(ClaimTypes.Name, "admin"),
+            new Claim(ClaimTypes.Role, "AdministradorSistema")
+        }, "Test"));
+        var ctrl = new CasheaController(context, access, cashea)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = admin } }
+        };
+
+        var dtoConAnticipoPrematuro = new LiquidarLoteCasheaDto
+        {
+            EmpresaId = 6,
+            NumeroLote = "CASHEA-ANTI-ANT",
+            FechaLiquidacion = new DateTime(2026, 11, 24),
+            TasaLiquidacionBCV = 1.0000m,
+            CuentaBancariaId = bancoId,
+            ReferenciaBancaria = "TRF-ANTI-1",
+            CantidadOrdenesExcel = 4,
+            MontoBrutoFinanciadoExcelUSD = 704.74m,
+            MontoFinanciadoADesembolsarExcelUSD = 498.86m,
+            MontoComisionTecExcelUSD = 38.79m,
+            MontoIvaExcelUSD = 6.21m,
+            MontoRetIvaExcelUSD = 4.66m,
+            MontoRetIslrExcelUSD = 0.78m,
+            MontoFactoringExcelUSD = 19.95m,
+            MontoNetoBancarioExcelUSD = 439.35m,
+            CompensacionDescontoRetenciones = true,
+            OrdenIds = new List<int> { o1.Id },
+            ExcedenteCliente = new ExcedenteClienteCasheaDto
+            {
+                DestinoExcedente = "ANTICIPO_PACIENTE",
+                Motivo = "Intento accidental antes de conciliar 4 órdenes",
+                Distribucion = new List<DistribucionExcedenteCasheaDto>
+                {
+                    new() { VentaId = o1.VentaId, OrdenCasheaId = o1.Id, ClienteId = 10, PacienteId = 10, MontoUSD = 398.86m }
+                }
+            }
+        };
+
+        var res = await ctrl.LiquidarLote(dtoConAnticipoPrematuro);
+        var bad = Assert.IsType<BadRequestObjectResult>(res);
+        Assert.Contains("1 de 4", bad.Value!.ToString());
+        Assert.Empty(await context.AnticiposPacientes.ToListAsync());
+
+        dtoConAnticipoPrematuro.ExcedenteCliente = null;
+        var resSinExcedente = await ctrl.LiquidarLote(dtoConAnticipoPrematuro);
+        var bad2 = Assert.IsType<BadRequestObjectResult>(resSinExcedente);
+        Assert.Contains("Faltan 3 de 4", bad2.Value!.ToString());
+    }
+
+    [Fact]
+    public async Task Caso6_Liquidacion4OrdenesNivel2Y3_Cuota6VinculadaPorMonto_CuadraExactoSinAnticipos()
+    {
+        await using var context = CrearContexto();
+        const decimal t1 = 1.0000m;
+        var (bancoId, ctas, _, plan5Id) = await SembrarClinicaAsync(context);
+
+        var fechaDic = new DateTime(2026, 12, 5);
+        context.PeriodosContables.Add(new PeriodoContable
+        {
+            EmpresaId = 6, Anio = 2026, Mes = 12, TipoPeriodo = "Mensual", Nombre = "Diciembre 2026",
+            FechaInicio = new DateTime(2026, 12, 1), FechaFin = new DateTime(2026, 12, 31, 23, 59, 59),
+            Estado = "Abierto", Cerrado = false
+        });
+        await context.SaveChangesAsync();
+
+        var o1 = await CrearOrdenAsync(context, plan5Id, "249501001", "FAC-401", 120.00m, 20.00m, 100.00m, t1, fechaDic); // Nivel 1
+        var o2 = await CrearOrdenAsync(context, plan5Id, "00002", "FAC-402", 113.00m, 20.00m, 93.00m, t1, fechaDic);      // Nivel 2 -> 249501002
+        var o3 = await CrearOrdenAsync(context, plan5Id, "00003", "FAC-403", 122.00m, 22.00m, 100.00m, t1, fechaDic);     // Nivel 3 -> 249501003
+        var o6 = await CrearOrdenAsync(context, plan5Id, "00004", "FAC-404", 420.00m, 8.26m, 411.74m, t1, fechaDic);      // Nivel 2 -> 249507933 (6 cuotas)
+
+        var motor = new MotorAsientosAutomaticos(context, new AsientoContableService(context), new MappingContable());
+        var cashea = new CasheaService(context, motor, new BancosService(context), new EmpresaAccessService(context));
+
+        var lote = await cashea.LiquidarLoteSemanalAsync(6, new LiquidarLoteCasheaDto
+        {
+            EmpresaId = 6,
+            NumeroLote = "CASHEA-N23-CUOTA6",
+            FechaLiquidacion = new DateTime(2026, 12, 10),
+            TasaLiquidacionBCV = t1,
+            CuentaBancariaId = bancoId,
+            ReferenciaBancaria = "TRF-N23",
+            CantidadOrdenesExcel = 4,
+            TieneFacturaFiscal = false,
+            TieneCertificadoBursatil = false,
+            MontoBrutoFinanciadoExcelUSD = 704.74m,
+            MontoFinanciadoADesembolsarExcelUSD = 498.86m,
+            MontoComisionTecExcelUSD = 38.79m,
+            MontoIvaExcelUSD = 6.21m,
+            MontoRetIvaExcelUSD = 4.66m,
+            MontoRetIslrExcelUSD = 0.78m,
+            MontoFactoringExcelUSD = 19.95m,
+            MontoNetoBancarioExcelUSD = 439.35m,
+            CompensacionDescontoRetenciones = true,
+            OrdenIds = new List<int> { o1.Id, o2.Id, o3.Id, o6.Id },
+            Lineas = new List<OverrideLineaLoteCasheaDto>
+            {
+                new() { OrdenCasheaId = o1.Id, NumeroOrdenExcelVinculada = "249501001", CantidadCuotas = 3 },
+                new() { OrdenCasheaId = o2.Id, NumeroOrdenExcelVinculada = "249501002", CantidadCuotas = 3 },
+                new() { OrdenCasheaId = o3.Id, NumeroOrdenExcelVinculada = "249501003", CantidadCuotas = 3 },
+                new() { OrdenCasheaId = o6.Id, NumeroOrdenExcelVinculada = "249507933", CantidadCuotas = 6 }
+            }
+        }, 1);
+
+        Assert.False(lote.TieneIncidenciaExcedente);
+        Assert.Equal(0m, lote.MontoExcedenteClienteUSD);
+        Assert.Equal(498.86m, lote.MontoBrutoFinanciadoUSD);
+        Assert.Equal(498.86m, lote.MontoFinanciadoADesembolsarUSD);
+        Assert.Empty(await context.AnticiposPacientes.ToListAsync());
+
+        var asiento = await context.AsientosContables.Include(a => a.Detalles).SingleAsync(a => a.Id == lote.AsientoCompuestoId);
+        Assert.Equal(504.30m, asiento.Detalles.Sum(d => d.Debe));
+        Assert.Equal(504.30m, asiento.Detalles.Sum(d => d.Haber));
+        Assert.Contains(asiento.Detalles, d => d.CuentaContableId == ctas["1.1.3.02"] && d.Haber == 498.86m);
+
+        var o6Post = await context.OrdenesCashea.FindAsync(o6.Id);
+        Assert.Equal("PENDIENTE_LIQUIDAR", o6Post!.Estado);
+        Assert.Equal(205.88m, o6Post.MontoPendienteUSD);
+        Assert.Contains(lote.Detalles, d => d.OrdenCasheaId == o6.Id && (d.Notas ?? "").Contains("249507933"));
     }
 }

@@ -68,6 +68,12 @@ export default function Cashea() {
     const reqSeqM2Ref = useRef(0);
 
     // Resolución de Cobro en Exceso / Saldo a Favor del Cliente
+    const [usarExcedenteComoSaldoAFavor, setUsarExcedenteComoSaldoAFavor] = useState(false);
+    const [mostrarOtrasOrdenes, setMostrarOtrasOrdenes] = useState(false);
+    const [busquedaCandidatos, setBusquedaCandidatos] = useState('');
+    const [vinculosExcelPorOrden, setVinculosExcelPorOrden] = useState({});
+    const tablaErpRef = useRef(null);
+
     const [destinoExcedente, setDestinoExcedente] = useState('ANTICIPO_PACIENTE');
     const [cuentaContableExcedenteId, setCuentaContableExcedenteId] = useState('');
     const [mostrarSelectorCtaExc, setMostrarSelectorCtaExc] = useState(false);
@@ -310,6 +316,20 @@ export default function Cashea() {
             // Respetamos control manual del usuario: no forzamos selección automática
             setSelOrdenIds([]);
             setVentasManualesSel({});
+            setUsarExcedenteComoSaldoAFavor(false);
+            setBusquedaCandidatos('');
+            const cands = Array.isArray(d?.candidatosErp) ? d.candidatosErp : [];
+            const excelCnt = Array.isArray(d?.ordenesAgrupadas) ? d.ordenesAgrupadas.length : 0;
+            const sugeridasCnt = cands.filter(c => num(c.nivelCoincidencia) >= 60).length;
+            setMostrarOtrasOrdenes(excelCnt > 0 ? sugeridasCnt < excelCnt : true);
+            const initVinc = {};
+            for (const c of cands) {
+                if (c.ordenExcelSugerida) {
+                    const key = c.ordenCasheaId ? `ORD_${c.ordenCasheaId}` : `VTA_${c.ventaId}`;
+                    initVinc[key] = c.ordenExcelSugerida;
+                }
+            }
+            setVinculosExcelPorOrden(initVinc);
         } catch (err) {
             alert('❌ Error analizando Excel: ' + (err?.message || err));
         } finally {
@@ -392,11 +412,16 @@ export default function Cashea() {
         pacienteId: o.venta?.pacienteId || o.venta?.clienteId || null,
         pacienteNombre: o.venta?.paciente || o.venta?.cliente?.nombre || 'Cliente',
         clienteNombre: o.venta?.cliente?.nombre || 'Cliente',
+        cedulaCliente: String(o.venta?.cliente?.rif || '').replace(/\D+/g, ''),
         tasaEmisionBCV: o.tasaEmisionBCV,
         montoTotalUSD: o.montoFacturaUSD,
         montoInicialUSD: o.montoInicialUSD,
-        montoFinanciadoUSD: o.montoPendienteUSD
+        montoFinanciadoUSD: o.montoPendienteUSD,
+        nivelCoincidencia: 10,
+        esCoincidenciaSugerida: false
     }));
+
+    const claveCandidato = (c) => (c.ordenCasheaId ? `ORD_${c.ordenCasheaId}` : `VTA_${c.ventaId}`);
 
     const candidatosSeleccionados = candidatosLista.filter(c =>
         c.ordenCasheaId ? selOrdenIds.includes(c.ordenCasheaId) : (ventasManualesSel[c.ventaId] !== undefined)
@@ -428,6 +453,39 @@ export default function Cashea() {
     const hayExcedenteCliente = excedenteClienteUSD > 0.05;
     const excedenteClienteBs = round2(excedenteClienteUSD * t1Num);
 
+    const cantidadOrdenesExcel = tieneExcelValido ? (analisisExcel.ordenesAgrupadas?.length || 0) : 0;
+    const faltanOrdenesPorConciliar = tieneExcelValido && cantidadOrdenesExcel > 0 && candidatosSeleccionados.length < cantidadOrdenesExcel;
+    const puedeUsarExcedenteExcepcional = hayExcedenteCliente && !faltanOrdenesPorConciliar;
+
+    const candidatosSugeridos = candidatosLista.filter(c => num(c.nivelCoincidencia) >= 60);
+    const otrasOrdenesErp = candidatosLista.filter(c => num(c.nivelCoincidencia) < 60);
+
+    const filtrarPorBusqueda = (c) => {
+        const q = busquedaCandidatos.trim().toLowerCase();
+        if (!q) return true;
+        const txt = `${c.numeroFactura || ''} ${c.numeroOrdenCashea || ''} ${c.clienteNombre || ''} ${c.pacienteNombre || ''} ${c.cedulaCliente || ''} ${fmt2(c.montoTotalUSD)} ${fmt2(c.montoFinanciadoUSD)}`.toLowerCase();
+        return txt.includes(q);
+    };
+
+    const seleccionarCoincidenciasExactasYMonto = () => {
+        const usadasExcel = new Set();
+        const nextOrd = [];
+        const nextVinc = { ...vinculosExcelPorOrden };
+        const ordenadas = [...candidatosLista].sort((a, b) => num(b.nivelCoincidencia) - num(a.nivelCoincidencia));
+        for (const c of ordenadas) {
+            const nivel = num(c.nivelCoincidencia);
+            if ((nivel === 100 || nivel === 80) && c.ordenCasheaId) {
+                const ordEx = String(c.ordenExcelSugerida || c.numeroOrdenCashea || '').trim().toUpperCase();
+                if (ordEx && usadasExcel.has(ordEx)) continue;
+                if (ordEx) usadasExcel.add(ordEx);
+                nextOrd.push(c.ordenCasheaId);
+                if (c.ordenExcelSugerida) nextVinc[claveCandidato(c)] = c.ordenExcelSugerida;
+            }
+        }
+        setSelOrdenIds(nextOrd);
+        setVinculosExcelPorOrden(nextVinc);
+    };
+
     const cuentasExcedenteCliente = useMemo(
         () => (Array.isArray(config?.cuentasExcedenteCliente) ? config.cuentasExcedenteCliente : []),
         [config]
@@ -437,6 +495,7 @@ export default function Cashea() {
     const ctaSistemaActiva = destinoExcedente === 'REEMBOLSO_POR_PAGAR' ? ctaReembolsoSistema : ctaAnticipoSistema;
 
     useEffect(() => {
+        setUsarExcedenteComoSaldoAFavor(false);
         if (candidatosSeleccionados.length === 1) {
             setVentaExcedenteSelId(String(candidatosSeleccionados[0].ventaId));
             setModoDistMulti(false);
@@ -501,9 +560,18 @@ export default function Cashea() {
             return;
         }
 
+        if (faltanOrdenesPorConciliar && hayExcedenteCliente) {
+            alert(`Faltan ${cantidadOrdenesExcel - candidatosSeleccionados.length} de ${cantidadOrdenesExcel} orden(es) del Excel por conciliar. Vincule todas las órdenes correspondientes primero.`);
+            return;
+        }
+        if (puedeUsarExcedenteExcepcional && !usarExcedenteComoSaldoAFavor) {
+            alert('Revise si falta otra orden del ERP o marque explícitamente la confirmación excepcional de Saldo a Favor / Anticipo del Cliente.');
+            return;
+        }
+
         let excedentePayload = null;
         let beneficiarioAlertTexto = '';
-        if (hayExcedenteCliente) {
+        if (puedeUsarExcedenteExcepcional && usarExcedenteComoSaldoAFavor) {
             if (!motivoExcedente.trim()) {
                 alert('Indique el motivo obligatorio del cobro en exceso / saldo a favor del cliente.');
                 return;
@@ -551,10 +619,18 @@ export default function Cashea() {
         const lineasOrdenes = tieneExcelValido && Array.isArray(analisisExcel.ordenesAgrupadas)
             ? selOrdenIds.map(oId => {
                 const c = candidatosLista.find(x => x.ordenCasheaId === oId);
-                const ordExcel = c?.numeroOrdenCashea
-                    ? analisisExcel.ordenesAgrupadas.find(ox => String(ox.numeroOrdenCashea).toUpperCase() === String(c.numeroOrdenCashea).toUpperCase())
+                const ordVinculada = String(
+                    vinculosExcelPorOrden[`ORD_${oId}`]
+                    || c?.ordenExcelSugerida
+                    || c?.numeroOrdenCashea
+                    || ''
+                ).trim();
+                const ordExcel = ordVinculada
+                    ? analisisExcel.ordenesAgrupadas.find(ox => String(ox.numeroOrdenCashea).trim().toUpperCase() === ordVinculada.toUpperCase())
                     : null;
-                return ordExcel ? { ordenCasheaId: oId, cantidadCuotas: ordExcel.cantidadCuotas } : null;
+                return ordExcel
+                    ? { ordenCasheaId: oId, numeroOrdenExcelVinculada: ordExcel.numeroOrdenCashea, cantidadCuotas: ordExcel.cantidadCuotas }
+                    : null;
             }).filter(Boolean)
             : [];
 
@@ -587,7 +663,8 @@ export default function Cashea() {
             montoErroresBancariosUSD: tieneExcelValido ? num(analisisExcel.erroresBancariosUSD) : null,
             compensacionDescontoRetenciones: compensacionDescontoRetencionesAuto,
             registrarDiferencialTerceros: Boolean(config?.registrarDiferencialTerceros),
-            excedenteCliente: excedentePayload,
+            cantidadOrdenesExcel: cantidadOrdenesExcel > 0 ? cantidadOrdenesExcel : null,
+            excedenteCliente: (puedeUsarExcedenteExcepcional && usarExcedenteComoSaldoAFavor) ? excedentePayload : null,
             ordenIds: selOrdenIds,
             lineas: lineasOrdenes.length > 0 ? lineasOrdenes : null,
             ventasVinculadas
@@ -923,15 +1000,48 @@ export default function Cashea() {
                                         </div>
                                     )}
 
-                                    <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px' }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
-                                            <strong style={{ fontSize: '0.88rem' }}>Ventas / Órdenes del ERP ({candidatosLista.length}) — Selección Manual</strong>
-                                            {analisisExcel && (
-                                                <button type="button" onClick={guardarBorrador} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '0.78rem' }}>
-                                                    💾 Guardar Borrador
-                                                </button>
-                                            )}
+                                    <div ref={tablaErpRef} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px', display: 'grid', gap: '8px' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                                            <strong style={{ fontSize: '0.88rem' }}>
+                                                Ventas / Órdenes del ERP ({candidatosLista.length}) — Selección Manual
+                                            </strong>
+                                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                                {analisisExcel && candidatosSugeridos.length > 0 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={seleccionarCoincidenciasExactasYMonto}
+                                                        className="btn-secondary"
+                                                        style={{ padding: '4px 9px', fontSize: '0.75rem', background: '#e0f2fe', color: '#0369a1', borderColor: '#7dd3fc' }}
+                                                    >
+                                                        ⚡ Seleccionar coincidencias exactas/monto
+                                                    </button>
+                                                )}
+                                                {otrasOrdenesErp.length > 0 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setMostrarOtrasOrdenes(v => !v)}
+                                                        className="btn-secondary"
+                                                        style={{ padding: '4px 9px', fontSize: '0.75rem' }}
+                                                    >
+                                                        👁️ Mostrar todas las órdenes pendientes del ERP ({otrasOrdenesErp.length}) {mostrarOtrasOrdenes ? '▲' : '▼'}
+                                                    </button>
+                                                )}
+                                                {analisisExcel && (
+                                                    <button type="button" onClick={guardarBorrador} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '0.76rem' }}>
+                                                        💾 Guardar Borrador
+                                                    </button>
+                                                )}
+                                            </div>
                                         </div>
+
+                                        <input
+                                            type="text"
+                                            value={busquedaCandidatos}
+                                            onChange={e => setBusquedaCandidatos(e.target.value)}
+                                            placeholder="Buscar rápido por N° Factura, N° Orden, Cliente, Cédula o Monto..."
+                                            style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+                                        />
+
                                         <table>
                                             <thead>
                                                 <tr>
@@ -944,43 +1054,117 @@ export default function Cashea() {
                                                 </tr>
                                             </thead>
                                             <tbody>
-                                                {candidatosLista.length === 0 ? (
-                                                    <tr><td colSpan="6" style={{ textAlign: 'center', padding: '14px', color: '#64748b' }}>No hay candidatos pendientes en el rango.</td></tr>
-                                                ) : candidatosLista.map(c => {
-                                                    const esOrden = Boolean(c.ordenCasheaId);
-                                                    const marcado = esOrden ? selOrdenIds.includes(c.ordenCasheaId) : (ventasManualesSel[c.ventaId] !== undefined);
-                                                    return (
-                                                        <tr key={`${c.tipoRegistro}-${c.ventaId}-${c.ordenCasheaId || 0}`} style={{ background: marcado ? '#f5f3ff' : 'transparent' }}>
-                                                            <td>
-                                                                <input
-                                                                    type="checkbox"
-                                                                    checked={marcado}
-                                                                    onChange={() => esOrden ? toggleOrden(c.ordenCasheaId) : toggleVentaManual(c.ventaId, c.ordenExcelSugerida || '')}
-                                                                />
-                                                            </td>
-                                                            <td>
-                                                                <code>{c.numeroOrdenCashea || 'SIN ORDEN'}</code> · Fact. {c.numeroFactura}
-                                                                <div style={{ fontSize: '0.72rem', color: '#475569' }}>{c.clienteNombre}</div>
-                                                                {c.motivoSugerencia && (
-                                                                    <div style={{ fontSize: '0.72rem', color: '#0369a1' }}>💡 {c.motivoSugerencia} ({c.ordenExcelSugerida})</div>
-                                                                )}
-                                                                {!esOrden && marcado && (
+                                                {(() => {
+                                                    const q = busquedaCandidatos.trim();
+                                                    const listaMostrar = q
+                                                        ? candidatosLista.filter(filtrarPorBusqueda)
+                                                        : (mostrarOtrasOrdenes || candidatosSugeridos.length === 0 ? candidatosLista : candidatosSugeridos);
+
+                                                    if (listaMostrar.length === 0) {
+                                                        return <tr><td colSpan="6" style={{ textAlign: 'center', padding: '14px', color: '#64748b' }}>No hay órdenes pendientes que coincidan con el filtro.</td></tr>;
+                                                    }
+
+                                                    const renderFilaCandidato = (c) => {
+                                                        const esOrden = Boolean(c.ordenCasheaId);
+                                                        const cKey = claveCandidato(c);
+                                                        const marcado = esOrden ? selOrdenIds.includes(c.ordenCasheaId) : (ventasManualesSel[c.ventaId] !== undefined);
+                                                        const nivel = num(c.nivelCoincidencia);
+                                                        const badgeNivel = nivel >= 100
+                                                            ? { bg: '#dcfce7', color: '#15803d', txt: '✅ N° Orden' }
+                                                            : nivel >= 80
+                                                                ? { bg: '#dbeafe', color: '#1d4ed8', txt: '🎯 Total + Financiado' }
+                                                                : nivel >= 60
+                                                                    ? { bg: '#e0f2fe', color: '#0369a1', txt: '💡 Total / Cédula' }
+                                                                    : null;
+                                                        const ordenExcelAct = vinculosExcelPorOrden[cKey] ?? c.ordenExcelSugerida ?? '';
+                                                        return (
+                                                            <tr key={`${c.tipoRegistro}-${c.ventaId}-${c.ordenCasheaId || 0}`} style={{ background: marcado ? '#f5f3ff' : 'transparent' }}>
+                                                                <td>
                                                                     <input
-                                                                        type="text"
-                                                                        placeholder="Asignar N° Orden Cashea"
-                                                                        value={ventasManualesSel[c.ventaId] || ''}
-                                                                        onChange={e => setVentasManualesSel(prev => ({ ...prev, [c.ventaId]: e.target.value }))}
-                                                                        style={{ marginTop: '4px', padding: '3px 6px', fontSize: '0.75rem', width: '160px' }}
+                                                                        type="checkbox"
+                                                                        checked={marcado}
+                                                                        onChange={() => esOrden ? toggleOrden(c.ordenCasheaId) : toggleVentaManual(c.ventaId, ordenExcelAct || '')}
                                                                     />
-                                                                )}
-                                                            </td>
-                                                            <td>{new Date(c.fechaEmision).toLocaleDateString('es-VE')}</td>
-                                                            <td style={{ textAlign: 'right' }}>{num(c.tasaEmisionBCV).toFixed(4)}</td>
-                                                            <td style={{ textAlign: 'right' }}>${fmt2(c.montoTotalUSD)}</td>
-                                                            <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#6d28d9' }}>${fmt2(c.montoFinanciadoUSD)}</td>
-                                                        </tr>
+                                                                </td>
+                                                                <td>
+                                                                    <div>
+                                                                        <code>{c.numeroOrdenCashea || 'SIN ORDEN'}</code> · Fact. {c.numeroFactura}
+                                                                    </div>
+                                                                    <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                                                                        {c.clienteNombre}
+                                                                        {c.cedulaCliente ? ` · CI/RIF: ${c.cedulaCliente}` : ''}
+                                                                    </div>
+                                                                    {badgeNivel && (
+                                                                        <div style={{ marginTop: '3px', display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap' }}>
+                                                                            <span style={{ padding: '1px 6px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 'bold', background: badgeNivel.bg, color: badgeNivel.color }}>
+                                                                                {badgeNivel.txt}
+                                                                            </span>
+                                                                            {c.ordenExcelSugerida && (
+                                                                                <small style={{ color: '#475569', fontSize: '0.69rem' }}>
+                                                                                    Excel: <code>{c.ordenExcelSugerida}</code>
+                                                                                    {num(c.cantidadCuotasExcelSugerida) > 3 ? ` (${c.cantidadCuotasExcelSugerida} cuotas)` : ''}
+                                                                                </small>
+                                                                            )}
+                                                                        </div>
+                                                                    )}
+                                                                    {marcado && analisisExcel?.ordenesAgrupadas?.length > 0 && (
+                                                                        <div style={{ marginTop: '4px' }}>
+                                                                            <select
+                                                                                value={ordenExcelAct}
+                                                                                onChange={e => {
+                                                                                    const val = e.target.value;
+                                                                                    setVinculosExcelPorOrden(prev => ({ ...prev, [cKey]: val }));
+                                                                                    if (!esOrden) {
+                                                                                        setVentasManualesSel(prev => ({ ...prev, [c.ventaId]: val }));
+                                                                                    }
+                                                                                }}
+                                                                                style={{ padding: '3px 6px', fontSize: '0.72rem', maxWidth: '250px' }}
+                                                                            >
+                                                                                <option value="">— Vincular orden Excel (opc.) —</option>
+                                                                                {analisisExcel.ordenesAgrupadas.map(ox => (
+                                                                                    <option key={ox.numeroOrdenCashea} value={ox.numeroOrdenCashea}>
+                                                                                        Excel {ox.numeroOrdenCashea} · {ox.cantidadCuotas} cuotas (${fmt2(ox.montoTotalOrdenUSD)} / Fin. ${fmt2(ox.montoFinanciadoUSD)})
+                                                                                    </option>
+                                                                                ))}
+                                                                            </select>
+                                                                        </div>
+                                                                    )}
+                                                                </td>
+                                                                <td>{new Date(c.fechaEmision).toLocaleDateString('es-VE')}</td>
+                                                                <td style={{ textAlign: 'right' }}>{num(c.tasaEmisionBCV).toFixed(4)}</td>
+                                                                <td style={{ textAlign: 'right' }}>${fmt2(c.montoTotalUSD)}</td>
+                                                                <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#6d28d9' }}>${fmt2(c.montoFinanciadoUSD)}</td>
+                                                            </tr>
+                                                        );
+                                                    };
+
+                                                    if (q) {
+                                                        return listaMostrar.map(renderFilaCandidato);
+                                                    }
+
+                                                    return (
+                                                        <>
+                                                            {candidatosSugeridos.length > 0 && (
+                                                                <tr>
+                                                                    <td colSpan="6" style={{ background: '#f0f9ff', color: '#0369a1', fontWeight: 'bold', fontSize: '0.74rem', padding: '5px 8px' }}>
+                                                                        Coincidencias sugeridas ({candidatosSugeridos.length})
+                                                                    </td>
+                                                                </tr>
+                                                            )}
+                                                            {candidatosSugeridos.map(renderFilaCandidato)}
+                                                            {(mostrarOtrasOrdenes || candidatosSugeridos.length === 0) && otrasOrdenesErp.length > 0 && (
+                                                                <>
+                                                                    <tr>
+                                                                        <td colSpan="6" style={{ background: '#f8fafc', color: '#475569', fontWeight: 'bold', fontSize: '0.74rem', padding: '5px 8px' }}>
+                                                                            Otras órdenes pendientes del ERP ({otrasOrdenesErp.length})
+                                                                        </td>
+                                                                    </tr>
+                                                                    {otrasOrdenesErp.map(renderFilaCandidato)}
+                                                                </>
+                                                            )}
+                                                        </>
                                                     );
-                                                })}
+                                                })()}
                                             </tbody>
                                         </table>
 
@@ -1123,151 +1307,189 @@ export default function Cashea() {
                                     </div>
                                 </div>
 
-                                {hayExcedenteCliente && (
+                                {faltanOrdenesPorConciliar && (
+                                    <div style={{ background: '#eff6ff', border: '1.5px solid #60a5fa', borderRadius: '8px', padding: '12px', color: '#1e3a8a', fontSize: '0.84rem' }}>
+                                        <strong>
+                                            🔍 Faltan {cantidadOrdenesExcel - candidatosSeleccionados.length} de {cantidadOrdenesExcel} orden(es) del Excel por conciliar
+                                            (${fmt2(totalFinanciadoErpSel)} seleccionado vs ${fmt2(analisisExcel.montoFinanciadoUSD)} financiado en Excel).
+                                        </strong>
+                                        <div style={{ marginTop: '4px' }}>
+                                            Revise las coincidencias por monto o active <em>&quot;Mostrar todas las órdenes pendientes&quot;</em> en la tabla superior.
+                                        </div>
+                                    </div>
+                                )}
+
+                                {puedeUsarExcedenteExcepcional && (
                                     <div style={{ background: '#fffbeb', border: '1.5px solid #f59e0b', borderRadius: '8px', padding: '12px', display: 'grid', gap: '10px' }}>
                                         <div>
                                             <strong style={{ color: '#b45309', fontSize: '0.94rem' }}>
-                                                ⚠️ Cobro en exceso detectado: +${fmt2(excedenteClienteUSD)} USD ({fmtBs(excedenteClienteBs)} Bs. @ {t1Num.toFixed(4)})
+                                                ⚠️ Todas las órdenes del Excel ya están seleccionadas, pero Cashea desembolsa +${fmt2(excedenteClienteUSD)} USD adicionales ({fmtBs(excedenteClienteBs)} Bs. @ {t1Num.toFixed(4)}).
                                             </strong>
-                                            <p style={{ margin: '4px 0 0', fontSize: '0.8rem', color: '#78350f' }}>
-                                                Cashea desembolsa más que la CxC seleccionada en el ERP (ej. inicial cobrada de más en caja). Registre el saldo a favor del paciente/pagador para devolverlo o aplicarlo en otra factura.
-                                            </p>
                                         </div>
-
-                                        {/* Beneficiario / Factura afectada */}
-                                        <div style={{ background: '#fff', border: '1px solid #fde68a', borderRadius: '6px', padding: '8px', display: 'grid', gap: '6px' }}>
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                                                <label style={{ fontWeight: 'bold', fontSize: '0.8rem', color: '#78350f' }}>Beneficiario / Factura afectada *</label>
-                                                {candidatosSeleccionados.length > 1 && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setModoDistMulti(m => !m)}
-                                                        className="btn-secondary"
-                                                        style={{ padding: '2px 8px', fontSize: '0.74rem' }}
-                                                    >
-                                                        {modoDistMulti ? 'Asignar a una sola factura' : 'Distribuir entre varias facturas'}
-                                                    </button>
-                                                )}
-                                            </div>
-                                            {candidatosSeleccionados.length === 1 ? (
-                                                <div style={{ fontSize: '0.84rem', fontWeight: 'bold', color: '#0f172a' }}>
-                                                    Fact. {candidatosSeleccionados[0].numeroFactura} · {candidatosSeleccionados[0].pacienteNombre || candidatosSeleccionados[0].clienteNombre} · ${fmt2(excedenteClienteUSD)} USD
-                                                </div>
-                                            ) : !modoDistMulti ? (
-                                                <select
-                                                    value={ventaExcedenteSelId}
-                                                    onChange={e => setVentaExcedenteSelId(e.target.value)}
-                                                    style={{ width: '100%', padding: '7px' }}
-                                                >
-                                                    {candidatosSeleccionados.map(c => (
-                                                        <option key={c.ventaId} value={c.ventaId}>
-                                                            Fact. {c.numeroFactura} · {c.pacienteNombre || c.clienteNombre} · ${fmt2(excedenteClienteUSD)} USD
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            ) : (
-                                                <div style={{ display: 'grid', gap: '6px' }}>
-                                                    {candidatosSeleccionados.map(c => (
-                                                        <div key={c.ventaId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '0.8rem' }}>
-                                                            <span>Fact. {c.numeroFactura} · {c.pacienteNombre || c.clienteNombre}</span>
-                                                            <input
-                                                                type="number"
-                                                                step="0.01"
-                                                                min="0"
-                                                                placeholder="0.00"
-                                                                value={distMultiMontos[c.ventaId] ?? ''}
-                                                                onChange={e => setDistMultiMontos(prev => ({ ...prev, [c.ventaId]: e.target.value }))}
-                                                                style={{ width: '110px', padding: '4px 6px' }}
-                                                            />
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        {/* Destino del Saldo a Favor (leído desde cuentasExcedenteCliente SISTEMA) */}
-                                        <div style={{ display: 'grid', gap: '6px' }}>
-                                            <label style={{ fontWeight: 'bold', fontSize: '0.8rem', color: '#78350f' }}>Destino del Saldo a Favor *</label>
-                                            <select
-                                                value={destinoExcedente}
-                                                onChange={e => setDestinoExcedente(e.target.value)}
-                                                style={{ width: '100%', padding: '8px' }}
+                                        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setMostrarOtrasOrdenes(true);
+                                                    tablaErpRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                                }}
+                                                className="btn-secondary"
+                                                style={{ fontSize: '0.8rem', padding: '6px 12px' }}
                                             >
-                                                <option value="ANTICIPO_PACIENTE">
-                                                    Generar Anticipo / Saldo a Favor del Paciente
-                                                    {ctaAnticipoSistema?.codigoCuenta ? ` — ${ctaAnticipoSistema.codigoCuenta} · ${ctaAnticipoSistema.nombreCuenta || ''}` : ''}
-                                                </option>
-                                                <option value="REEMBOLSO_POR_PAGAR">
-                                                    Registrar Reembolso por Pagar
-                                                    {ctaReembolsoSistema?.codigoCuenta ? ` — ${ctaReembolsoSistema.codigoCuenta} · ${ctaReembolsoSistema.nombreCuenta || ''}` : ''}
-                                                </option>
-                                            </select>
-
-                                            {!cuentaContableExcedenteId && (!ctaSistemaActiva || !ctaSistemaActiva.valida) && (
-                                                <div style={{ background: '#fee2e2', border: '1px solid #ef4444', borderRadius: '6px', padding: '7px 10px', color: '#b91c1c', fontSize: '0.78rem', fontWeight: 'bold' }}>
-                                                    ❌ La clave SISTEMA ({destinoExcedente === 'REEMBOLSO_POR_PAGAR' ? 'REEMBOLSOS_POR_PAGAR' : 'ANTICIPOS_PACIENTES'}) no tiene una cuenta activa y de movimiento configurada en Conceptos Operacionales. Configúrela o elija una manualmente abajo.
-                                                </div>
-                                            )}
-
-                                            <div>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setMostrarSelectorCtaExc(v => !v)}
-                                                    style={{ background: 'none', border: 'none', padding: 0, color: '#1d4ed8', textDecoration: 'underline', cursor: 'pointer', fontSize: '0.78rem' }}
-                                                >
-                                                    ⚙️ Cambiar cuenta contable (Plan de Cuentas)
-                                                </button>
-                                            </div>
-
-                                            {mostrarSelectorCtaExc && (
-                                                <SelectorCuentaContable
-                                                    empresaId={empresaId}
-                                                    API_URL={API_URL}
-                                                    getAuthHeaders={() => getAuthHeaders(false)}
-                                                    value={cuentaContableExcedenteId}
-                                                    onChange={(cta) => setCuentaContableExcedenteId(cta ? String(cta.id) : '')}
-                                                    modoFiltro="TODAS"
-                                                    placeholder="— Usar cuenta SISTEMA por defecto —"
-                                                    compacto
+                                                🔍 Ver todas las órdenes del ERP
+                                            </button>
+                                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.84rem', fontWeight: 'bold', color: '#92400e', background: '#fef3c7', padding: '6px 10px', borderRadius: '6px', border: '1px solid #f59e0b' }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={usarExcedenteComoSaldoAFavor}
+                                                    onChange={e => setUsarExcedenteComoSaldoAFavor(e.target.checked)}
                                                 />
-                                            )}
+                                                <span>⚠️ Confirmar cobro en exceso y registrar ${fmt2(excedenteClienteUSD)} USD como Saldo a Favor / Anticipo del Cliente</span>
+                                            </label>
                                         </div>
 
-                                        <div>
-                                            <label style={{ fontWeight: 'bold', fontSize: '0.8rem', color: '#78350f' }}>Motivo del cobro en exceso *</label>
-                                            <input
-                                                type="text"
-                                                required={hayExcedenteCliente}
-                                                value={motivoExcedente}
-                                                onChange={e => setMotivoExcedente(e.target.value)}
-                                                placeholder="Error en cobro de cuota inicial en caja — devolución / anticipo al paciente"
-                                                style={{ width: '100%' }}
-                                            />
-                                        </div>
+                                        {usarExcedenteComoSaldoAFavor && (
+                                            <div style={{ display: 'grid', gap: '10px', borderTop: '1px dashed #f59e0b', paddingTop: '10px' }}>
+                                                <p style={{ margin: 0, fontSize: '0.8rem', color: '#78350f' }}>
+                                                    Cashea desembolsa más que la CxC seleccionada en el ERP (ej. inicial cobrada de más en caja). Registre el saldo a favor del paciente/pagador para devolverlo o aplicarlo en otra factura.
+                                                </p>
 
-                                        {!esSupervisor && (
-                                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', padding: '8px' }}>
+                                                {/* Beneficiario / Factura afectada */}
+                                                <div style={{ background: '#fff', border: '1px solid #fde68a', borderRadius: '6px', padding: '8px', display: 'grid', gap: '6px' }}>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                                        <label style={{ fontWeight: 'bold', fontSize: '0.8rem', color: '#78350f' }}>Beneficiario / Factura afectada *</label>
+                                                        {candidatosSeleccionados.length > 1 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setModoDistMulti(m => !m)}
+                                                                className="btn-secondary"
+                                                                style={{ padding: '2px 8px', fontSize: '0.74rem' }}
+                                                            >
+                                                                {modoDistMulti ? 'Asignar a una sola factura' : 'Distribuir entre varias facturas'}
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                    {candidatosSeleccionados.length === 1 ? (
+                                                        <div style={{ fontSize: '0.84rem', fontWeight: 'bold', color: '#0f172a' }}>
+                                                            Fact. {candidatosSeleccionados[0].numeroFactura} · {candidatosSeleccionados[0].pacienteNombre || candidatosSeleccionados[0].clienteNombre} · ${fmt2(excedenteClienteUSD)} USD
+                                                        </div>
+                                                    ) : !modoDistMulti ? (
+                                                        <select
+                                                            value={ventaExcedenteSelId}
+                                                            onChange={e => setVentaExcedenteSelId(e.target.value)}
+                                                            style={{ width: '100%', padding: '7px' }}
+                                                        >
+                                                            {candidatosSeleccionados.map(c => (
+                                                                <option key={c.ventaId} value={c.ventaId}>
+                                                                    Fact. {c.numeroFactura} · {c.pacienteNombre || c.clienteNombre} · ${fmt2(excedenteClienteUSD)} USD
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    ) : (
+                                                        <div style={{ display: 'grid', gap: '6px' }}>
+                                                            {candidatosSeleccionados.map(c => (
+                                                                <div key={c.ventaId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '0.8rem' }}>
+                                                                    <span>Fact. {c.numeroFactura} · {c.pacienteNombre || c.clienteNombre}</span>
+                                                                    <input
+                                                                        type="number"
+                                                                        step="0.01"
+                                                                        min="0"
+                                                                        placeholder="0.00"
+                                                                        value={distMultiMontos[c.ventaId] ?? ''}
+                                                                        onChange={e => setDistMultiMontos(prev => ({ ...prev, [c.ventaId]: e.target.value }))}
+                                                                        style={{ width: '110px', padding: '4px 6px' }}
+                                                                    />
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {/* Destino del Saldo a Favor (leído desde cuentasExcedenteCliente SISTEMA) */}
+                                                <div style={{ display: 'grid', gap: '6px' }}>
+                                                    <label style={{ fontWeight: 'bold', fontSize: '0.8rem', color: '#78350f' }}>Destino del Saldo a Favor *</label>
+                                                    <select
+                                                        value={destinoExcedente}
+                                                        onChange={e => setDestinoExcedente(e.target.value)}
+                                                        style={{ width: '100%', padding: '8px' }}
+                                                    >
+                                                        <option value="ANTICIPO_PACIENTE">
+                                                            Generar Anticipo / Saldo a Favor del Paciente
+                                                            {ctaAnticipoSistema?.codigoCuenta ? ` — ${ctaAnticipoSistema.codigoCuenta} · ${ctaAnticipoSistema.nombreCuenta || ''}` : ''}
+                                                        </option>
+                                                        <option value="REEMBOLSO_POR_PAGAR">
+                                                            Registrar Reembolso por Pagar
+                                                            {ctaReembolsoSistema?.codigoCuenta ? ` — ${ctaReembolsoSistema.codigoCuenta} · ${ctaReembolsoSistema.nombreCuenta || ''}` : ''}
+                                                        </option>
+                                                    </select>
+
+                                                    {!cuentaContableExcedenteId && (!ctaSistemaActiva || !ctaSistemaActiva.valida) && (
+                                                        <div style={{ background: '#fee2e2', border: '1px solid #ef4444', borderRadius: '6px', padding: '7px 10px', color: '#b91c1c', fontSize: '0.78rem', fontWeight: 'bold' }}>
+                                                            ❌ La clave SISTEMA ({destinoExcedente === 'REEMBOLSO_POR_PAGAR' ? 'REEMBOLSOS_POR_PAGAR' : 'ANTICIPOS_PACIENTES'}) no tiene una cuenta activa y de movimiento configurada en Conceptos Operacionales. Configúrela o elija una manualmente abajo.
+                                                        </div>
+                                                    )}
+
+                                                    <div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setMostrarSelectorCtaExc(v => !v)}
+                                                            style={{ background: 'none', border: 'none', padding: 0, color: '#1d4ed8', textDecoration: 'underline', cursor: 'pointer', fontSize: '0.78rem' }}
+                                                        >
+                                                            ⚙️ Cambiar cuenta contable (Plan de Cuentas)
+                                                        </button>
+                                                    </div>
+
+                                                    {mostrarSelectorCtaExc && (
+                                                        <SelectorCuentaContable
+                                                            empresaId={empresaId}
+                                                            API_URL={API_URL}
+                                                            getAuthHeaders={() => getAuthHeaders(false)}
+                                                            value={cuentaContableExcedenteId}
+                                                            onChange={(cta) => setCuentaContableExcedenteId(cta ? String(cta.id) : '')}
+                                                            modoFiltro="TODAS"
+                                                            placeholder="— Usar cuenta SISTEMA por defecto —"
+                                                            compacto
+                                                        />
+                                                    )}
+                                                </div>
+
                                                 <div>
-                                                    <label style={{ fontSize: '0.76rem', fontWeight: 'bold', color: '#991b1b' }}>Usuario Supervisor (opcional)</label>
+                                                    <label style={{ fontWeight: 'bold', fontSize: '0.8rem', color: '#78350f' }}>Motivo del cobro en exceso *</label>
                                                     <input
                                                         type="text"
-                                                        value={usernameSupExc}
-                                                        onChange={e => setUsernameSupExc(e.target.value)}
-                                                        placeholder="Ej. admin"
+                                                        required={puedeUsarExcedenteExcepcional && usarExcedenteComoSaldoAFavor}
+                                                        value={motivoExcedente}
+                                                        onChange={e => setMotivoExcedente(e.target.value)}
+                                                        placeholder="Error en cobro de cuota inicial en caja — devolución / anticipo al paciente"
                                                         style={{ width: '100%' }}
                                                     />
                                                 </div>
-                                                <div>
-                                                    <label style={{ fontSize: '0.76rem', fontWeight: 'bold', color: '#991b1b' }}>Clave Supervisor *</label>
-                                                    <input
-                                                        type="password"
-                                                        required={!esSupervisor && hayExcedenteCliente}
-                                                        value={claveSupExc}
-                                                        onChange={e => setClaveSupExc(e.target.value)}
-                                                        placeholder="Clave AdminEmpresa / Sist."
-                                                        style={{ width: '100%' }}
-                                                    />
-                                                </div>
+
+                                                {!esSupervisor && (
+                                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', padding: '8px' }}>
+                                                        <div>
+                                                            <label style={{ fontSize: '0.76rem', fontWeight: 'bold', color: '#991b1b' }}>Usuario Supervisor (opcional)</label>
+                                                            <input
+                                                                type="text"
+                                                                value={usernameSupExc}
+                                                                onChange={e => setUsernameSupExc(e.target.value)}
+                                                                placeholder="Ej. admin"
+                                                                style={{ width: '100%' }}
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label style={{ fontSize: '0.76rem', fontWeight: 'bold', color: '#991b1b' }}>Clave Supervisor *</label>
+                                                            <input
+                                                                type="password"
+                                                                required={!esSupervisor && puedeUsarExcedenteExcepcional && usarExcedenteComoSaldoAFavor}
+                                                                value={claveSupExc}
+                                                                onChange={e => setClaveSupExc(e.target.value)}
+                                                                placeholder="Clave AdminEmpresa / Sist."
+                                                                style={{ width: '100%' }}
+                                                            />
+                                                        </div>
+                                                    </div>
+                                                )}
                                             </div>
                                         )}
                                     </div>
