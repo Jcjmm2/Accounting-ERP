@@ -5,6 +5,12 @@ const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
 const round4 = (v) => Math.round(num(v) * 10000) / 10000;
 const fmt2 = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmt4 = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const fmtFechaDDMMYYYY = (iso) => {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(String(iso))) return '—';
+    const [y, m, d] = String(iso).slice(0, 10).split('-');
+    return `${d}/${m}/${y}`;
+};
 
 const getAuthHeaders = (incluirJson = true) => {
     const token = localStorage.getItem("token") || sessionStorage.getItem("token");
@@ -32,12 +38,24 @@ const Compras = () => {
     // Flujo y parámetros monetarios
     const [paso, setPaso] = useState(1);
     const [monedaFactura, setMonedaFactura] = useState('USD'); // 'USD' | 'BS'
-    const [tasaCompra, setTasaCompra] = useState(num(tasa) || 0);
+    const [tasaCompra, setTasaCompra] = useState(() => (num(tasa) > 0 ? round4(tasa).toFixed(4) : ''));
+    const [infoTasaBcv, setInfoTasaBcv] = useState(null);
+    const [cargandoTasaBcv, setCargandoTasaBcv] = useState(false);
+    const [importandoBcv, setImportandoBcv] = useState(false);
+    const [avisoImportBcv, setAvisoImportBcv] = useState('');
     const [guardando, setGuardando] = useState(false);
+    const tasaReqSeqRef = useRef(0);
 
     // Historial
     const [listaCompras, setListaCompras] = useState([]);
     const [verHistorial, setVerHistorial] = useState(false);
+
+    const obtenerRetencionPorDefecto = () => {
+        const esEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+        if (!esEspecial) return 0;
+        const pct = Number(empresaActiva?.tasaRetencionIvaDefecto);
+        return pct > 0 ? pct : 75;
+    };
 
     // Cabecera fiscal y detalles
     const hoyISO = new Date().toISOString().split('T')[0];
@@ -53,12 +71,13 @@ const Compras = () => {
         cuentaBancariaId: '',
         cuentaCajaBancoId: '',
         referenciaPago: '',
-        porcentajeRetencionIva: 0, // 0, 75, 100
+        porcentajeRetencionIva: obtenerRetencionPorDefecto(), // 0, 75, 100
         aplicaIgtf: false,
         detalles: []
     });
 
     // Entrada rápida de producto
+    const [modoIngresoCosto, setModoIngresoCosto] = useState('UNITARIO'); // 'UNITARIO' | 'TOTAL_LINEA'
     const [productoEdicion, setProductoEdicion] = useState({
         idProductoUnidad: '',
         cantidad: 1,
@@ -78,15 +97,31 @@ const Compras = () => {
     // Propuestas Paso 2
     const [propuestas, setPropuestas] = useState([]);
 
-useEffect(() => {
+    useEffect(() => {
         if (!empresaId) return;
         cargarDatosIniciales();
         cargarTasasReferencia();
         cargarHistorialCompras();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [empresaId]);
 
     useEffect(() => {
+        setCompra(prev => ({
+            ...prev,
+            porcentajeRetencionIva: obtenerRetencionPorDefecto()
+        }));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [empresaId, empresaActiva?.tipoContribuyente, empresaActiva?.tasaRetencionIvaDefecto]);
+
+    useEffect(() => {
+        if (!empresaId || !compra.fechaEmision) return;
+        sincronizarTasaCompraPorFecha(compra.fechaEmision);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [empresaId, compra.fechaEmision]);
+
+    useEffect(() => {
         if (verHistorial) cargarHistorialCompras();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [verHistorial]);
 
     const cargarHistorialCompras = async () => {
@@ -163,13 +198,87 @@ useEffect(() => {
                 const data = await res.json();
                 const lista = Array.isArray(data) ? data : (data?.$values || []);
                 setTasasReferencia(lista);
-                const bcv = lista.find(t => String(t.nombreTasa || t.nombre).toUpperCase() === "BCV");
-                if (bcv && num(tasaCompra) === 0) {
-                    setTasaCompra(num(bcv.tasa));
-                }
             }
         } catch (error) {
             console.error("Error tasas:", error);
+        }
+    };
+
+    const consultarTasaBcvPorFecha = async (fechaIso) => {
+        if (!fechaIso || empresaId <= 0) return null;
+        try {
+            const params = new URLSearchParams({
+                fecha: fechaIso,
+                empresaId: String(empresaId)
+            });
+            const res = await fetch(`${API_URL}/TasaDeCambio/por-fecha?${params.toString()}`, {
+                headers: getAuthHeaders(false)
+            });
+            const d = await res.json().catch(() => null);
+            if (!res.ok) {
+                return {
+                    encontrada: false,
+                    esFechaExacta: false,
+                    fechaConsultada: fechaIso,
+                    valorTasa: 0,
+                    mensaje: d?.message || 'No se pudo consultar la tasa BCV para esta fecha.'
+                };
+            }
+            return d;
+        } catch {
+            return {
+                encontrada: false,
+                esFechaExacta: false,
+                fechaConsultada: fechaIso,
+                valorTasa: 0,
+                mensaje: 'Error de conexión consultando tasa BCV.'
+            };
+        }
+    };
+
+    const sincronizarTasaCompraPorFecha = async (fechaIso) => {
+        if (!fechaIso || empresaId <= 0) return null;
+        const seq = ++tasaReqSeqRef.current;
+        setCargandoTasaBcv(true);
+        setAvisoImportBcv('');
+        const res = await consultarTasaBcvPorFecha(fechaIso);
+        if (seq !== tasaReqSeqRef.current) return null;
+        setCargandoTasaBcv(false);
+        setInfoTasaBcv(res);
+        if (res?.encontrada && num(res.valorTasa) > 0) {
+            setTasaCompra(num(res.valorTasa).toFixed(4));
+        }
+        return res;
+    };
+
+    const importarBcvDeFechaEmision = async (fechaIso) => {
+        if (!fechaIso || empresaId <= 0) return;
+        setImportandoBcv(true);
+        setAvisoImportBcv('');
+        try {
+            const params = new URLSearchParams({
+                desde: fechaIso,
+                hasta: fechaIso,
+                empresaId: String(empresaId)
+            });
+            const res = await fetch(`${API_URL}/TasaDeCambio/importar-historico-bcv?${params.toString()}`, {
+                method: 'POST',
+                headers: getAuthHeaders(true),
+                body: JSON.stringify({ desde: fechaIso, hasta: fechaIso })
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+                setAvisoImportBcv('❌ ' + (data?.message || 'No se pudo importar la tasa histórica del BCV.'));
+                return;
+            }
+            const refreshed = await sincronizarTasaCompraPorFecha(fechaIso);
+            if ((data?.guardadas ?? 0) === 0 && !refreshed?.esFechaExacta) {
+                setAvisoImportBcv('El histórico BCV no publicó tasa nueva para esa fecha (posible fin de semana o feriado).');
+            }
+        } catch {
+            setAvisoImportBcv('❌ Error de conexión al importar tasa BCV.');
+        } finally {
+            setImportandoBcv(false);
         }
     };
 
@@ -188,11 +297,6 @@ useEffect(() => {
         return monedaFactura === 'USD' ? round4(val) : round4(val / tasaActiva);
     };
 
-    const convertirABs = (monto) => {
-        const val = num(monto);
-        return monedaFactura === 'BS' ? round2(val) : round2(val * tasaActiva);
-    };
-
     // Cambio de moneda convirtiendo automáticamente los montos ya cargados en pantalla
     const handleCambiarMoneda = (nuevaMoneda) => {
         if (nuevaMoneda === monedaFactura) return;
@@ -202,7 +306,8 @@ useEffect(() => {
             ...prev,
             detalles: prev.detalles.map(d => ({
                 ...d,
-                costoUnitario: round4(num(d.costoUnitario) * factor)
+                costoUnitario: round4(num(d.costoUnitario) * factor),
+                subtotalLineaExacto: d.subtotalLineaExacto != null ? round2(num(d.subtotalLineaExacto) * factor) : null
             }))
         }));
 
@@ -214,6 +319,19 @@ useEffect(() => {
         }
 
         setMonedaFactura(nuevaMoneda);
+    };
+
+    const handleCambiarModoIngresoCosto = (nuevoModo) => {
+        if (nuevoModo === modoIngresoCosto) return;
+        const cant = num(productoEdicion.cantidad);
+        const val = num(productoEdicion.costoUnitario);
+        if (val > 0 && cant > 0) {
+            const convertido = nuevoModo === 'TOTAL_LINEA'
+                ? round2(val * cant)
+                : round4(val / cant);
+            setProductoEdicion(prev => ({ ...prev, costoUnitario: convertido }));
+        }
+        setModoIngresoCosto(nuevoModo);
     };
 
 const handleBusquedaChange = (texto) => {
@@ -235,15 +353,17 @@ const handleBusquedaChange = (texto) => {
     };
 
     const seleccionarProductoBusqueda = (prod) => {
-        // Sugiere el costo anterior convertido a la moneda actual de la factura
-        const costoSugerido = prod.costoActual > 0
-            ? (monedaFactura === 'USD' ? prod.costoActual : round2(prod.costoActual * tasaActiva))
+        // En USD sugiere el costo anterior; en Bolívares deja el campo limpio para evitar arrastrar montos viejos
+        const costoSugerido = monedaFactura === 'USD' && prod.costoActual > 0
+            ? (modoIngresoCosto === 'TOTAL_LINEA' ? round2(prod.costoActual) : prod.costoActual)
             : '';
 
         setProductoEdicion({
             idProductoUnidad: prod.idProductoUnidad,
             cantidad: 1,
-            costoUnitario: costoSugerido
+            costoUnitario: costoSugerido,
+            numeroLote: '',
+            fechaVencimiento: ''
         });
         setBusquedaTexto(prod.nombreMostrar);
         setMostrarLista(false);
@@ -268,30 +388,41 @@ const handleBusquedaChange = (texto) => {
 
     const agregarProductoALista = () => {
         const cant = num(productoEdicion.cantidad);
-        const costo = num(productoEdicion.costoUnitario);
+        const valorIngresado = num(productoEdicion.costoUnitario);
         if (!productoEdicion.idProductoUnidad || cant <= 0) {
             return alert("Seleccione un producto y una cantidad mayor a 0.");
         }
-        if (costo < 0) {
-            return alert("El costo unitario no puede ser negativo.");
+        if (valorIngresado < 0) {
+            return alert("El costo no puede ser negativo.");
         }
 
-        // Si el producto ya existe con el mismo costo, acumula cantidad; si cambia costo (lote distinto), agrega línea nueva
+        const esTotalLinea = modoIngresoCosto === 'TOTAL_LINEA';
+        const costo = esTotalLinea ? round4(valorIngresado / cant) : round4(valorIngresado);
+        const subtotalExacto = esTotalLinea ? round2(valorIngresado) : null;
+
+        // Si el producto ya existe con el mismo costo (en modo unitario), acumula cantidad; si cambia costo o es total línea exacto, respeta exactitud
         const idxExistente = compra.detalles.findIndex(
-            d => Number(d.idProductoUnidad) === Number(productoEdicion.idProductoUnidad) && round4(d.costoUnitario) === round4(costo)
+            d => Number(d.idProductoUnidad) === Number(productoEdicion.idProductoUnidad)
+                && round4(d.costoUnitario) === round4(costo)
+                && (d.subtotalLineaExacto == null) === (subtotalExacto == null)
         );
 
         let nuevosDetalles = [...compra.detalles];
         if (idxExistente >= 0) {
+            const actual = nuevosDetalles[idxExistente];
             nuevosDetalles[idxExistente] = {
-                ...nuevosDetalles[idxExistente],
-                cantidad: round2(num(nuevosDetalles[idxExistente].cantidad) + cant)
+                ...actual,
+                cantidad: round2(num(actual.cantidad) + cant),
+                subtotalLineaExacto: actual.subtotalLineaExacto != null && subtotalExacto != null
+                    ? round2(num(actual.subtotalLineaExacto) + subtotalExacto)
+                    : null
             };
         } else {
             nuevosDetalles.push({
                 idProductoUnidad: Number(productoEdicion.idProductoUnidad),
                 cantidad: cant,
                 costoUnitario: costo,
+                subtotalLineaExacto: subtotalExacto,
                 numeroLote: (productoEdicion.numeroLote || '').trim(),
                 fechaVencimiento: productoEdicion.fechaVencimiento || ''
             });
@@ -305,7 +436,11 @@ const handleBusquedaChange = (texto) => {
 
     const actualizarLineaTabla = (index, campo, valor) => {
         const nuevos = [...compra.detalles];
-        nuevos[index] = { ...nuevos[index], [campo]: num(valor) };
+        nuevos[index] = {
+            ...nuevos[index],
+            [campo]: num(valor),
+            subtotalLineaExacto: null
+        };
         setCompra({ ...compra, detalles: nuevos });
     };
 
@@ -328,7 +463,7 @@ const handleBusquedaChange = (texto) => {
             cuentaBancariaId: '',
             cuentaCajaBancoId: '',
             referenciaPago: '',
-            porcentajeRetencionIva: 0,
+            porcentajeRetencionIva: obtenerRetencionPorDefecto(),
             aplicaIgtf: false,
             detalles: []
         });
@@ -337,9 +472,15 @@ const handleBusquedaChange = (texto) => {
     };
 
     // --- CÁLCULO DE TOTALES FISCALES EN TIEMPO REAL ---
+    const subLineaDeDetalle = (det) => (
+        det.subtotalLineaExacto != null
+            ? round2(det.subtotalLineaExacto)
+            : round2(num(det.cantidad) * num(det.costoUnitario))
+    );
+
     const totales = compra.detalles.reduce((acc, det) => {
         const infoProd = productosMaster.find(p => Number(p.idProductoUnidad) === Number(det.idProductoUnidad));
-        const subDoc = round2(num(det.cantidad) * num(det.costoUnitario));
+        const subDoc = subLineaDeDetalle(det);
         const tasaIvaProd = num(infoProd?.porcentajeIva);
 
         if (tasaIvaProd <= 0) {
@@ -357,6 +498,13 @@ const handleBusquedaChange = (texto) => {
     const igtfDoc = compra.aplicaIgtf ? round2((subtotalDoc + totales.ivaDoc) * 0.03) : 0;
     const totalFacturaDoc = round2(subtotalDoc + totales.ivaDoc + igtfDoc);
     const netoAPagarProveedorDoc = round2(totalFacturaDoc - ivaRetenidoDoc);
+
+    const resumenUsdExacto = (montoDoc) => (
+        monedaFactura === 'BS' ? round2(num(montoDoc) / tasaActiva) : round2(montoDoc)
+    );
+    const resumenBsExacto = (montoDoc) => (
+        monedaFactura === 'USD' ? round2(num(montoDoc) * tasaActiva) : round2(montoDoc)
+    );
 
 // --- PROCESAR COMPRA (CONTABILIDAD BCV + ANÁLISIS REPOSICIÓN USDT) ---
     const procesarCompra = async () => {
@@ -383,15 +531,31 @@ const handleBusquedaChange = (texto) => {
             const cantidad = num(d.cantidad);
             const porcentajeIva = num(infoProd?.porcentajeIva);
 
-            // 1. VALORES CONTABLES / FISCALES (a tasa BCV del documento)
-            const costoUnitUSD = convertirAUsd(costoIngresado);
-            const costoUnitBS = convertirABs(costoIngresado);
+            // 1. VALORES CONTABLES / FISCALES (a tasa BCV del documento, preservando Bs exactos)
+            let subtotalBase;
+            let costoUnitUSD;
+            let subtotalExt;
+            let costoUnitBS;
 
-            const subtotalBase = round2(costoUnitUSD * cantidad);
+            if (monedaFactura === 'BS') {
+                subtotalExt = d.subtotalLineaExacto != null
+                    ? round2(d.subtotalLineaExacto)
+                    : round2(costoIngresado * cantidad);
+                costoUnitBS = cantidad > 0 ? round4(subtotalExt / cantidad) : round4(costoIngresado);
+                subtotalBase = round2(subtotalExt / tasaActiva);
+                costoUnitUSD = cantidad > 0 ? round4(subtotalBase / cantidad) : 0;
+            } else {
+                subtotalBase = d.subtotalLineaExacto != null
+                    ? round2(d.subtotalLineaExacto)
+                    : round2(costoIngresado * cantidad);
+                costoUnitUSD = cantidad > 0 ? round4(subtotalBase / cantidad) : round4(costoIngresado);
+                subtotalExt = round2(subtotalBase * tasaActiva);
+                costoUnitBS = round2(costoUnitUSD * tasaActiva);
+            }
+
             const ivaBase = round2(subtotalBase * (porcentajeIva / 100));
             const totalBase = round2(subtotalBase + ivaBase);
 
-            const subtotalExt = round2(costoUnitBS * cantidad);
             const ivaExt = round2(subtotalExt * (porcentajeIva / 100));
             const totalExt = round2(subtotalExt + ivaExt);
 
@@ -536,8 +700,22 @@ const enviarNuevosPrecios = async () => {
     };
 
     const prodSeleccionadoObj = productosMaster.find(p => Number(p.idProductoUnidad) === Number(productoEdicion.idProductoUnidad));
-    const costoEnEdicion = num(productoEdicion.costoUnitario);
-    const costoEquivalentePreview = costoEnEdicion > 0 ? convertirAContramoneda(costoEnEdicion) : 0;
+    const cantidadEdicion = num(productoEdicion.cantidad);
+    const valorCostoEdicion = num(productoEdicion.costoUnitario);
+    const unitEnMonedaEdicion = modoIngresoCosto === 'TOTAL_LINEA'
+        ? (cantidadEdicion > 0 ? round4(valorCostoEdicion / cantidadEdicion) : 0)
+        : round4(valorCostoEdicion);
+    const subEnMonedaEdicion = modoIngresoCosto === 'TOTAL_LINEA'
+        ? round2(valorCostoEdicion)
+        : round2(cantidadEdicion * unitEnMonedaEdicion);
+    const unitUsdEdicion = monedaFactura === 'BS' ? round4(unitEnMonedaEdicion / tasaActiva) : round4(unitEnMonedaEdicion);
+    const subUsdEdicion = monedaFactura === 'BS' ? round2(subEnMonedaEdicion / tasaActiva) : round2(subEnMonedaEdicion);
+    const unitBsEdicion = monedaFactura === 'USD' ? round2(unitEnMonedaEdicion * tasaActiva) : round2(unitEnMonedaEdicion);
+    const subBsEdicion = monedaFactura === 'USD' ? round2(subEnMonedaEdicion * tasaActiva) : round2(subEnMonedaEdicion);
+    const costoAnteriorUsd = num(prodSeleccionadoObj?.costoActual);
+    const variacionCostoPct = (costoAnteriorUsd > 0 && unitUsdEdicion > 0)
+        ? ((unitUsdEdicion - costoAnteriorUsd) / costoAnteriorUsd) * 100
+        : null;
 
 return (
         <div className="modulo-container" style={{ padding: '20px', maxWidth: '1280px', margin: '0 auto', fontFamily: 'sans-serif' }}>
@@ -692,11 +870,11 @@ return (
                             </div>
                         </div>
                         <div style={{ backgroundColor: '#fff', padding: '15px', border: '2px solid #2563eb', borderRadius: '8px', marginBottom: '16px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
                                 <h4 style={{ margin: 0, color: '#2563eb' }}>➕ Agregar Insumo / Producto</h4>
                                 {prodSeleccionadoObj && (
                                     <span style={{ fontSize: '0.78rem', backgroundColor: '#eff6ff', color: '#1d4ed8', padding: '3px 8px', borderRadius: '4px', fontWeight: 'bold' }}>
-                                        IVA: {prodSeleccionadoObj.porcentajeIva}% · Costo anterior: ${fmt2(prodSeleccionadoObj.costoActual)}
+                                        IVA: {prodSeleccionadoObj.porcentajeIva}% · Costo anterior: ${fmt4(prodSeleccionadoObj.costoActual)} USD (≈ {fmt2(prodSeleccionadoObj.costoActual * tasaActiva)} Bs. @ tasa emisión)
                                     </span>
                                 )}
                             </div>
@@ -760,16 +938,37 @@ return (
                                     />
                                 </div>
 
-                                <div style={{ flex: '1.3 1 130px' }}>
-                                    <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#475569' }}>
-                                        Costo Unit. ({monedaFactura})
-                                    </label>
+                                <div style={{ flex: '1.6 1 180px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px', gap: '4px' }}>
+                                        <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#475569' }}>
+                                            {modoIngresoCosto === 'TOTAL_LINEA' ? `Total Línea (${monedaFactura})` : `Costo Unit. (${monedaFactura})`}
+                                        </label>
+                                        <div style={{ display: 'inline-flex', borderRadius: '4px', overflow: 'hidden', border: '1px solid #cbd5e1' }}>
+                                            {[
+                                                { id: 'UNITARIO', lbl: 'Costo Unit.' },
+                                                { id: 'TOTAL_LINEA', lbl: 'Total Línea' }
+                                            ].map(m => (
+                                                <button
+                                                    key={m.id}
+                                                    type="button"
+                                                    onClick={() => handleCambiarModoIngresoCosto(m.id)}
+                                                    style={{
+                                                        padding: '2px 6px', fontSize: '0.68rem', fontWeight: 'bold', border: 'none', cursor: 'pointer',
+                                                        backgroundColor: modoIngresoCosto === m.id ? '#2563eb' : '#f1f5f9',
+                                                        color: modoIngresoCosto === m.id ? '#fff' : '#475569'
+                                                    }}
+                                                >
+                                                    {m.lbl}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
                                     <input
                                         ref={inputCostoRef}
                                         type="number"
                                         step="0.0001"
                                         min="0"
-                                        placeholder="0.00"
+                                        placeholder={modoIngresoCosto === 'TOTAL_LINEA' ? `Subtotal en ${monedaFactura}` : '0.00'}
                                         value={productoEdicion.costoUnitario}
                                         onChange={(e) => setProductoEdicion({ ...productoEdicion, costoUnitario: e.target.value })}
                                         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); agregarProductoALista(); } }}
@@ -808,30 +1007,61 @@ return (
                                 </div>
                             </div>
 
-                            {costoEnEdicion > 0 && (
+                            {(subEnMonedaEdicion > 0 || unitEnMonedaEdicion > 0) && (
                                 <div style={{
                                     marginTop: '10px', padding: '8px 12px', backgroundColor: '#f0fdf4',
                                     border: '1px solid #bbf7d0', borderRadius: '6px',
-                                    display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', fontSize: '0.84rem'
+                                    display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '0.84rem'
                                 }}>
-                                    <span>
-                                        💱 Costo unitario equivalente: <strong style={{ color: '#15803d' }}>
-                                            {monedaContraparte === 'USD' ? `$${fmt2(costoEquivalentePreview)} USD` : `${fmt2(costoEquivalentePreview)} Bs.`}
-                                        </strong>
-                                    </span>
-                                    <span>
-                                        Subtotal línea ({num(productoEdicion.cantidad)} und):{' '}
-                                        <strong>{fmt2(num(productoEdicion.cantidad) * costoEnEdicion)} {monedaFactura}</strong>{' '}
-                                        <span style={{ color: '#15803d', fontWeight: 'bold' }}>
-                                            ({monedaContraparte === 'USD'
-                                                ? `$${fmt2(convertirAUsd(num(productoEdicion.cantidad) * costoEnEdicion))} USD`
-                                                : `${fmt2(convertirABs(num(productoEdicion.cantidad) * costoEnEdicion))} Bs.`})
-                                        </span>
-                                    </span>
+                                    {monedaFactura === 'BS' ? (
+                                        <>
+                                            <span>
+                                                💵 Costo Unit. Equivalente: <strong style={{ color: '#15803d' }}>${fmt4(unitUsdEdicion)} USD</strong>
+                                                {modoIngresoCosto === 'TOTAL_LINEA' && (
+                                                    <small style={{ color: '#475569', marginLeft: '6px' }}>({fmt2(unitEnMonedaEdicion)} Bs./und)</small>
+                                                )}
+                                            </span>
+                                            <span>
+                                                Subtotal Línea ({cantidadEdicion} und):{' '}
+                                                <strong>{fmt2(subBsEdicion)} Bs.</strong>{' '}
+                                                = <strong style={{ color: '#15803d' }}>${fmt2(subUsdEdicion)} USD</strong>
+                                            </span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <span>
+                                                💱 Costo Unit. Equivalente: <strong style={{ color: '#15803d' }}>{fmt2(unitBsEdicion)} Bs.</strong>
+                                                {modoIngresoCosto === 'TOTAL_LINEA' && (
+                                                    <small style={{ color: '#475569', marginLeft: '6px' }}>($ {fmt4(unitUsdEdicion)}/und)</small>
+                                                )}
+                                            </span>
+                                            <span>
+                                                Subtotal Línea ({cantidadEdicion} und):{' '}
+                                                <strong>${fmt2(subUsdEdicion)} USD</strong>{' '}
+                                                = <strong style={{ color: '#15803d' }}>{fmt2(subBsEdicion)} Bs.</strong>
+                                            </span>
+                                        </>
+                                    )}
+                                    {variacionCostoPct !== null && (() => {
+                                        const esAlerta = Math.abs(variacionCostoPct) > 25;
+                                        const esEstable = variacionCostoPct <= 15 && variacionCostoPct >= -25;
+                                        const bg = esAlerta ? '#fee2e2' : (esEstable ? '#dcfce7' : '#fef3c7');
+                                        const fg = esAlerta ? '#991b1b' : (esEstable ? '#166534' : '#92400e');
+                                        const signo = variacionCostoPct > 0 ? '+' : '';
+                                        return (
+                                            <span style={{ backgroundColor: bg, color: fg, padding: '2px 8px', borderRadius: '4px', fontWeight: 'bold', fontSize: '0.78rem' }}>
+                                                {esAlerta ? '⚠️ ' : (esEstable ? '✓ ' : '')}Variación vs. ant.: {signo}{variacionCostoPct.toFixed(1)}%
+                                            </span>
+                                        );
+                                    })()}
                                 </div>
                             )}
                         </div>
                         <div style={{ backgroundColor: 'white', borderRadius: '8px', border: '1px solid #e2e8f0', overflowX: 'auto', marginBottom: '16px' }}>
+                            <div style={{ padding: '7px 12px', backgroundColor: '#f1f5f9', borderBottom: '1px solid #e2e8f0', fontSize: '0.76rem', color: '#475569', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                                <span><strong>Detalle de Insumos Cargados ({compra.detalles.length})</strong></span>
+                                <span>Conversión USD calculada con BCV del {fmtFechaDDMMYYYY(compra.fechaEmision)} ({fmt4(tasaActiva)} Bs./$)</span>
+                            </div>
                             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
                                 <thead>
                                     <tr style={{ background: '#1e293b', color: 'white' }}>
@@ -853,9 +1083,12 @@ return (
                                         </tr>
                                     ) : compra.detalles.map((det, index) => {
                                         const p = productosMaster.find(pm => Number(pm.idProductoUnidad) === Number(det.idProductoUnidad));
-                                        const subLinea = round2(num(det.cantidad) * num(det.costoUnitario));
-                                        const unitEquiv = convertirAContramoneda(det.costoUnitario);
-                                        const subEquiv = monedaFactura === 'USD' ? convertirABs(subLinea) : convertirAUsd(subLinea);
+                                        const subLinea = subLineaDeDetalle(det);
+                                        const costoUnitEf = (det.subtotalLineaExacto != null && num(det.cantidad) > 0)
+                                            ? round4(subLinea / num(det.cantidad))
+                                            : num(det.costoUnitario);
+                                        const unitEquiv = convertirAContramoneda(costoUnitEf);
+                                        const subEquiv = monedaFactura === 'USD' ? round2(subLinea * tasaActiva) : round2(subLinea / tasaActiva);
 
                                         return (
                                             <tr key={index} style={{ borderBottom: '1px solid #e2e8f0' }}>
@@ -863,6 +1096,7 @@ return (
                                                     <strong>{p?.nombreMostrar}</strong>
                                                     <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
                                                         Cód: {p?.codigoProdOriginal} · IVA: {p?.porcentajeIva || 0}%
+                                                        {det.subtotalLineaExacto != null && <span style={{ marginLeft: '6px', color: '#2563eb' }}>· Total exacto</span>}
                                                     </div>
                                                 </td>
                                                 <td style={{ padding: '6px' }}>
@@ -884,7 +1118,7 @@ return (
                                                     />
                                                 </td>
                                                 <td style={{ textAlign: 'right', paddingRight: '10px', color: '#0f766e', fontWeight: 'bold' }}>
-                                                    {monedaContraparte === 'USD' ? `$${fmt2(unitEquiv)}` : `${fmt2(unitEquiv)} Bs`}
+                                                    {monedaContraparte === 'USD' ? `$${fmt4(unitEquiv)}` : `${fmt2(unitEquiv)} Bs`}
                                                 </td>
                                                 <td style={{ textAlign: 'right', paddingRight: '10px', fontWeight: 'bold' }}>
                                                     {fmt2(subLinea)}
@@ -925,12 +1159,12 @@ return (
                     <div style={{ flex: '1 1 310px', background: '#f8fafc', padding: '18px', borderRadius: '12px', border: '1px solid #cbd5e1', position: 'sticky', top: '16px' }}>
                         <h4 style={{ marginTop: 0, marginBottom: '12px', color: '#0f172a' }}>💱 Moneda y Tasa Fiscal</h4>
 
-                        {/* Selector visual tipo Switch USD / BS */}
+                        {/* Selector visual tipo Switch BS / USD */}
                         <label style={{ fontSize: '0.78rem', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>Moneda de la Factura</label>
                         <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
                             {[
-                                { id: 'USD', label: '🇺🇸 Dólares (USD)' },
-                                { id: 'BS', label: '🇻🇪 Bolívares (Bs.)' }
+                                { id: 'BS', label: '🇻🇪 Bolívares (Bs.)' },
+                                { id: 'USD', label: '🇺🇸 Dólares (USD)' }
                             ].map(m => (
                                 <button
                                     key={m.id}
@@ -948,30 +1182,67 @@ return (
                             ))}
                         </div>
 
-                        <label style={{ fontSize: '0.78rem', fontWeight: 'bold', display: 'block', marginBottom: '5px' }}>Tasa de Cambio Oficial (BCV)</label>
-                        <select
-                            value={tasaCompra}
-                            onChange={(e) => setTasaCompra(num(e.target.value))}
-                            style={{
-                                width: '100%', padding: '9px', marginBottom: '8px', fontWeight: 'bold',
-                                border: '2px solid #2563eb', borderRadius: '6px', backgroundColor: '#eff6ff'
-                            }}
-                        >
-                            <option value={0}>-- Seleccione tasa --</option>
-                            {tasasReferencia.map((t, idx) => (
-                                <option key={idx} value={t.tasa}>
-                                    {t.nombreTasa || t.nombre} — {fmt2(t.tasa)} Bs/$
-                                </option>
-                            ))}
-                        </select>
-                        <input
-                            type="number"
-                            step="0.01"
-                            value={tasaCompra}
-                            onChange={(e) => setTasaCompra(num(e.target.value))}
-                            placeholder="O ingrese tasa manual..."
-                            style={{ width: '100%', padding: '7px', marginBottom: '14px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
-                        />
+                        <div style={{ backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '10px', marginBottom: '14px' }}>
+                            <label style={{ fontSize: '0.78rem', fontWeight: 'bold', display: 'block', marginBottom: '5px', color: '#1e3a8a' }}>
+                                Tasa BCV de la Fecha de Emisión ({fmtFechaDDMMYYYY(compra.fechaEmision)})
+                            </label>
+                            <input
+                                type="number"
+                                step="0.0001"
+                                min="0.0001"
+                                value={tasaCompra}
+                                onChange={(e) => setTasaCompra(e.target.value)}
+                                placeholder="0.0000"
+                                style={{
+                                    width: '100%', padding: '8px 10px', fontWeight: 'bold', fontSize: '0.95rem',
+                                    borderRadius: '6px', border: '2px solid #2563eb', backgroundColor: '#fff', boxSizing: 'border-box'
+                                }}
+                            />
+                            <div style={{ marginTop: '6px', fontSize: '0.76rem' }}>
+                                {cargandoTasaBcv ? (
+                                    <span style={{ color: '#475569', fontWeight: 600 }}>
+                                        ⏳ Buscando tasa BCV del {fmtFechaDDMMYYYY(compra.fechaEmision)}…
+                                    </span>
+                                ) : infoTasaBcv?.encontrada && infoTasaBcv?.esFechaExacta ? (
+                                    <div style={{ backgroundColor: '#dcfce7', color: '#166534', padding: '5px 8px', borderRadius: '5px', fontWeight: 700 }}>
+                                        ✅ BCV oficial del {fmtFechaDDMMYYYY(compra.fechaEmision)}: {fmt4(infoTasaBcv.valorTasa)} Bs./$
+                                    </div>
+                                ) : infoTasaBcv?.encontrada && !infoTasaBcv?.esFechaExacta ? (
+                                    <div style={{ backgroundColor: '#fef3c7', color: '#92400e', padding: '6px 8px', borderRadius: '5px' }}>
+                                        <div style={{ fontWeight: 700 }}>
+                                            ⚠️ Sin tasa exacta para {fmtFechaDDMMYYYY(compra.fechaEmision)}; usando BCV previa ({fmtFechaDDMMYYYY(infoTasaBcv.fechaTasaAplicada)}: {fmt4(infoTasaBcv.valorTasa)} Bs./$)
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={importandoBcv}
+                                            onClick={() => importarBcvDeFechaEmision(compra.fechaEmision)}
+                                            style={{ marginTop: '5px', padding: '4px 8px', fontSize: '0.73rem', fontWeight: 700, backgroundColor: '#d97706', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+                                        >
+                                            {importandoBcv ? '⏳ Importando...' : '📥 Importar BCV de esta fecha'}
+                                        </button>
+                                    </div>
+                                ) : infoTasaBcv ? (
+                                    <div style={{ backgroundColor: '#fee2e2', color: '#991b1b', padding: '6px 8px', borderRadius: '5px' }}>
+                                        <div style={{ fontWeight: 700 }}>
+                                            ❌ Sin tasa BCV registrada para {fmtFechaDDMMYYYY(compra.fechaEmision)}
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={importandoBcv}
+                                            onClick={() => importarBcvDeFechaEmision(compra.fechaEmision)}
+                                            style={{ marginTop: '5px', padding: '4px 8px', fontSize: '0.73rem', fontWeight: 700, backgroundColor: '#dc2626', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+                                        >
+                                            {importandoBcv ? '⏳ Importando...' : '📥 Importar BCV de esta fecha'}
+                                        </button>
+                                    </div>
+                                ) : null}
+                                {avisoImportBcv && (
+                                    <div style={{ marginTop: '5px', fontSize: '0.74rem', color: '#334155', fontWeight: 600 }}>
+                                        {avisoImportBcv}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
 
                         <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '10px', marginBottom: '12px' }}>
                             <label style={{ fontSize: '0.78rem', fontWeight: 'bold', display: 'block', marginBottom: '4px' }}>Condición de Pago</label>
@@ -1059,22 +1330,28 @@ return (
 
                         {/* RESUMEN DUAL-CURRENCY */}
                         <div style={{ borderTop: '2px solid #cbd5e1', paddingTop: '10px', fontSize: '0.86rem' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                                <span>Exento:</span>
-                                <span>{fmt2(totales.exentoDoc)} {monedaFactura}</span>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                                <span>Base Imponible:</span>
-                                <span>{fmt2(totales.baseDoc)} {monedaFactura}</span>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                                <span>IVA Crédito Fiscal:</span>
-                                <span>{fmt2(totales.ivaDoc)} {monedaFactura}</span>
-                            </div>
+                            {[
+                                { label: 'Exento', val: totales.exentoDoc },
+                                { label: 'Base Imponible', val: totales.baseDoc },
+                                { label: 'IVA Crédito Fiscal', val: totales.ivaDoc }
+                            ].map((r) => (
+                                <div key={r.label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', gap: '8px' }}>
+                                    <span>{r.label}:</span>
+                                    <span>
+                                        {fmt2(r.val)} {monedaFactura}{' '}
+                                        <small style={{ color: '#64748b' }}>
+                                            ({monedaContraparte === 'USD' ? `$${fmt2(resumenUsdExacto(r.val))}` : `${fmt2(resumenBsExacto(r.val))} Bs.`})
+                                        </small>
+                                    </span>
+                                </div>
+                            ))}
                             {igtfDoc > 0 && (
-                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', color: '#b45309' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', color: '#b45309', gap: '8px' }}>
                                     <span>IGTF 3% (Gasto/Costo):</span>
-                                    <span>{fmt2(igtfDoc)} {monedaFactura}</span>
+                                    <span>
+                                        {fmt2(igtfDoc)} {monedaFactura}{' '}
+                                        <small>({monedaContraparte === 'USD' ? `$${fmt2(resumenUsdExacto(igtfDoc))}` : `${fmt2(resumenBsExacto(igtfDoc))} Bs.`})</small>
+                                    </span>
                                 </div>
                             )}
 
@@ -1083,12 +1360,12 @@ return (
                                     <span>TOTAL ({monedaFactura}):</span>
                                     <span>{fmt2(totalFacturaDoc)} {monedaFactura}</span>
                                 </div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '0.9rem', color: '#0f766e', marginTop: '4px' }}>
-                                    <span>EQUIVALENTE ({monedaContraparte}):</span>
-                                    <span>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '0.88rem', color: '#0f766e', marginTop: '4px', gap: '6px' }}>
+                                    <span>{monedaFactura === 'BS' ? `COSTO EQUIVALENTE (USD @ BCV ${fmtFechaDDMMYYYY(compra.fechaEmision)}):` : `EQUIVALENTE (Bs. @ BCV ${fmtFechaDDMMYYYY(compra.fechaEmision)}):`}</span>
+                                    <span style={{ whiteSpace: 'nowrap' }}>
                                         {monedaContraparte === 'USD'
-                                            ? `$${fmt2(convertirAUsd(totalFacturaDoc))} USD`
-                                            : `${fmt2(convertirABs(totalFacturaDoc))} Bs.`}
+                                            ? `$${fmt2(resumenUsdExacto(totalFacturaDoc))} USD`
+                                            : `${fmt2(resumenBsExacto(totalFacturaDoc))} Bs.`}
                                     </span>
                                 </div>
                             </div>
@@ -1101,7 +1378,12 @@ return (
                                     </div>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', marginTop: '3px' }}>
                                         <span>Neto a Pagar Proveedor:</span>
-                                        <span>{fmt2(netoAPagarProveedorDoc)} {monedaFactura}</span>
+                                        <span>
+                                            {fmt2(netoAPagarProveedorDoc)} {monedaFactura}{' '}
+                                            <small style={{ color: '#475569' }}>
+                                                ({monedaContraparte === 'USD' ? `$${fmt2(resumenUsdExacto(netoAPagarProveedorDoc))}` : `${fmt2(resumenBsExacto(netoAPagarProveedorDoc))} Bs.`})
+                                            </small>
+                                        </span>
                                     </div>
                                 </div>
                             )}
@@ -1111,7 +1393,7 @@ return (
             ) : (
                 <div className="confirmar-precios">
                     <div style={{ backgroundColor: '#fff7ed', padding: '12px', borderRadius: '6px', marginBottom: '15px', fontSize: '0.88rem', border: '1px solid #fed7aa' }}>
-                        ℹ️ La factura ya quedó contabilizada a tasa fiscal BCV. Aquí puedes ajustar los <strong>Precios de Venta (USD)</strong> tomando como piso el costo de reposición.
+                        ℹ️ <strong>Factura del {fmtFechaDDMMYYYY(compra.fechaEmision)} · Tasa BCV: {fmt4(tasaActiva)} Bs./$</strong> — La factura ya quedó contabilizada a tasa fiscal BCV. Aquí puedes ajustar los <strong>Precios de Venta (USD)</strong> tomando como piso el costo de reposición.
                     </div>
 
                     {propuestas.map((p, i) => {
@@ -1122,8 +1404,8 @@ return (
                                     <strong>{p.descripcion}</strong>
                                     <div style={{ textAlign: 'right', fontSize: '0.84rem' }}>
                                         <span style={{ color: '#64748b' }}>Factura: {fmt2(p.costoFacturaOriginal)} {p.monedaOriginal} · </span>
-                                        <span style={{ color: '#0f766e' }}>Contable BCV: ${fmt2(p.costoContableBcvUsd)} · </span>
-                                        <strong style={{ color: '#2563eb' }}>Base Reposición: ${fmt2(p.nuevoCostoBase)}</strong>
+                                        <span style={{ color: '#0f766e' }}>Contable BCV: ${fmt4(p.costoContableBcvUsd)} · </span>
+                                        <strong style={{ color: '#2563eb' }}>Base Reposición: ${fmt4(p.nuevoCostoBase)}</strong>
                                     </div>
                                 </div>
                                 <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
