@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
+import AuditoriaExpedienteCxc from './Clinica/AuditoriaExpedienteCxc';
 import {
     formatearDocumentoVisual,
     normalizarMayusculas,
@@ -60,6 +61,7 @@ const Clientes = () => {
     const empresaId = Number(empresaActiva?.id ?? 0);
     const tipoPerfil = empresaActiva?.tipoPerfil || 'CONTABLE';
     const esClinica = String(tipoPerfil).toUpperCase() === 'ERP_CLINICA';
+    const esOperativo = ['ERP_CLINICA', 'ERP_COMERCIAL'].includes(String(tipoPerfil).toUpperCase());
 
     const rolActual = empresaActiva?.rolEnEmpresa || user?.rol || '';
     const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(rolActual) || user?.rol === 'AdministradorSistema';
@@ -83,6 +85,7 @@ const Clientes = () => {
     });
     const [modalAuditoria, setModalAuditoria] = useState(false);
     const [auditorias, setAuditorias] = useState([]);
+    const [auditoriaFinancieraTarget, setAuditoriaFinancieraTarget] = useState(null);
 
     const [nuevoCliente, setNuevoCliente] = useState({ ...CLIENTE_VACIO });
 
@@ -479,6 +482,30 @@ const Clientes = () => {
                                                 }}
                                             >
                                                 EDITAR
+                                            </button>
+                                        )}
+                                        {esOperativo && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setAuditoriaFinancieraTarget({
+                                                    modo: (esClinica && c.historiaClinicaId) ? 'HISTORIA' : 'PAGADOR',
+                                                    historiaClinicaId: c.historiaClinicaId || null,
+                                                    clienteId: c.id,
+                                                    nombre: c.nombre
+                                                })}
+                                                style={{
+                                                    color: '#0f766e',
+                                                    background: '#ecfeff',
+                                                    border: '1px solid #99f6e4',
+                                                    padding: '5px 10px',
+                                                    borderRadius: '6px',
+                                                    fontWeight: 700,
+                                                    fontSize: '0.75rem',
+                                                    cursor: 'pointer'
+                                                }}
+                                                title="Auditar historia clínica, facturas y abonos"
+                                            >
+                                                📊 AUDITORÍA
                                             </button>
                                         )}
                                         {puedeCorregirHc && !esJuridico(c.rif) && !esClienteEventual(c.rif) && (
@@ -894,6 +921,48 @@ const Clientes = () => {
                                     )}
                                 </tbody>
                             </table>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* MODAL AUDITORÍA FINANCIERA HISTORIA CLÍNICA / PAGADOR */}
+            {esOperativo && auditoriaFinancieraTarget && (
+                <div className="modal-overlay" style={{ padding: '16px', zIndex: 1000 }}>
+                    <div
+                        className="modulo-container"
+                        style={{
+                            width: '1120px',
+                            maxWidth: '97vw',
+                            maxHeight: '92vh',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            padding: 0,
+                            borderRadius: '14px',
+                            overflow: 'hidden',
+                            boxShadow: '0 20px 45px rgba(15, 23, 42, 0.3)'
+                        }}
+                    >
+                        <div style={{ background: '#0f172a', padding: '14px 18px', color: '#fff', fontWeight: 700, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span>📊 Auditoría de {esClinica ? 'Historia Clínica / Pagador' : 'Cliente / Pagador'} — {auditoriaFinancieraTarget.nombre}</span>
+                            <button
+                                type="button"
+                                onClick={() => setAuditoriaFinancieraTarget(null)}
+                                style={{ background: 'transparent', border: 'none', color: '#cbd5e1', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}
+                            >
+                                ✕
+                            </button>
+                        </div>
+                        <div style={{ padding: '16px', overflowY: 'auto' }}>
+                            <AuditoriaExpedienteCxc
+                                empresaId={empresaId}
+                                API_URL={API_URL}
+                                getAuthHeaders={getAuthHeaders}
+                                tipoPerfil={tipoPerfil}
+                                modoInicial={auditoriaFinancieraTarget.modo}
+                                historiaClinicaIdInicial={auditoriaFinancieraTarget.historiaClinicaId}
+                                clienteIdInicial={auditoriaFinancieraTarget.clienteId}
+                            />
                         </div>
                     </div>
                 </div>

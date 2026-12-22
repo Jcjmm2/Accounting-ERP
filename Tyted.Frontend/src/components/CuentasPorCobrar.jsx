@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useCallback } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
+import AuditoriaExpedienteCxc from './Clinica/AuditoriaExpedienteCxc';
 import {
     badgeEstadoDigital,
     abrirPdfDigitalOficial,
@@ -12,7 +13,14 @@ import {
 const CuentasPorCobrar = () => {
     const { API_URL, tasa, empresaActiva, user } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 1);
+    const tipoPerfil = String(empresaActiva?.tipoPerfil || 'CONTABLE').toUpperCase();
+    const esClinica = tipoPerfil === 'ERP_CLINICA';
+    const esOperativo = tipoPerfil === 'ERP_CLINICA' || tipoPerfil === 'ERP_COMERCIAL';
     const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(empresaActiva?.rolEnEmpresa || user?.rol || '') || user?.rol === 'AdministradorSistema';
+    const [vistaTab, setVistaTab] = useState('cartera'); // 'cartera' | 'auditoria'
+    const [estadoFiltro, setEstadoFiltro] = useState('PENDIENTES'); // 'PENDIENTES' | 'PAGADAS' | 'TODAS'
+    const [auditoriaTarget, setAuditoriaTarget] = useState(null);
+    const [modalAbonos, setModalAbonos] = useState(null);
     const [notaCxcModal, setNotaCxcModal] = useState(null);
     const [cuentas, setCuentas] = useState([]);
     const [filtroCartera, setFiltroCartera] = useState(''); // '' | 'PACIENTE' | 'CASHEA' | 'REINTEGRO_RETENCION'
@@ -34,7 +42,7 @@ const CuentasPorCobrar = () => {
     const [porcentajeRetIva, setPorcentajeRetIva] = useState(75);
     const [montoRetIvaBs, setMontoRetIvaBs] = useState('');
 
-    const getAuthHeaders = (incluirJson = true) => {
+    const getAuthHeaders = useCallback((incluirJson = true) => {
         const token = localStorage.getItem("token");
         const headers = {
             'Authorization': `Bearer ${token}`
@@ -43,12 +51,16 @@ const CuentasPorCobrar = () => {
             headers['Content-Type'] = 'application/json';
         }
         return headers;
-    };
+    }, []);
+
+    useEffect(() => {
+        if (!esOperativo && vistaTab !== 'cartera') setVistaTab('cartera');
+    }, [esOperativo, vistaTab]);
 
     useEffect(() => {
         if (empresaId > 0) cargarCuentas();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [empresaId, filtroCartera]);
+    }, [empresaId, filtroCartera, estadoFiltro]);
 
     const cargarCuentasCajaBanco = async () => {
         try {
@@ -97,7 +109,8 @@ const cargarCuentas = async () => {
         try {
             setLoading(true);
             const qsCartera = filtroCartera ? `&tipoCartera=${filtroCartera}` : '';
-            const res = await fetch(`${API_URL}/Pagos/cxc/pendientes?empresaId=${empresaId}${qsCartera}`, {
+            const qsEstado = esOperativo ? `&estadoFiltro=${estadoFiltro}` : '';
+            const res = await fetch(`${API_URL}/Pagos/cxc/pendientes?empresaId=${empresaId}${qsCartera}${qsEstado}`, {
                 method: 'GET',
                 headers: getAuthHeaders(false) 
             });
@@ -226,10 +239,92 @@ const cargarCuentas = async () => {
         }
     };
 
+    const abrirHistorialAbonos = async (c) => {
+        setModalAbonos({ cuenta: c, abonos: [], cargando: true });
+        try {
+            const res = await fetch(`${API_URL}/Pagos/cxc/abonos/${c.id}?empresaId=${empresaId}`, {
+                headers: getAuthHeaders(false)
+            });
+            if (res.ok) {
+                const data = await res.json();
+                setModalAbonos({ cuenta: c, abonos: Array.isArray(data) ? data : (data?.$values || []), cargando: false });
+            } else {
+                setModalAbonos({ cuenta: c, abonos: [], cargando: false });
+            }
+        } catch {
+            setModalAbonos({ cuenta: c, abonos: [], cargando: false });
+        }
+    };
+
+    const abrirAuditoriaDesdeFila = (c) => {
+        if (esClinica && c.historiaClinicaId) {
+            setAuditoriaTarget({
+                modo: 'HISTORIA',
+                historiaClinicaId: c.historiaClinicaId,
+                clienteId: c.pacienteId || c.clienteDeudorId || c.cliente?.id || null
+            });
+        } else {
+            setAuditoriaTarget({
+                modo: 'PAGADOR',
+                historiaClinicaId: null,
+                clienteId: c.clienteDeudorId || c.cliente?.id || null
+            });
+        }
+        setVistaTab('auditoria');
+    };
+
     return (
         <div className="modulo-container">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                 <h2>Cuentas por Cobrar (Clientes y Cashea)</h2>
+                {esOperativo && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <button
+                            type="button"
+                            onClick={() => setVistaTab('cartera')}
+                            className={vistaTab === 'cartera' ? 'btn-primary' : 'btn-secondary'}
+                            style={{ padding: '7px 12px', fontSize: '0.84rem' }}
+                        >
+                            📋 Cartera CxC
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setVistaTab('auditoria')}
+                            className={vistaTab === 'auditoria' ? 'btn-primary' : 'btn-secondary'}
+                            style={{ padding: '7px 12px', fontSize: '0.84rem', background: vistaTab === 'auditoria' ? '#0f766e' : undefined }}
+                        >
+                            🔍 {esClinica ? 'Auditoría Historia Clínica / Pagador' : 'Auditoría Cliente / Estado de Cuenta'}
+                        </button>
+                    </div>
+                )}
+            </div>
+
+            {esOperativo && vistaTab === 'auditoria' ? (
+                <AuditoriaExpedienteCxc
+                    empresaId={empresaId}
+                    API_URL={API_URL}
+                    getAuthHeaders={getAuthHeaders}
+                    tipoPerfil={tipoPerfil}
+                    modoInicial={auditoriaTarget?.modo || null}
+                    historiaClinicaIdInicial={auditoriaTarget?.historiaClinicaId || null}
+                    clienteIdInicial={auditoriaTarget?.clienteId || null}
+                />
+            ) : (
+            <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '10px' }}>
+                {esOperativo ? (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {[
+                            ['PENDIENTES', '⏳ Pendientes'],
+                            ['PAGADAS', '✅ Pagadas'],
+                            ['TODAS', '📋 Todas']
+                        ].map(([val, lbl]) => (
+                            <button key={val} onClick={() => setEstadoFiltro(val)} className={estadoFiltro === val ? 'btn-primary' : 'btn-secondary'} style={{ padding: '5px 10px', fontSize: '0.78rem' }}>
+                                {lbl}
+                            </button>
+                        ))}
+                    </div>
+                ) : <div />}
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                     {[
                         ['', 'Todas'],
@@ -260,7 +355,7 @@ const cargarCuentas = async () => {
                     </thead>
                     <tbody>
                         {cuentas.length === 0 ? (
-                            <tr><td colSpan="7" style={{ textAlign: 'center' }}>No hay deudas pendientes</td></tr>
+                            <tr><td colSpan="7" style={{ textAlign: 'center' }}>No hay cuentas para este filtro</td></tr>
                         ) : cuentas.map(c => (
                             <tr key={c.id}>
                                 <td>
@@ -270,10 +365,17 @@ const cargarCuentas = async () => {
                                             {c.tipoCartera}
                                         </span>
                                     )}
+                                    {c.estado === 'Pagada' && (
+                                        <span style={{ marginLeft: '6px', padding: '2px 6px', borderRadius: '4px', fontSize: '0.7rem', fontWeight: 'bold', background: '#dcfce7', color: '#166534' }}>
+                                            PAGADA
+                                        </span>
+                                    )}
                                     <br />
                                     <small style={{ color: '#64748b' }}>{c.cliente?.rif}</small>
-                                    {c.tipoCartera === 'CASHEA' && c.pacienteNombre && (
-                                        <div style={{ fontSize: '0.74rem', color: '#475569' }}>Paciente: {c.pacienteNombre}</div>
+                                    {c.pacienteNombre && (c.tipoCartera === 'CASHEA' || c.numeroHistoriaClinica || c.pacienteNombre !== c.cliente?.nombre) && (
+                                        <div style={{ fontSize: '0.74rem', color: '#0f766e', fontWeight: 600 }}>
+                                            Paciente: {c.pacienteNombre} {c.numeroHistoriaClinica ? `(${c.numeroHistoriaClinica})` : ''}
+                                        </div>
                                     )}
                                 </td>
                                 <td>
@@ -291,21 +393,48 @@ const cargarCuentas = async () => {
                                     {Number(c.tasaOrigenBCV) > 0 && <div style={{ fontSize: '0.72rem', color: '#64748b' }}>T0 BCV: {Number(c.tasaOrigenBCV).toFixed(4)}</div>}
                                 </td>
                                 <td>{new Date(c.fechaVencimiento).toLocaleDateString()}</td>
-                                <td>${c.totalOriginalUSD.toFixed(2)}</td>
-                                <td style={{ color: '#ef4444', fontWeight: 'bold' }}>
+                                <td>
+                                    ${c.totalOriginalUSD.toFixed(2)}
+                                    {Number(c.totalAbonadoUSD) > 0.005 && (
+                                        <div style={{ fontSize: '0.72rem', color: '#15803d' }}>Abonado: ${Number(c.totalAbonadoUSD).toFixed(2)}</div>
+                                    )}
+                                </td>
+                                <td style={{ color: c.saldoRestanteUSD > 0.005 ? '#ef4444' : '#16a34a', fontWeight: 'bold' }}>
                                     ${c.saldoRestanteUSD.toFixed(2)}
                                 </td>
                                 <td style={{ color: '#2563eb' }}>
                                     {(c.saldoRestanteUSD * tasa).toLocaleString('es-VE')} Bs
                                 </td>
                                 <td style={{ whiteSpace: 'nowrap' }}>
-                                    <button 
-                                        onClick={() => setSeleccionada(c)}
-                                        className="btn-primary"
-                                        style={{ padding: '5px 10px', fontSize: '0.8rem', marginRight: '4px' }}
-                                    >
-                                        💸 Abonar
-                                    </button>
+                                    {c.saldoRestanteUSD > 0.005 && (
+                                        <button 
+                                            onClick={() => setSeleccionada(c)}
+                                            className="btn-primary"
+                                            style={{ padding: '5px 10px', fontSize: '0.8rem', marginRight: '4px' }}
+                                        >
+                                            💸 Abonar
+                                        </button>
+                                    )}
+                                    {esOperativo && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={() => abrirHistorialAbonos(c)}
+                                                style={{ background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '5px 8px', fontSize: '0.76rem', cursor: 'pointer', marginRight: '4px', fontWeight: 700 }}
+                                                title="Ver historial de abonos recibidos"
+                                            >
+                                                📜 Abonos ({c.cantidadAbonos || 0})
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => abrirAuditoriaDesdeFila(c)}
+                                                style={{ background: '#ecfeff', color: '#0f766e', border: '1px solid #99f6e4', borderRadius: '6px', padding: '5px 8px', fontSize: '0.76rem', cursor: 'pointer', marginRight: '4px', fontWeight: 700 }}
+                                                title="Abrir auditoría completa de esta historia / pagador"
+                                            >
+                                                🔍 Auditar
+                                            </button>
+                                        </>
+                                    )}
                                     {c.ventaId && (
                                         <>
                                             <button
@@ -559,6 +688,55 @@ const cargarCuentas = async () => {
                 </div>
             )}
 
+            {modalAbonos && (
+                <div style={{
+                    position: 'fixed', top: 0, left: 0, width: '100%', height: '100%',
+                    background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000
+                }}>
+                    <div className="modulo-container" style={{ width: '760px', maxWidth: '96vw', maxHeight: '88vh', overflowY: 'auto' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                            <h3 style={{ margin: 0 }}>
+                                📜 Historial de Abonos — Fact. {modalAbonos.cuenta.numeroFactura || `#${modalAbonos.cuenta.id}`}
+                            </h3>
+                            <button type="button" onClick={() => setModalAbonos(null)} style={{ background: 'transparent', border: 'none', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}>✕</button>
+                        </div>
+                        <p style={{ fontSize: '0.85rem', color: '#475569', marginTop: 0 }}>
+                            Pagador: <b>{modalAbonos.cuenta.cliente?.nombre}</b> · Total: <b>${modalAbonos.cuenta.totalOriginalUSD.toFixed(2)}</b> · Saldo: <b>${modalAbonos.cuenta.saldoRestanteUSD.toFixed(2)}</b>
+                        </p>
+                        {modalAbonos.cargando ? <p>Cargando abonos...</p> : (
+                            <table style={{ marginTop: 0, fontSize: '0.82rem' }}>
+                                <thead>
+                                    <tr>
+                                        <th>Fecha</th>
+                                        <th>Método / Banco</th>
+                                        <th>Referencia</th>
+                                        <th style={{ textAlign: 'right' }}>Monto ($)</th>
+                                        <th style={{ textAlign: 'right' }}>Monto (Bs.)</th>
+                                        <th>Retención IVA</th>
+                                        <th>Usuario / Asiento</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {modalAbonos.abonos.length === 0 ? (
+                                        <tr><td colSpan={7} style={{ textAlign: 'center', padding: '18px' }}>Sin abonos registrados en esta CxC.</td></tr>
+                                    ) : modalAbonos.abonos.map((a) => (
+                                        <tr key={a.id}>
+                                            <td>{new Date(a.fechaAbono).toLocaleString('es-VE')}</td>
+                                            <td>{a.metodoPago}{a.bancoNombre ? ` · ${a.bancoNombre}` : ''}</td>
+                                            <td style={{ fontFamily: 'monospace' }}>{a.referencia || '—'}</td>
+                                            <td style={{ textAlign: 'right', fontWeight: 700 }}>${Number(a.montoAbonadoMonedaBase || 0).toFixed(2)}</td>
+                                            <td style={{ textAlign: 'right' }}>{Number(a.montoAbonadoBs || 0).toLocaleString('es-VE', { minimumFractionDigits: 2 })} Bs.</td>
+                                            <td>{a.tieneRetencionIva ? `${a.numeroComprobanteRetencion} (${Number(a.montoRetencionIvaBs || 0).toFixed(2)} Bs.)` : '—'}</td>
+                                            <td>{a.usuario || '—'}{a.asientoContableId ? ` · Asiento #${a.asientoContableId}` : ''}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        )}
+                    </div>
+                </div>
+            )}
+
             {notaCxcModal && (
                 <ModalNotasYAnulacion
                     abierto={Boolean(notaCxcModal)}
@@ -577,6 +755,8 @@ const cargarCuentas = async () => {
                         await cargarCuentas();
                     }}
                 />
+            )}
+            </>
             )}
         </div>
     );
