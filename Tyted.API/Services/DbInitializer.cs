@@ -270,6 +270,16 @@ namespace Tyted.API.Services
                     ALTER TABLE "AjustesHonorariosMedicos" ALTER COLUMN "Estado" TYPE character varying(30);
                 EXCEPTION WHEN others THEN NULL;
                 END $$;
+                ALTER TABLE "AbonosCXC" ADD COLUMN IF NOT EXISTS "EmpresaId" integer NULL;
+                ALTER TABLE "AbonosCXC" ADD COLUMN IF NOT EXISTS "TasaDeCambio" numeric(18,4) NULL;
+                ALTER TABLE "AbonosCXC" ADD COLUMN IF NOT EXISTS "MontoAbonadoBs" numeric(18,4) NULL;
+                ALTER TABLE "AbonosCXC" ADD COLUMN IF NOT EXISTS "CuentaContableId" integer NULL;
+                ALTER TABLE "AbonosCXC" ADD COLUMN IF NOT EXISTS "Usuario" character varying(100) NULL;
+                ALTER TABLE "AbonosCXC" ADD COLUMN IF NOT EXISTS "AsientoContableId" integer NULL;
+                ALTER TABLE "RetencionesIvaRecibidas" ADD COLUMN IF NOT EXISTS "SincronizadoImprentaDigital" boolean NOT NULL DEFAULT FALSE;
+                ALTER TABLE "RetencionesIvaRecibidas" ADD COLUMN IF NOT EXISTS "EstadoImprentaDigital" character varying(30) NULL;
+                ALTER TABLE "RetencionesIvaRecibidas" ADD COLUMN IF NOT EXISTS "MensajeImprentaDigital" character varying(500) NULL;
+                ALTER TABLE "RetencionesIvaRecibidas" ADD COLUMN IF NOT EXISTS "FechaSincronizacionDigitalUtc" timestamp without time zone NULL;
                 """;
             context.Database.ExecuteSqlRaw(ddl);
         }
