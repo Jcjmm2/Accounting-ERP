@@ -1,7 +1,11 @@
-import React, { useState, useEffect, useContext, useCallback } from 'react';
+import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
 import { ConfigContext } from '../Context/ConfigContext';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
 import AuditoriaExpedienteCxc from './Clinica/AuditoriaExpedienteCxc';
+import { imprimirHtmlEnIframe } from '../Utils/impresionClinica';
 import {
     badgeEstadoDigital,
     abrirPdfDigitalOficial,
@@ -9,6 +13,15 @@ import {
     enviarCorreoDigital,
     rastrearCorreoDigital
 } from '../Utils/posCore';
+
+const escHtml = (str) => String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+const fmtUsd = (n) => `$${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const fmtBs = (n) => `${Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.`;
 
 const CuentasPorCobrar = () => {
     const { API_URL, tasa, empresaActiva, user } = useContext(ConfigContext);
@@ -24,6 +37,7 @@ const CuentasPorCobrar = () => {
     const [notaCxcModal, setNotaCxcModal] = useState(null);
     const [cuentas, setCuentas] = useState([]);
     const [filtroCartera, setFiltroCartera] = useState(''); // '' | 'PACIENTE' | 'CASHEA' | 'REINTEGRO_RETENCION'
+    const [busquedaCartera, setBusquedaCartera] = useState('');
     const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
     const [cuentaContableId, setCuentaContableId] = useState('');
@@ -257,6 +271,8 @@ const cargarCuentas = async () => {
     };
 
     const abrirAuditoriaDesdeFila = (c) => {
+        setSeleccionada(null);
+        setModalAbonos(null);
         if (esClinica && c.historiaClinicaId) {
             setAuditoriaTarget({
                 modo: 'HISTORIA',
@@ -271,6 +287,231 @@ const cargarCuentas = async () => {
             });
         }
         setVistaTab('auditoria');
+    };
+
+    const cuentasFiltradas = useMemo(() => {
+        const q = busquedaCartera.trim().toUpperCase();
+        if (!q) return cuentas;
+        return cuentas.filter((c) => {
+            const campos = [
+                c.cliente?.nombre,
+                c.cliente?.rif,
+                c.pacienteNombre,
+                c.numeroHistoriaClinica,
+                c.numeroFactura,
+                c.numeroControl,
+                c.numeroOrdenCashea
+            ];
+            return campos.some((val) => String(val || '').toUpperCase().includes(q));
+        });
+    }, [cuentas, busquedaCartera]);
+
+    const totalesCartera = useMemo(() => {
+        const tasaNum = Number(tasa) > 0 ? Number(tasa) : 1;
+        return cuentasFiltradas.reduce((acc, c) => {
+            const orig = Number(c.totalOriginalUSD || 0);
+            const saldo = Number(c.saldoRestanteUSD || 0);
+            const abonado = Number(c.totalAbonadoUSD ?? Math.max(0, orig - saldo));
+            acc.cantidad += 1;
+            acc.totalOriginalUSD += orig;
+            acc.totalAbonadoUSD += abonado;
+            acc.saldoPendienteUSD += saldo;
+            acc.saldoPendienteBs += saldo * tasaNum;
+            return acc;
+        }, { cantidad: 0, totalOriginalUSD: 0, totalAbonadoUSD: 0, saldoPendienteUSD: 0, saldoPendienteBs: 0 });
+    }, [cuentasFiltradas, tasa]);
+
+    const tituloReporteCartera = useMemo(() => {
+        const prefijo = estadoFiltro === 'PAGADAS'
+            ? 'REPORTE DE CUENTAS POR COBRAR COBRADAS (PAGADAS)'
+            : estadoFiltro === 'TODAS'
+                ? 'REPORTE GENERAL DE CUENTAS POR COBRAR (PENDIENTES Y COBRADAS)'
+                : 'REPORTE DE CUENTAS POR COBRAR PENDIENTES';
+        return filtroCartera ? `${prefijo} — CARTERA: ${filtroCartera}` : prefijo;
+    }, [estadoFiltro, filtroCartera]);
+
+    const exportarCarteraExcel = () => {
+        if (!cuentasFiltradas.length) {
+            alert('No hay cuentas en el filtro actual para exportar.');
+            return;
+        }
+        const tasaNum = Number(tasa) > 0 ? Number(tasa) : 1;
+        const filas = cuentasFiltradas.map((c) => {
+            const orig = Number(c.totalOriginalUSD || 0);
+            const saldo = Number(c.saldoRestanteUSD || 0);
+            const abonado = Number(c.totalAbonadoUSD ?? Math.max(0, orig - saldo));
+            return {
+                DeudorPagador: c.cliente?.nombre || 'Deudor',
+                RifCedula: c.cliente?.rif || '',
+                Cartera: c.tipoCartera || 'PACIENTE',
+                Paciente: c.pacienteNombre || '',
+                HistoriaClinica: c.numeroHistoriaClinica || '',
+                Factura: c.numeroFactura || (c.ventaId ? `#${c.ventaId}` : ''),
+                Control: c.numeroControl || '',
+                OrdenCashea: c.numeroOrdenCashea || '',
+                FechaEmision: c.fechaEmision ? new Date(c.fechaEmision).toLocaleDateString('es-VE') : '',
+                Vencimiento: c.fechaVencimiento ? new Date(c.fechaVencimiento).toLocaleDateString('es-VE') : '',
+                Estado: c.estado || (saldo <= 0.005 ? 'Pagada' : 'Pendiente'),
+                TotalOriginalUSD: Number(orig.toFixed(2)),
+                TotalAbonadoUSD: Number(abonado.toFixed(2)),
+                SaldoPendienteUSD: Number(saldo.toFixed(2)),
+                SaldoPendienteBs: Number((saldo * tasaNum).toFixed(2)),
+                CantidadAbonos: Number(c.cantidadAbonos || 0)
+            };
+        });
+        const resumen = [
+            { Concepto: 'Empresa', Valor: empresaActiva?.razonSocial || empresaActiva?.nombre || '' },
+            { Concepto: 'RIF', Valor: empresaActiva?.rif || '' },
+            { Concepto: 'Reporte', Valor: tituloReporteCartera },
+            { Concepto: 'Tasa BCV Referencia', Valor: tasaNum },
+            { Concepto: 'Cantidad de Cuentas', Valor: totalesCartera.cantidad },
+            { Concepto: 'Total Original ($)', Valor: Number(totalesCartera.totalOriginalUSD.toFixed(2)) },
+            { Concepto: 'Total Abonado ($)', Valor: Number(totalesCartera.totalAbonadoUSD.toFixed(2)) },
+            { Concepto: 'Saldo Pendiente ($)', Valor: Number(totalesCartera.saldoPendienteUSD.toFixed(2)) },
+            { Concepto: 'Saldo Pendiente (Bs.)', Valor: Number(totalesCartera.saldoPendienteBs.toFixed(2)) }
+        ];
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas), 'Cuentas_Por_Cobrar');
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumen), 'Resumen');
+        const hoy = new Date().toISOString().slice(0, 10);
+        XLSX.writeFile(wb, `CxC_${estadoFiltro}_${hoy}.xlsx`);
+    };
+
+    const exportarCarteraPdf = () => {
+        if (!cuentasFiltradas.length) {
+            alert('No hay cuentas en el filtro actual para exportar.');
+            return;
+        }
+        const tasaNum = Number(tasa) > 0 ? Number(tasa) : 1;
+        const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'letter' });
+        doc.setFontSize(13);
+        doc.setFont('helvetica', 'bold');
+        doc.text(`${empresaActiva?.razonSocial || empresaActiva?.nombre || 'Empresa'} (${empresaActiva?.rif || ''})`, 36, 34);
+        doc.setFontSize(10.5);
+        doc.text(tituloReporteCartera, 36, 52);
+        doc.setFontSize(8.5);
+        doc.setFont('helvetica', 'normal');
+        doc.text(`Emitido: ${new Date().toLocaleString('es-VE')}  |  Tasa Ref: ${tasaNum.toFixed(4)} Bs./$  |  Cuentas: ${totalesCartera.cantidad}`, 36, 67);
+
+        autoTable(doc, {
+            startY: 78,
+            head: [['Deudor / Pagador', 'Paciente / HC', 'Factura / Ctrl', 'Vencimiento', 'Estado', 'Total ($)', 'Abonado ($)', 'Pendiente ($)', 'Pendiente (Bs.)']],
+            body: cuentasFiltradas.map((c) => {
+                const orig = Number(c.totalOriginalUSD || 0);
+                const saldo = Number(c.saldoRestanteUSD || 0);
+                const abonado = Number(c.totalAbonadoUSD ?? Math.max(0, orig - saldo));
+                return [
+                    `${c.cliente?.nombre || 'Deudor'}\n${c.cliente?.rif || ''} (${c.tipoCartera || 'PACIENTE'})`,
+                    `${c.pacienteNombre || '—'}${c.numeroHistoriaClinica ? `\n${c.numeroHistoriaClinica}` : ''}`,
+                    `${c.numeroFactura ? `Fact. ${c.numeroFactura}` : `#${c.ventaId || c.id}`}${c.numeroControl ? `\nCtrl: ${c.numeroControl}` : ''}`,
+                    c.fechaVencimiento ? new Date(c.fechaVencimiento).toLocaleDateString('es-VE') : '—',
+                    c.estado || (saldo <= 0.005 ? 'Pagada' : 'Pendiente'),
+                    fmtUsd(orig),
+                    fmtUsd(abonado),
+                    fmtUsd(saldo),
+                    fmtBs(saldo * tasaNum)
+                ];
+            }),
+            foot: [[
+                'TOTALES', '', '', '', `${totalesCartera.cantidad} reg.`,
+                fmtUsd(totalesCartera.totalOriginalUSD),
+                fmtUsd(totalesCartera.totalAbonadoUSD),
+                fmtUsd(totalesCartera.saldoPendienteUSD),
+                fmtBs(totalesCartera.saldoPendienteBs)
+            ]],
+            styles: { fontSize: 7.5, cellPadding: 3 },
+            headStyles: { fillColor: [30, 41, 59] },
+            footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
+        });
+
+        const hoy = new Date().toISOString().slice(0, 10);
+        doc.save(`CxC_${estadoFiltro}_${hoy}.pdf`);
+    };
+
+    const imprimirCarteraHtml = () => {
+        if (!cuentasFiltradas.length) {
+            alert('No hay cuentas en el filtro actual para imprimir.');
+            return;
+        }
+        const tasaNum = Number(tasa) > 0 ? Number(tasa) : 1;
+        const rowsHtml = cuentasFiltradas.map((c) => {
+            const orig = Number(c.totalOriginalUSD || 0);
+            const saldo = Number(c.saldoRestanteUSD || 0);
+            const abonado = Number(c.totalAbonadoUSD ?? Math.max(0, orig - saldo));
+            const estadoTxt = c.estado || (saldo <= 0.005 ? 'Pagada' : 'Pendiente');
+            return `<tr>
+                <td><b>${escHtml(c.cliente?.nombre || 'Deudor')}</b><br><small>${escHtml(c.cliente?.rif || '')} · ${escHtml(c.tipoCartera || 'PACIENTE')}</small></td>
+                <td>${escHtml(c.pacienteNombre || '—')}${c.numeroHistoriaClinica ? `<br><small>${escHtml(c.numeroHistoriaClinica)}</small>` : ''}</td>
+                <td>${escHtml(c.numeroFactura ? `Fact. ${c.numeroFactura}` : `#${c.ventaId || c.id}`)}${c.numeroControl ? `<br><small>Ctrl: ${escHtml(c.numeroControl)}</small>` : ''}</td>
+                <td>${c.fechaVencimiento ? new Date(c.fechaVencimiento).toLocaleDateString('es-VE') : '—'}</td>
+                <td>${escHtml(estadoTxt)}</td>
+                <td style="text-align:right">${fmtUsd(orig)}</td>
+                <td style="text-align:right;color:#15803d">${fmtUsd(abonado)}</td>
+                <td style="text-align:right;font-weight:bold;color:${saldo > 0.005 ? '#b91c1c' : '#15803d'}">${fmtUsd(saldo)}</td>
+                <td style="text-align:right">${fmtBs(saldo * tasaNum)}</td>
+            </tr>`;
+        }).join('');
+
+        const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escHtml(tituloReporteCartera)}</title>
+        <style>
+            @page { size: letter landscape; margin: 10mm; }
+            body { font-family: Arial, sans-serif; font-size: 10.5px; color: #0f172a; margin: 0; }
+            .hdr { border-bottom: 2px solid #1e293b; padding-bottom: 6px; margin-bottom: 10px; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid #cbd5e1; padding: 4px 6px; vertical-align: top; }
+            th { background: #1e293b; color: #fff; text-align: left; }
+            tfoot td { background: #f1f5f9; font-weight: bold; }
+        </style></head><body>
+            <div class="hdr">
+                <div style="font-weight:bold;">${escHtml(empresaActiva?.razonSocial || empresaActiva?.nombre || '')} · RIF: ${escHtml(empresaActiva?.rif || '')}</div>
+                <h2 style="margin:4px 0;">${escHtml(tituloReporteCartera)}</h2>
+                <div>Impreso: ${new Date().toLocaleString('es-VE')} · Tasa Ref: ${tasaNum.toFixed(4)} Bs./$ · Total Registros: ${totalesCartera.cantidad}</div>
+            </div>
+            <table>
+                <thead><tr><th>Deudor / Pagador</th><th>Paciente / HC</th><th>Documento</th><th>Vencimiento</th><th>Estado</th><th style="text-align:right">Total ($)</th><th style="text-align:right">Abonado ($)</th><th style="text-align:right">Pendiente ($)</th><th style="text-align:right">Pendiente (Bs.)</th></tr></thead>
+                <tbody>${rowsHtml}</tbody>
+                <tfoot><tr>
+                    <td colspan="5">TOTALES (${totalesCartera.cantidad} cuentas)</td>
+                    <td style="text-align:right">${fmtUsd(totalesCartera.totalOriginalUSD)}</td>
+                    <td style="text-align:right">${fmtUsd(totalesCartera.totalAbonadoUSD)}</td>
+                    <td style="text-align:right">${fmtUsd(totalesCartera.saldoPendienteUSD)}</td>
+                    <td style="text-align:right">${fmtBs(totalesCartera.saldoPendienteBs)}</td>
+                </tr></tfoot>
+            </table>
+        </body></html>`;
+        imprimirHtmlEnIframe(html);
+    };
+
+    const imprimirAbonosModal = () => {
+        if (!modalAbonos) return;
+        const c = modalAbonos.cuenta;
+        const rowsHtml = (modalAbonos.abonos || []).map((a) => `<tr>
+            <td>${new Date(a.fechaAbono).toLocaleString('es-VE')}</td>
+            <td>${escHtml(a.metodoPago)}${a.bancoNombre ? ` · ${escHtml(a.bancoNombre)}` : ''}</td>
+            <td>${escHtml(a.referencia || '—')}</td>
+            <td style="text-align:right;font-weight:bold">${fmtUsd(a.montoAbonadoMonedaBase)}</td>
+            <td style="text-align:right">${fmtBs(a.montoAbonadoBs)}</td>
+            <td>${a.tieneRetencionIva ? `${escHtml(a.numeroComprobanteRetencion)} (${fmtBs(a.montoRetencionIvaBs)})` : '—'}</td>
+            <td>${escHtml(a.usuario || '—')}${a.asientoContableId ? ` · Asiento #${a.asientoContableId}` : ''}</td>
+        </tr>`).join('');
+
+        const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Abonos Fact. ${escHtml(c.numeroFactura || c.id)}</title>
+        <style>
+            @page { size: letter portrait; margin: 12mm; }
+            body { font-family: Arial, sans-serif; font-size: 11px; color: #0f172a; }
+            table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+            th, td { border: 1px solid #cbd5e1; padding: 5px 6px; }
+            th { background: #1e293b; color: #fff; text-align: left; }
+        </style></head><body>
+            <h3>HISTORIAL DE ABONOS — FACTURA ${escHtml(c.numeroFactura || `#${c.id}`)}</h3>
+            <div><b>Empresa:</b> ${escHtml(empresaActiva?.razonSocial || empresaActiva?.nombre || '')} · <b>Pagador:</b> ${escHtml(c.cliente?.nombre || '')} (${escHtml(c.cliente?.rif || '')})</div>
+            <div><b>Total Factura/CxC:</b> ${fmtUsd(c.totalOriginalUSD)} · <b>Saldo Pendiente:</b> ${fmtUsd(c.saldoRestanteUSD)} · <b>Impreso:</b> ${new Date().toLocaleString('es-VE')}</div>
+            <table>
+                <thead><tr><th>Fecha</th><th>Método / Banco</th><th>Referencia</th><th style="text-align:right">Monto ($)</th><th style="text-align:right">Monto (Bs.)</th><th>Ret. IVA</th><th>Usuario / Asiento</th></tr></thead>
+                <tbody>${rowsHtml || '<tr><td colspan="7" style="text-align:center">Sin abonos registrados.</td></tr>'}</tbody>
+            </table>
+        </body></html>`;
+        imprimirHtmlEnIframe(html);
     };
 
     return (
@@ -289,7 +530,7 @@ const cargarCuentas = async () => {
                         </button>
                         <button
                             type="button"
-                            onClick={() => setVistaTab('auditoria')}
+                            onClick={() => { setAuditoriaTarget(null); setVistaTab('auditoria'); }}
                             className={vistaTab === 'auditoria' ? 'btn-primary' : 'btn-secondary'}
                             style={{ padding: '7px 12px', fontSize: '0.84rem', background: vistaTab === 'auditoria' ? '#0f766e' : undefined }}
                         >
@@ -316,7 +557,7 @@ const cargarCuentas = async () => {
                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                         {[
                             ['PENDIENTES', '⏳ Pendientes'],
-                            ['PAGADAS', '✅ Pagadas'],
+                            ['PAGADAS', '✅ Cobradas / Pagadas'],
                             ['TODAS', '📋 Todas']
                         ].map(([val, lbl]) => (
                             <button key={val} onClick={() => setEstadoFiltro(val)} className={estadoFiltro === val ? 'btn-primary' : 'btn-secondary'} style={{ padding: '5px 10px', fontSize: '0.78rem' }}>
@@ -340,8 +581,35 @@ const cargarCuentas = async () => {
                 </div>
             </div>
 
+            {/* Buscador rápido + Resumen + Botones Imprimir / PDF / Excel */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '12px', padding: '10px 12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 1 }}>
+                    <input
+                        type="text"
+                        value={busquedaCartera}
+                        onChange={(e) => setBusquedaCartera(e.target.value)}
+                        placeholder="Filtrar por Pagador, Paciente, HC, Factura o Control..."
+                        style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid #94a3b8', minWidth: '220px', flex: '1 1 220px', maxWidth: '340px' }}
+                    />
+                    <span style={{ fontSize: '0.8rem', color: '#334155' }}>
+                        <b>{totalesCartera.cantidad}</b> ctas · Total: <b>{fmtUsd(totalesCartera.totalOriginalUSD)}</b> · Abonado: <b style={{ color: '#15803d' }}>{fmtUsd(totalesCartera.totalAbonadoUSD)}</b> · Pendiente: <b style={{ color: totalesCartera.saldoPendienteUSD > 0.005 ? '#dc2626' : '#15803d' }}>{fmtUsd(totalesCartera.saldoPendienteUSD)}</b>
+                    </span>
+                </div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    <button type="button" onClick={imprimirCarteraHtml} style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 11px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}>
+                        🖨️ Imprimir
+                    </button>
+                    <button type="button" onClick={exportarCarteraPdf} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 11px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}>
+                        📄 PDF
+                    </button>
+                    <button type="button" onClick={exportarCarteraExcel} style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 11px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}>
+                        📊 Excel
+                    </button>
+                </div>
+            </div>
+
             {loading ? <p>Cargando deudas...</p> : (
-                <table style={{ marginTop: '20px' }}>
+                <table style={{ marginTop: '14px' }}>
                     <thead>
                         <tr>
                             <th>Deudor / Cartera</th>
@@ -354,9 +622,9 @@ const cargarCuentas = async () => {
                         </tr>
                     </thead>
                     <tbody>
-                        {cuentas.length === 0 ? (
+                        {cuentasFiltradas.length === 0 ? (
                             <tr><td colSpan="7" style={{ textAlign: 'center' }}>No hay cuentas para este filtro</td></tr>
-                        ) : cuentas.map(c => (
+                        ) : cuentasFiltradas.map(c => (
                             <tr key={c.id}>
                                 <td>
                                     <strong>{c.cliente?.nombre || 'Deudor'}</strong>
@@ -485,9 +753,38 @@ const cargarCuentas = async () => {
                     position: 'fixed', top: 0, left: 0, width: '100%', height: '100%',
                     background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000
                 }}>
-                    <div className="modulo-container" style={{ width: '480px', maxWidth: '95vw', maxHeight: '92vh', overflowY: 'auto' }}>
-                        <h3>Registrar Abono / Cobranza</h3>
-                        <p>Cliente: <strong>{seleccionada.cliente?.nombre}</strong></p>
+                    <div className="modulo-container" style={{ width: '520px', maxWidth: '95vw', maxHeight: '92vh', overflowY: 'auto' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                            <h3 style={{ margin: 0 }}>Registrar Abono / Cobranza</h3>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                {esOperativo && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const target = seleccionada;
+                                                setSeleccionada(null);
+                                                abrirHistorialAbonos(target);
+                                            }}
+                                            style={{ background: '#f1f5f9', color: '#0f172a', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '4px 8px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                                            title="Cambiar al historial de abonos de esta factura"
+                                        >
+                                            📜 Ver Abonos ({seleccionada.cantidadAbonos || 0})
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => abrirAuditoriaDesdeFila(seleccionada)}
+                                            style={{ background: '#ecfeff', color: '#0f766e', border: '1px solid #99f6e4', borderRadius: '6px', padding: '4px 8px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                                            title="Cambiar a auditoría completa"
+                                        >
+                                            🔍 Auditar
+                                        </button>
+                                    </>
+                                )}
+                                <button type="button" onClick={() => setSeleccionada(null)} style={{ background: 'transparent', border: 'none', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}>✕</button>
+                            </div>
+                        </div>
+                        <p style={{ margin: '4px 0' }}>Cliente: <strong>{seleccionada.cliente?.nombre}</strong></p>
                         <p>
                             Deuda actual: <strong style={{ color: '#ef4444' }}>${seleccionada.saldoRestanteUSD.toFixed(2)}</strong>
                             {Number(seleccionada.ivaMonedaExt) > 0 && (
@@ -693,12 +990,44 @@ const cargarCuentas = async () => {
                     position: 'fixed', top: 0, left: 0, width: '100%', height: '100%',
                     background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000
                 }}>
-                    <div className="modulo-container" style={{ width: '760px', maxWidth: '96vw', maxHeight: '88vh', overflowY: 'auto' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                    <div className="modulo-container" style={{ width: '800px', maxWidth: '96vw', maxHeight: '88vh', overflowY: 'auto' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
                             <h3 style={{ margin: 0 }}>
                                 📜 Historial de Abonos — Fact. {modalAbonos.cuenta.numeroFactura || `#${modalAbonos.cuenta.id}`}
                             </h3>
-                            <button type="button" onClick={() => setModalAbonos(null)} style={{ background: 'transparent', border: 'none', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}>✕</button>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                {modalAbonos.cuenta.saldoRestanteUSD > 0.005 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            const c = modalAbonos.cuenta;
+                                            setModalAbonos(null);
+                                            setSeleccionada(c);
+                                        }}
+                                        className="btn-primary"
+                                        style={{ padding: '5px 10px', fontSize: '0.76rem' }}
+                                    >
+                                        💸 Registrar Abono
+                                    </button>
+                                )}
+                                {esOperativo && (
+                                    <button
+                                        type="button"
+                                        onClick={() => abrirAuditoriaDesdeFila(modalAbonos.cuenta)}
+                                        style={{ background: '#ecfeff', color: '#0f766e', border: '1px solid #99f6e4', borderRadius: '6px', padding: '5px 9px', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}
+                                    >
+                                        🔍 Ver Auditoría
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={imprimirAbonosModal}
+                                    style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '6px', padding: '5px 9px', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}
+                                >
+                                    🖨️ Imprimir
+                                </button>
+                                <button type="button" onClick={() => setModalAbonos(null)} style={{ background: 'transparent', border: 'none', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}>✕</button>
+                            </div>
                         </div>
                         <p style={{ fontSize: '0.85rem', color: '#475569', marginTop: 0 }}>
                             Pagador: <b>{modalAbonos.cuenta.cliente?.nombre}</b> · Total: <b>${modalAbonos.cuenta.totalOriginalUSD.toFixed(2)}</b> · Saldo: <b>${modalAbonos.cuenta.saldoRestanteUSD.toFixed(2)}</b>
