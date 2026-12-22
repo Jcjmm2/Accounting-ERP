@@ -67,6 +67,7 @@ const AuditoriaExpedienteCxc = ({
     const [detalle, setDetalle] = useState(null);
     const [cargandoDetalle, setCargandoDetalle] = useState(false);
     const [errorDetalle, setErrorDetalle] = useState('');
+    const [mostrandoBuscador, setMostrandoBuscador] = useState(!(historiaClinicaIdInicial || clienteIdInicial));
     const [subTab, setSubTab] = useState('timeline'); // timeline | facturas | contrapartes | anticipos
     const [expandidas, setExpandidas] = useState({});
 
@@ -112,6 +113,7 @@ const AuditoriaExpedienteCxc = ({
             }
             const data = await res.json();
             setDetalle(data);
+            setMostrandoBuscador(false);
             setExpandidas({});
         } catch {
             setErrorDetalle('Error de conexión al consultar la auditoría.');
@@ -475,7 +477,8 @@ const AuditoriaExpedienteCxc = ({
 
     return (
         <div style={{ marginTop: '12px' }}>
-            {/* Barra superior: selector Paciente/Historia vs Pagador + Buscador */}
+            {/* Barra superior: selector Paciente/Historia vs Pagador + Buscador (se oculta al abrir un expediente para no dividir la pantalla) */}
+            {(mostrandoBuscador || (!detalle && !cargandoDetalle)) && (
             <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '14px', marginBottom: '14px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -498,11 +501,23 @@ const AuditoriaExpedienteCxc = ({
                             🧾 {esClinica ? 'Por Pagador / Aseguradora / Tercero' : 'Por Cliente / Pagador'}
                         </button>
                     </div>
-                    <small style={{ color: '#475569' }}>
-                        {modo === 'HISTORIA'
-                            ? 'Audita desde el nacimiento de la Historia Clínica (HC) hasta sus facturas, abonos, anticipos y pagadores.'
-                            : 'Audita todas las facturas, abonos, retenciones y saldos donde este cliente actuó como pagador.'}
-                    </small>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <small style={{ color: '#475569' }}>
+                            {modo === 'HISTORIA'
+                                ? 'Audita desde el nacimiento de la Historia Clínica (HC) hasta sus facturas, abonos, anticipos y pagadores.'
+                                : 'Audita todas las facturas, abonos, retenciones y saldos donde este cliente actuó como pagador.'}
+                        </small>
+                        {detalle && (
+                            <button
+                                type="button"
+                                onClick={() => setMostrandoBuscador(false)}
+                                className="btn-secondary"
+                                style={{ padding: '5px 10px', fontSize: '0.78rem', fontWeight: 700 }}
+                            >
+                                ⬅ Volver al expediente abierto
+                            </button>
+                        )}
+                    </div>
                 </div>
 
                 <form
@@ -584,6 +599,7 @@ const AuditoriaExpedienteCxc = ({
                     </div>
                 )}
             </div>
+            )}
 
             {cargandoDetalle && <p style={{ textAlign: 'center', color: '#475569' }}>Cargando trazabilidad completa del expediente...</p>}
             {errorDetalle && (
@@ -592,9 +608,9 @@ const AuditoriaExpedienteCxc = ({
                 </div>
             )}
 
-            {detalle && !cargandoDetalle && (
+            {detalle && !cargandoDetalle && !mostrandoBuscador && (
                 <div>
-                    {/* Cabecera del expediente + Botones de Impresión / PDF / Excel */}
+                    {/* Cabecera del expediente + Botones de Intercambio / Impresión / PDF / Excel */}
                     <div style={{ background: '#0f172a', color: '#f8fafc', borderRadius: '10px', padding: '14px 16px', marginBottom: '12px' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
                             <div>
@@ -620,6 +636,13 @@ const AuditoriaExpedienteCxc = ({
                             </div>
 
                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setMostrandoBuscador(true)}
+                                    style={{ background: '#1e293b', color: '#e2e8f0', border: '1px solid #475569', borderRadius: '6px', padding: '7px 10px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}
+                                >
+                                    🔁 Cambiar Expediente
+                                </button>
                                 {esClinica && detalle.modo === 'PAGADOR' && detalle.cabecera.historiaClinicaId && (
                                     <button
                                         type="button"
@@ -630,6 +653,18 @@ const AuditoriaExpedienteCxc = ({
                                         style={{ background: '#0d9488', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 10px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}
                                     >
                                         🩺 Ver como Historia ({detalle.cabecera.numeroHistoria})
+                                    </button>
+                                )}
+                                {esClinica && detalle.modo === 'HISTORIA' && detalle.cabecera.clienteId && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setModo('PAGADOR');
+                                            cargarDetalle('PAGADOR', null, detalle.cabecera.clienteId);
+                                        }}
+                                        style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 10px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}
+                                    >
+                                        🧾 Ver como Pagador
                                     </button>
                                 )}
                                 <button
