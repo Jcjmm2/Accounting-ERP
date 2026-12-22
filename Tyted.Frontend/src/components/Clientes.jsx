@@ -10,6 +10,7 @@ import {
 
 // RIF de persona JURÍDICA (J-/G-) vs persona natural (V-/E-/P-).
 const esJuridico = (rif) => /^[JG]/.test(String(rif || '').trim().toUpperCase());
+const esClienteEventual = (rif) => String(rif || '').replace(/[\s.-]/g, '').toUpperCase() === 'V000000000';
 
 const fmtHc = (hc) => {
     if (!hc) return '';
@@ -23,23 +24,55 @@ const rolDe = (c) => {
     return 'Comercial';
 };
 
-const rolBadgeClase = (c) => {
-    if (c.esPaciente) return 'bg-emerald-100 text-emerald-700';
-    if (esJuridico(c.rif)) return 'bg-sky-100 text-sky-700';
-    return 'bg-gray-100 text-gray-500';
+const badgeRolEstilo = (c) => {
+    if (c.esPaciente) return { background: '#d1fae5', color: '#047857' };
+    if (esJuridico(c.rif)) return { background: '#e0f2fe', color: '#0369a1' };
+    return { background: '#f1f5f9', color: '#475569' };
+};
+
+const CLIENTE_VACIO = {
+    rif: '',
+    tipoIdentificacion: 'RIF',
+    nombre: '',
+    telefono: '',
+    email: '',
+    direccion: '',
+    permitirCredito: false,
+    esPaciente: false,
+    numeroHistoriaClinica: '',
+    fechaNacimiento: ''
+};
+
+const extraerMensajeError = async (res, fallback) => {
+    if (res.status === 403) return 'No tiene permisos suficientes para ejecutar esta acción.';
+    const texto = await res.text().catch(() => '');
+    if (!texto) return fallback;
+    try {
+        const parsed = JSON.parse(texto);
+        return parsed?.message || texto;
+    } catch {
+        return texto;
+    }
 };
 
 const Clientes = () => {
     const { API_URL, empresaActiva, user } = useContext(ConfigContext);
-    const empresaId = Number(empresaActiva?.id ?? 1);
+    const empresaId = Number(empresaActiva?.id ?? 0);
     const tipoPerfil = empresaActiva?.tipoPerfil || 'CONTABLE';
-    const esClinica = tipoPerfil === 'ERP_CLINICA';
-    const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(empresaActiva?.rolEnEmpresa || user?.rol || '') || user?.rol === 'AdministradorSistema';
+    const esClinica = String(tipoPerfil).toUpperCase() === 'ERP_CLINICA';
+
+    const rolActual = empresaActiva?.rolEnEmpresa || user?.rol || '';
+    const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(rolActual) || user?.rol === 'AdministradorSistema';
+    const puedeCrearEditar = ['AdminEmpresa', 'AdministradorSistema', 'Contador', 'FacturacionCaja'].includes(rolActual) || esSupervisor;
+    const puedeEliminar = ['AdminEmpresa', 'AdministradorSistema', 'Contador'].includes(rolActual) || esSupervisor;
+    const puedeCorregirHc = esClinica && (['AdminEmpresa', 'AdministradorSistema', 'FacturacionCaja'].includes(rolActual) || esSupervisor);
+
     const [clientes, setClientes] = useState([]);
     const [busqueda, setBusqueda] = useState('');
-    const [_loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(false);
+    const [guardando, setGuardando] = useState(false);
     const [mostrarModal, setMostrarModal] = useState(false);
-    const [editandoId, setEditandoId] = useState(null); // Para saber si creamos o editamos
+    const [editandoId, setEditandoId] = useState(null);
 
     const [modalHc, setModalHc] = useState(false);
     const [clienteHcSel, setClienteHcSel] = useState(null);
@@ -51,64 +84,66 @@ const Clientes = () => {
     const [modalAuditoria, setModalAuditoria] = useState(false);
     const [auditorias, setAuditorias] = useState([]);
 
-    const [nuevoCliente, setNuevoCliente] = useState({
-        rif: '',
-        tipoIdentificacion: 'RIF',
-        nombre: '',
-        telefono: '',
-        email: '',
-        direccion: '',
-        permitirCredito: false,
-        esPaciente: false,
-        numeroHistoriaClinica: '',
-        fechaNacimiento: ''
-    });
-// --- FUNCIÓN PARA HEADERS CON TOKEN ---
+    const [nuevoCliente, setNuevoCliente] = useState({ ...CLIENTE_VACIO });
+
     const getAuthHeaders = (incluirJson = true) => {
-        const token = localStorage.getItem('token');
-        const headers = {
-            'Authorization': `Bearer ${token}`
-        };
-        if (incluirJson) {
-            headers['Content-Type'] = 'application/json';
-        }
+        const token = localStorage.getItem('token') || sessionStorage.getItem('token') || '';
+        const headers = { 'Authorization': `Bearer ${token}` };
+        if (incluirJson) headers['Content-Type'] = 'application/json';
         return headers;
     };
 
-    // 1. CARGA INICIAL Y BÚSQUEDA
-    useEffect(() => {
-        const delayDebounce = setTimeout(() => {
-            listarClientes();
-        }, 300);
-        return () => clearTimeout(delayDebounce);
-    }, [busqueda]);
-
     const listarClientes = async () => {
+        if (empresaId <= 0) {
+            setClientes([]);
+            setLoading(false);
+            return;
+        }
         try {
             setLoading(true);
-            // Si no hay búsqueda, podrías tener un endpoint GET /api/Clientes o usar la búsqueda vacía si el back lo permite
-            const url = busqueda.length > 0 
-                ? `${API_URL}/Clientes/buscar/${encodeURIComponent(busqueda)}?empresaId=${empresaId}` 
+            const term = busqueda.trim();
+            const url = term.length > 0
+                ? `${API_URL}/Clientes/buscar/${encodeURIComponent(term)}?empresaId=${empresaId}`
                 : `${API_URL}/Clientes?empresaId=${empresaId}`;
-            
+
             const res = await fetch(url, {
                 method: 'GET',
-                headers: getAuthHeaders(false) 
+                headers: getAuthHeaders(false)
             });
             if (res.ok) {
                 const data = await res.json();
-                setClientes(data);
+                setClientes(Array.isArray(data) ? data : (data?.$values || []));
             } else if (res.status === 401) {
-                console.error("No autorizado. Redirigir al login si es necesario.");
+                console.error('No autorizado. Redirigir al login si es necesario.');
             }
         } catch (error) {
-            console.error("Error:", error);
+            console.error('Error cargando clientes:', error);
         } finally {
             setLoading(false);
         }
     };
 
-    // 2. PREPARAR EDICIÓN
+    useEffect(() => {
+        setMostrarModal(false);
+        setEditandoId(null);
+        setModalHc(false);
+        setModalAuditoria(false);
+    }, [empresaId]);
+
+    useEffect(() => {
+        const delayDebounce = setTimeout(() => {
+            listarClientes();
+        }, 300);
+        return () => clearTimeout(delayDebounce);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [busqueda, empresaId]);
+
+    const abrirNuevo = () => {
+        setEditandoId(null);
+        setNuevoCliente({ ...CLIENTE_VACIO });
+        setMostrarModal(true);
+    };
+
     const abrirEdicion = (cliente) => {
         setEditandoId(cliente.id);
         setNuevoCliente({
@@ -118,10 +153,10 @@ const Clientes = () => {
             telefono: cliente.telefono || '',
             email: cliente.email || '',
             direccion: cliente.direccion || '',
-            permitirCredito: cliente.permitirCredito || false,
-            esPaciente: cliente.esPaciente || false,
+            permitirCredito: Boolean(cliente.permitirCredito),
+            esPaciente: Boolean(cliente.esPaciente),
             numeroHistoriaClinica: cliente.numeroHistoriaClinica || '',
-            fechaNacimiento: cliente.fechaNacimiento ? cliente.fechaNacimiento.slice(0, 10) : ''
+            fechaNacimiento: cliente.fechaNacimiento ? String(cliente.fechaNacimiento).slice(0, 10) : ''
         });
         setMostrarModal(true);
     };
@@ -129,12 +164,15 @@ const Clientes = () => {
     const cerrarModal = () => {
         setMostrarModal(false);
         setEditandoId(null);
-        setNuevoCliente({ rif: '', tipoIdentificacion: 'RIF', nombre: '', telefono: '', email: '', direccion: '', permitirCredito: false, esPaciente: false, numeroHistoriaClinica: '', fechaNacimiento: '' });
+        setNuevoCliente({ ...CLIENTE_VACIO });
     };
 
-    // 3. GUARDAR (CREAR O EDITAR)
     const handleGuardar = async (e) => {
         e.preventDefault();
+        if (empresaId <= 0) {
+            alert('❌ No hay una empresa activa seleccionada.');
+            return;
+        }
 
         const nombreNorm = normalizarMayusculas(nuevoCliente.nombre);
         const dirNorm = normalizarMayusculas(nuevoCliente.direccion);
@@ -167,6 +205,7 @@ const Clientes = () => {
         const metodo = editandoId ? 'PUT' : 'POST';
         const url = editandoId ? `${API_URL}/Clientes/${editandoId}` : `${API_URL}/Clientes`;
 
+        setGuardando(true);
         try {
             const payload = {
                 ...nuevoCliente,
@@ -174,10 +213,12 @@ const Clientes = () => {
                 tipoIdentificacion: tipoEnviar,
                 nombre: nombreNorm,
                 direccion: dirNorm || null,
+                telefono: nuevoCliente.telefono?.trim() || null,
+                email: nuevoCliente.email?.trim() || null,
                 id: editandoId || 0,
                 empresaId,
-                esPaciente: nuevoCliente.esPaciente || false,
-                numeroHistoriaClinica: nuevoCliente.numeroHistoriaClinica || null,
+                esPaciente: Boolean(nuevoCliente.esPaciente),
+                numeroHistoriaClinica: nuevoCliente.numeroHistoriaClinica?.trim() || null,
                 fechaNacimiento: nuevoCliente.fechaNacimiento || null
             };
 
@@ -188,42 +229,42 @@ const Clientes = () => {
             });
 
             if (res.ok) {
-                alert("✅ Operación exitosa");
+                alert(editandoId ? '✅ Cliente actualizado correctamente.' : '✅ Cliente creado correctamente.');
                 cerrarModal();
                 listarClientes();
             } else {
-                const texto = await res.text();
-                let msg = texto;
-                try { msg = JSON.parse(texto)?.message || texto; } catch { /* texto plano */ }
-                alert("❌ Error del servidor: " + msg);
+                const msg = await extraerMensajeError(res, 'No se pudo guardar el cliente.');
+                alert('❌ ' + msg);
             }
         } catch (error) {
-            console.error("Error de red:", error);
-            alert("❌ Error de conexión con el servidor.");
+            console.error('Error de red:', error);
+            alert('❌ Error de conexión con el servidor.');
+        } finally {
+            setGuardando(false);
         }
     };
+
     const eliminarCliente = async (id) => {
-    // 1. Confirmación de seguridad
-    if (!window.confirm("¿Estás seguro de eliminar este cliente? Esta acción no se puede deshacer.")) return;
+        if (!window.confirm('¿Estás seguro de eliminar este cliente? Esta acción no se puede deshacer.')) return;
 
-    try {
-        const res = await fetch(`${API_URL}/Clientes/${id}`, {
-            method: 'DELETE',
-            headers: getAuthHeaders(false)
-        });
+        try {
+            const res = await fetch(`${API_URL}/Clientes/${id}`, {
+                method: 'DELETE',
+                headers: getAuthHeaders(false)
+            });
 
-        if (res.ok) {
-            alert("✅ Cliente eliminado correctamente");
-            listarClientes(); // Refresca la lista automáticamente
-        } else {
-            const errorMsg = await res.text();
-            alert("❌ Error al eliminar: " + (errorMsg || "No se pudo completar la acción"));
+            if (res.ok) {
+                alert('✅ Cliente eliminado correctamente.');
+                listarClientes();
+            } else {
+                const msg = await extraerMensajeError(res, 'No se pudo completar la acción.');
+                alert('❌ Error al eliminar: ' + msg);
+            }
+        } catch (error) {
+            console.error('Error de red:', error);
+            alert('❌ Error de conexión al intentar eliminar.');
         }
-    } catch (error) {
-        console.error("Error de red:", error);
-        alert("❌ Error de conexión al intentar eliminar");
-    }
-};
+    };
 
     const abrirGestionHc = async (c) => {
         setClienteHcSel(c);
@@ -275,113 +316,208 @@ const Clientes = () => {
                 setModalHc(false);
                 listarClientes();
             } else {
-                alert('❌ ' + (d?.message || 'Error al actualizar/fusionar'));
+                alert('❌ ' + (d?.message || 'Error al actualizar/fusionar.'));
             }
-        } catch { alert('❌ Error de conexión'); }
+        } catch {
+            alert('❌ Error de conexión.');
+        }
     };
 
     const verBitacoraHc = async () => {
+        if (empresaId <= 0) return;
         try {
             const res = await fetch(`${API_URL}/HistoriasClinicas/auditoria?empresaId=${empresaId}`, { headers: getAuthHeaders(false) });
             if (res.ok) {
                 const d = await res.json();
                 setAuditorias(Array.isArray(d) ? d : (d?.$values || []));
                 setModalAuditoria(true);
+            } else {
+                const msg = await extraerMensajeError(res, 'No se pudo consultar la bitácora.');
+                alert('❌ ' + msg);
             }
-        } catch { alert('❌ Error consultando bitácora'); }
+        } catch {
+            alert('❌ Error consultando bitácora.');
+        }
+    };
+
+    const labelEstilo = {
+        display: 'block',
+        fontSize: '0.72rem',
+        fontWeight: 700,
+        color: '#64748b',
+        textTransform: 'uppercase',
+        marginBottom: '4px'
     };
 
     return (
         <div className="modulo-container">
-            <div className="flex justify-between items-center mb-6">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '18px' }}>
                 <div>
-                    <h2 className="text-2xl font-bold text-slate-800">Gestión de Clientes</h2>
-                    <p className="text-slate-500 text-sm">Administra la base de datos y permisos de crédito</p>
+                    <h2 style={{ margin: 0, fontSize: '1.45rem', color: '#0f172a' }}>Gestión de Clientes</h2>
+                    <p style={{ margin: '4px 0 0', color: '#64748b', fontSize: '0.88rem' }}>
+                        Administra la base de datos{esClinica ? ' de clientes/pacientes' : ''} y permisos de crédito
+                    </p>
                 </div>
-                <div className="flex gap-2">
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     {esClinica && (
                         <button
+                            type="button"
                             onClick={verBitacoraHc}
-                            className="bg-slate-700 hover:bg-slate-800 text-white px-4 py-2 rounded-lg font-bold shadow transition-all text-sm"
+                            style={{
+                                background: '#334155',
+                                color: '#fff',
+                                border: 'none',
+                                padding: '10px 16px',
+                                borderRadius: '8px',
+                                fontWeight: 700,
+                                fontSize: '0.85rem',
+                                cursor: 'pointer'
+                            }}
                         >
                             📜 Auditoría HC
                         </button>
                     )}
-                    <button 
-                        onClick={() => setMostrarModal(true)}
-                        className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg font-bold shadow-lg transition-all"
-                    >
-                        + NUEVO CLIENTE
-                    </button>
+                    {puedeCrearEditar && (
+                        <button
+                            type="button"
+                            onClick={abrirNuevo}
+                            className="btn-primary"
+                            style={{ padding: '10px 18px', borderRadius: '8px', fontWeight: 700 }}
+                        >
+                            + NUEVO CLIENTE
+                        </button>
+                    )}
                 </div>
             </div>
 
-            <div className="mb-6">
-                <input 
+            <div style={{ marginBottom: '16px' }}>
+                <input
                     type="text"
-                    placeholder="Buscar por nombre o RIF..."
-                    className="w-full p-3 border rounded-xl shadow-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                    placeholder={esClinica ? 'Buscar por nombre, RIF/CI o N° Historia Clínica...' : 'Buscar por nombre o RIF...'}
                     value={busqueda}
                     onChange={(e) => setBusqueda(e.target.value)}
                 />
             </div>
 
-            <div className="overflow-x-auto bg-white rounded-xl border">
-                <table className="w-full text-left border-collapse">
+            <div style={{ overflowX: 'auto', background: '#fff', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
+                <table style={{ marginTop: 0 }}>
                     <thead>
-                        <tr className="bg-slate-50 border-b">
-                            <th className="p-4 font-bold text-slate-600">RIF / CI</th>
-                            <th className="p-4 font-bold text-slate-600">Nombre / Razón Social</th>
-                            <th className="p-4 font-bold text-slate-600">Teléfono / Correo</th>
-                            <th className="p-4 font-bold text-slate-600">Crédito</th>
-                            {esClinica && <th className="p-4 font-bold text-slate-600">Rol</th>}
-                            <th className="p-4 font-bold text-slate-600 text-center">Acciones</th>
+                        <tr>
+                            <th>RIF / CI</th>
+                            <th>Nombre / Razón Social</th>
+                            <th>Teléfono / Correo</th>
+                            <th style={{ textAlign: 'center' }}>Crédito</th>
+                            {esClinica && <th>Rol</th>}
+                            <th style={{ textAlign: 'center' }}>Acciones</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {clientes.map(c => (
-                            <tr key={c.id} className="border-b hover:bg-slate-50 transition-colors">
-                                <td className="p-4 font-mono text-sm">{formatearDocumentoVisual(c.rif, c.tipoIdentificacion) || 'S/RIF'}</td>
-                                <td className="p-4 font-bold text-slate-700">{c.nombre}</td>
-                                <td className="p-4 text-slate-600 text-xs">
-                                    <div>{c.telefono || 'N/A'}</div>
-                                    {c.email && <div className="text-blue-600">{c.email}</div>}
+                        {loading ? (
+                            <tr>
+                                <td colSpan={esClinica ? 6 : 5} style={{ textAlign: 'center', padding: '24px', color: '#64748b' }}>
+                                    Cargando clientes...
                                 </td>
-                                <td className="p-4 text-center">
-                                    <span className={`px-3 py-1 rounded-full text-[10px] font-black ${c.permitirCredito ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-400'}`}>
+                            </tr>
+                        ) : clientes.length === 0 ? (
+                            <tr>
+                                <td colSpan={esClinica ? 6 : 5} style={{ textAlign: 'center', padding: '24px', color: '#94a3b8' }}>
+                                    No se encontraron clientes registrados.
+                                </td>
+                            </tr>
+                        ) : clientes.map(c => (
+                            <tr key={c.id}>
+                                <td style={{ fontFamily: 'monospace', fontSize: '0.85rem' }}>
+                                    {formatearDocumentoVisual(c.rif, c.tipoIdentificacion) || 'S/RIF'}
+                                </td>
+                                <td style={{ fontWeight: 700, color: '#334155' }}>{c.nombre}</td>
+                                <td style={{ fontSize: '0.8rem', color: '#475569' }}>
+                                    <div>{c.telefono || 'N/A'}</div>
+                                    {c.email && <div style={{ color: '#2563eb' }}>{c.email}</div>}
+                                </td>
+                                <td style={{ textAlign: 'center' }}>
+                                    <span style={{
+                                        display: 'inline-block',
+                                        padding: '3px 10px',
+                                        borderRadius: '999px',
+                                        fontSize: '0.7rem',
+                                        fontWeight: 800,
+                                        background: c.permitirCredito ? '#dcfce7' : '#f1f5f9',
+                                        color: c.permitirCredito ? '#15803d' : '#64748b'
+                                    }}>
                                         {c.permitirCredito ? '✅ APTO' : '❌ NO'}
                                     </span>
                                 </td>
                                 {esClinica && (
-                                    <td className="p-4">
-                                        <span className={`px-2 py-1 rounded-full text-[10px] font-black ${rolBadgeClase(c)}`}>
+                                    <td>
+                                        <span style={{
+                                            display: 'inline-block',
+                                            padding: '3px 9px',
+                                            borderRadius: '999px',
+                                            fontSize: '0.72rem',
+                                            fontWeight: 700,
+                                            ...badgeRolEstilo(c)
+                                        }}>
                                             {rolDe(c)}
                                         </span>
                                     </td>
                                 )}
-                                <td className="p-4 text-center">
-                                    <div className="flex gap-2 justify-center">
-                                        <button 
-                                            onClick={() => abrirEdicion(c)}
-                                            className="text-blue-600 hover:text-blue-800 font-bold text-xs bg-blue-50 px-3 py-1.5 rounded transition-colors"
-                                        >
-                                            EDITAR
-                                        </button>
-                                        {esClinica && !esJuridico(c.rif) && (
+                                <td style={{ textAlign: 'center' }}>
+                                    <div style={{ display: 'flex', gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                                        {puedeCrearEditar && (
                                             <button
+                                                type="button"
+                                                onClick={() => abrirEdicion(c)}
+                                                style={{
+                                                    color: '#1d4ed8',
+                                                    background: '#eff6ff',
+                                                    border: '1px solid #bfdbfe',
+                                                    padding: '5px 10px',
+                                                    borderRadius: '6px',
+                                                    fontWeight: 700,
+                                                    fontSize: '0.75rem',
+                                                    cursor: 'pointer'
+                                                }}
+                                            >
+                                                EDITAR
+                                            </button>
+                                        )}
+                                        {puedeCorregirHc && !esJuridico(c.rif) && !esClienteEventual(c.rif) && (
+                                            <button
+                                                type="button"
                                                 onClick={() => abrirGestionHc(c)}
-                                                className="text-amber-700 hover:text-amber-900 font-bold text-xs bg-amber-50 px-3 py-1.5 rounded transition-colors"
+                                                style={{
+                                                    color: '#b45309',
+                                                    background: '#fffbeb',
+                                                    border: '1px solid #fde68a',
+                                                    padding: '5px 10px',
+                                                    borderRadius: '6px',
+                                                    fontWeight: 700,
+                                                    fontSize: '0.75rem',
+                                                    cursor: 'pointer'
+                                                }}
                                                 title="Corregir Cédula o Fusionar Historia Clínica (Supervisor)"
                                             >
                                                 🔗 CÉDULA/HC
                                             </button>
                                         )}
-                                        <button 
-                                            onClick={() => eliminarCliente(c.id)}
-                                            className="text-red-600 hover:text-red-800 font-bold text-xs bg-red-50 px-3 py-1.5 rounded transition-colors"
-                                        >
-                                            ELIMINAR
-                                        </button>
+                                        {puedeEliminar && (
+                                            <button
+                                                type="button"
+                                                onClick={() => eliminarCliente(c.id)}
+                                                style={{
+                                                    color: '#dc2626',
+                                                    background: '#fef2f2',
+                                                    border: '1px solid #fecaca',
+                                                    padding: '5px 10px',
+                                                    borderRadius: '6px',
+                                                    fontWeight: 700,
+                                                    fontSize: '0.75rem',
+                                                    cursor: 'pointer'
+                                                }}
+                                            >
+                                                ELIMINAR
+                                            </button>
+                                        )}
                                     </div>
                                 </td>
                             </tr>
@@ -390,19 +526,46 @@ const Clientes = () => {
                 </table>
             </div>
 
-            {/* MODAL ÚNICO PARA CREAR/EDITAR */}
+            {/* MODAL ÚNICO PARA CREAR / EDITAR */}
             {mostrarModal && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[1000] p-4">
-                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
-                        <div className={`${editandoId ? 'bg-orange-500' : 'bg-blue-600'} p-4 text-white`}>
-                            <h3 className="text-lg font-bold text-center">
+                <div className="modal-overlay" style={{ padding: '16px', zIndex: 1000 }}>
+                    <div
+                        className="modulo-container"
+                        style={{
+                            width: '480px',
+                            maxWidth: '96vw',
+                            maxHeight: '92vh',
+                            overflowY: 'auto',
+                            padding: 0,
+                            borderRadius: '14px',
+                            boxShadow: '0 20px 45px rgba(15, 23, 42, 0.3)'
+                        }}
+                    >
+                        <div style={{
+                            background: editandoId ? '#f97316' : '#2563eb',
+                            padding: '14px 18px',
+                            color: '#fff',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center'
+                        }}>
+                            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>
                                 {editandoId ? 'MODIFICAR CLIENTE' : 'REGISTRAR NUEVO CLIENTE'}
                             </h3>
+                            <button
+                                type="button"
+                                onClick={cerrarModal}
+                                style={{ background: 'transparent', border: 'none', color: '#fff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}
+                                title="Cerrar"
+                            >
+                                ✕
+                            </button>
                         </div>
-                        
-                        <form onSubmit={handleGuardar} className="p-6 space-y-4">
+
+                        <form onSubmit={handleGuardar} style={{ padding: '18px', display: 'grid', gap: '12px' }}>
                             <div>
                                 <InputIdentificacionFiscal
+                                    key={editandoId ?? 'nuevo'}
                                     label="RIF / Cédula (CI)"
                                     value={nuevoCliente.rif}
                                     tipoIdentificacion={nuevoCliente.tipoIdentificacion}
@@ -416,73 +579,118 @@ const Clientes = () => {
                                     }))}
                                 />
                             </div>
-                            
+
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">Nombre / Razón Social</label>
-                                <input required type="text" className="w-full p-2 border rounded-lg uppercase"
+                                <label style={labelEstilo}>Nombre / Razón Social *</label>
+                                <input
+                                    required
+                                    type="text"
+                                    style={{ textTransform: 'uppercase' }}
                                     value={nuevoCliente.nombre}
-                                    onChange={e => setNuevoCliente({...nuevoCliente, nombre: e.target.value.toUpperCase()})}
-                                    onBlur={e => setNuevoCliente({...nuevoCliente, nombre: normalizarMayusculas(e.target.value)})}/>
+                                    onChange={e => setNuevoCliente({ ...nuevoCliente, nombre: e.target.value.toUpperCase() })}
+                                    onBlur={e => setNuevoCliente({ ...nuevoCliente, nombre: normalizarMayusculas(e.target.value) })}
+                                />
                             </div>
 
-                            <div className="grid grid-cols-2 gap-4">
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', alignItems: 'end' }}>
                                 <div>
-                                    <label className="text-[10px] font-black text-slate-500 uppercase">Teléfono</label>
-                                    <input type="text" className="w-full p-2 border rounded-lg"
+                                    <label style={labelEstilo}>Teléfono</label>
+                                    <input
+                                        type="text"
                                         value={nuevoCliente.telefono}
-                                        onChange={e => setNuevoCliente({...nuevoCliente, telefono: e.target.value})}/>
+                                        onChange={e => setNuevoCliente({ ...nuevoCliente, telefono: e.target.value })}
+                                    />
                                 </div>
-                                <div className="flex items-end pb-2">
-                                    <label className="flex items-center gap-2 cursor-pointer">
-                                        <input type="checkbox" className="w-4 h-4"
+                                <div style={{ paddingBottom: '8px' }}>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                                        <input
+                                            type="checkbox"
+                                            style={{ width: '16px', height: '16px' }}
                                             checked={nuevoCliente.permitirCredito}
-                                            onChange={e => setNuevoCliente({...nuevoCliente, permitirCredito: e.target.checked})}/>
-                                        <span className="text-sm font-bold text-slate-700">Apto Crédito</span>
+                                            onChange={e => setNuevoCliente({ ...nuevoCliente, permitirCredito: e.target.checked })}
+                                        />
+                                        <span style={{ fontSize: '0.88rem', fontWeight: 700, color: '#334155' }}>Apto Crédito</span>
                                     </label>
                                 </div>
                             </div>
 
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">Correo Electrónico (Facturación Digital)</label>
-                                <input type="email" className="w-full p-2 border rounded-lg"
+                                <label style={labelEstilo}>Correo Electrónico (Facturación Digital)</label>
+                                <input
+                                    type="email"
                                     placeholder="cliente@correo.com"
                                     value={nuevoCliente.email}
-                                    onChange={e => setNuevoCliente({...nuevoCliente, email: e.target.value})}/>
+                                    onChange={e => setNuevoCliente({ ...nuevoCliente, email: e.target.value })}
+                                />
                             </div>
 
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">Dirección (máx. 255 caracteres)</label>
-                                <textarea maxLength={255} className="w-full p-2 border rounded-lg h-20 uppercase"
+                                <label style={labelEstilo}>Dirección (máx. 255 caracteres)</label>
+                                <textarea
+                                    maxLength={255}
+                                    style={{ minHeight: '72px', textTransform: 'uppercase' }}
                                     value={nuevoCliente.direccion}
-                                    onChange={e => setNuevoCliente({...nuevoCliente, direccion: e.target.value.toUpperCase()})}
-                                    onBlur={e => setNuevoCliente({...nuevoCliente, direccion: normalizarMayusculas(e.target.value)})}/>
+                                    onChange={e => setNuevoCliente({ ...nuevoCliente, direccion: e.target.value.toUpperCase() })}
+                                    onBlur={e => setNuevoCliente({ ...nuevoCliente, direccion: normalizarMayusculas(e.target.value) })}
+                                />
                             </div>
 
                             {esClinica && (
-                                <div className="space-y-4 border-t border-slate-100 pt-3 mt-2">
-                                    <label className="flex items-center gap-2 cursor-pointer">
-                                        <input type="checkbox" className="w-4 h-4"
+                                <div style={{ display: 'grid', gap: '10px', borderTop: '1px solid #e2e8f0', paddingTop: '12px' }}>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                                        <input
+                                            type="checkbox"
+                                            style={{ width: '16px', height: '16px' }}
                                             checked={nuevoCliente.esPaciente}
-                                            onChange={e => setNuevoCliente({...nuevoCliente, esPaciente: e.target.checked})}/>
-                                        <span className="text-sm font-bold text-slate-700">Es Paciente (módulo clínico)</span>
+                                            onChange={e => setNuevoCliente({ ...nuevoCliente, esPaciente: e.target.checked })}
+                                        />
+                                        <span style={{ fontSize: '0.88rem', fontWeight: 700, color: '#334155' }}>Es Paciente (módulo clínico)</span>
                                     </label>
 
                                     <div>
-                                        <label className="text-[10px] font-black text-slate-500 uppercase">N° Historia Clínica</label>
-                                        <input type="text" className="w-full p-2 border rounded-lg"
+                                        <label style={labelEstilo}>N° Historia Clínica</label>
+                                        <input
+                                            type="text"
                                             placeholder="Automático al guardar (HC-000001)"
                                             value={nuevoCliente.numeroHistoriaClinica}
-                                            onChange={e => setNuevoCliente({...nuevoCliente, numeroHistoriaClinica: e.target.value})}/>
+                                            onChange={e => setNuevoCliente({ ...nuevoCliente, numeroHistoriaClinica: e.target.value })}
+                                        />
                                     </div>
                                 </div>
                             )}
 
-                            <div className="flex gap-3 pt-2">
-                                <button type="button" onClick={cerrarModal} 
-                                    className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold">CANCELAR</button>
-                                <button type="submit" 
-                                    className={`flex-1 py-3 text-white rounded-xl font-bold shadow-lg ${editandoId ? 'bg-orange-500' : 'bg-blue-600'}`}>
-                                    {editandoId ? 'ACTUALIZAR' : 'GUARDAR'}
+                            <div style={{ display: 'flex', gap: '10px', paddingTop: '6px' }}>
+                                <button
+                                    type="button"
+                                    onClick={cerrarModal}
+                                    style={{
+                                        flex: 1,
+                                        padding: '11px',
+                                        background: '#f1f5f9',
+                                        color: '#475569',
+                                        border: '1px solid #cbd5e1',
+                                        borderRadius: '8px',
+                                        fontWeight: 700,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    CANCELAR
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={guardando}
+                                    style={{
+                                        flex: 1,
+                                        padding: '11px',
+                                        background: editandoId ? '#f97316' : '#2563eb',
+                                        color: '#fff',
+                                        border: 'none',
+                                        borderRadius: '8px',
+                                        fontWeight: 700,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    {guardando ? 'GUARDANDO...' : (editandoId ? 'ACTUALIZAR' : 'GUARDAR')}
                                 </button>
                             </div>
                         </form>
@@ -490,18 +698,40 @@ const Clientes = () => {
                 </div>
             )}
 
+            {/* MODAL CORREGIR CÉDULA / FUSIONAR HISTORIA */}
             {esClinica && modalHc && clienteHcSel && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[1000] p-4">
-                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
-                        <div className="bg-amber-600 p-4 text-white font-bold text-center">
-                            🔗 CORREGIR CÉDULA / FUSIONAR HISTORIA
+                <div className="modal-overlay" style={{ padding: '16px', zIndex: 1000 }}>
+                    <div
+                        className="modulo-container"
+                        style={{
+                            width: '480px',
+                            maxWidth: '96vw',
+                            maxHeight: '92vh',
+                            overflowY: 'auto',
+                            padding: 0,
+                            borderRadius: '14px',
+                            boxShadow: '0 20px 45px rgba(15, 23, 42, 0.3)'
+                        }}
+                    >
+                        <div style={{ background: '#d97706', padding: '14px 18px', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <strong style={{ fontSize: '0.98rem' }}>🔗 CORREGIR CÉDULA / FUSIONAR HISTORIA</strong>
+                            <button
+                                type="button"
+                                onClick={() => setModalHc(false)}
+                                style={{ background: 'transparent', border: 'none', color: '#fff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}
+                            >
+                                ✕
+                            </button>
                         </div>
-                        <form onSubmit={guardarCorreccionHc} className="p-5 space-y-3 text-sm">
-                            <div className="p-2 bg-slate-50 rounded border text-xs">
+
+                        <form onSubmit={guardarCorreccionHc} style={{ padding: '18px', display: 'grid', gap: '12px', fontSize: '0.88rem' }}>
+                            <div style={{ padding: '8px 10px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', fontSize: '0.8rem' }}>
                                 <b>{clienteHcSel.nombre}</b> · RIF actual: <code>{formatearDocumentoVisual(clienteHcSel.rif, clienteHcSel.tipoIdentificacion) || 'S/R'}</code> · HC: <b>{clienteHcSel.numeroHistoriaClinica || 'S/HC'}</b>
                             </div>
+
                             <div>
                                 <InputIdentificacionFiscal
+                                    key={`hc-${clienteHcSel.id}`}
                                     label="Nueva Cédula / RIF"
                                     value={formHc.nuevaCedula}
                                     tipoIdentificacion={formHc.tipoIdentificacion}
@@ -514,75 +744,153 @@ const Clientes = () => {
                                     }))}
                                 />
                             </div>
+
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">Nombre</label>
-                                <input className="w-full p-2 border rounded-lg uppercase" value={formHc.nuevoNombre}
+                                <label style={labelEstilo}>Nombre</label>
+                                <input
+                                    type="text"
+                                    style={{ textTransform: 'uppercase' }}
+                                    value={formHc.nuevoNombre}
                                     onChange={e => setFormHc({ ...formHc, nuevoNombre: e.target.value.toUpperCase() })}
-                                    onBlur={e => setFormHc({ ...formHc, nuevoNombre: normalizarMayusculas(e.target.value) })} />
+                                    onBlur={e => setFormHc({ ...formHc, nuevoNombre: normalizarMayusculas(e.target.value) })}
+                                />
                             </div>
+
                             <div>
-                                <label className="text-[10px] font-black text-slate-500 uppercase">Fusionar con Historia existente (opc.)</label>
-                                <select className="w-full p-2 border rounded-lg text-xs" value={formHc.historiaClinicaDestinoId}
-                                    onChange={e => setFormHc({ ...formHc, historiaClinicaDestinoId: e.target.value })}>
+                                <label style={labelEstilo}>Fusionar con Historia existente (opc.)</label>
+                                <select
+                                    value={formHc.historiaClinicaDestinoId}
+                                    onChange={e => setFormHc({ ...formHc, historiaClinicaDestinoId: e.target.value })}
+                                >
                                     <option value="">— Mantener historia actual —</option>
                                     {historiasHc.map(h => (
                                         <option key={h.id} value={h.id}>{h.numeroHistoria} · {h.nombrePaciente} ({h.cedulaPrincipal || 'S/C'})</option>
                                     ))}
                                 </select>
                             </div>
-                            <input className="w-full p-2 border rounded-lg text-xs" placeholder="Motivo del cambio (auditoría)"
-                                value={formHc.motivo} onChange={e => setFormHc({ ...formHc, motivo: e.target.value })} />
-                            <div className="bg-amber-50 border border-amber-200 p-2.5 rounded-lg space-y-1.5">
-                                <div className="text-xs font-bold text-amber-900">🔐 Clave de Supervisor (AdminEmpresa / AdministradorSistema)</div>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <input className="p-1.5 border rounded bg-white text-xs" placeholder="Usuario supervisor (opc.)"
-                                        value={formHc.usernameSupervisor} onChange={e => setFormHc({ ...formHc, usernameSupervisor: e.target.value })} />
-                                    <input type="password" className="p-1.5 border rounded bg-white text-xs"
-                                        required={!esSupervisor} placeholder={esSupervisor ? 'Clave (opc. Admin)' : 'Clave supervisor *'}
-                                        value={formHc.claveSupervisor} onChange={e => setFormHc({ ...formHc, claveSupervisor: e.target.value })} />
+
+                            <div>
+                                <label style={labelEstilo}>Motivo del cambio (auditoría)</label>
+                                <input
+                                    type="text"
+                                    placeholder="Motivo de corrección o fusión"
+                                    value={formHc.motivo}
+                                    onChange={e => setFormHc({ ...formHc, motivo: e.target.value })}
+                                />
+                            </div>
+
+                            <div style={{ background: '#fffbeb', border: '1px solid #fde68a', padding: '10px', borderRadius: '8px', display: 'grid', gap: '8px' }}>
+                                <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#92400e' }}>
+                                    🔐 Clave de Supervisor (AdminEmpresa / AdministradorSistema)
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                                    <input
+                                        type="text"
+                                        placeholder="Usuario supervisor (opc.)"
+                                        value={formHc.usernameSupervisor}
+                                        onChange={e => setFormHc({ ...formHc, usernameSupervisor: e.target.value })}
+                                    />
+                                    <input
+                                        type="password"
+                                        required={!esSupervisor}
+                                        placeholder={esSupervisor ? 'Clave (opc. Admin)' : 'Clave supervisor *'}
+                                        value={formHc.claveSupervisor}
+                                        onChange={e => setFormHc({ ...formHc, claveSupervisor: e.target.value })}
+                                        style={{ padding: '10px', border: '1px solid #e2e8f0', borderRadius: '6px', width: '100%', boxSizing: 'border-box' }}
+                                    />
                                 </div>
                             </div>
-                            <div className="flex gap-2 pt-2">
-                                <button type="button" onClick={() => setModalHc(false)} className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl font-bold">CANCELAR</button>
-                                <button type="submit" className="flex-1 py-2.5 bg-amber-600 text-white rounded-xl font-bold shadow">CONFIRMAR</button>
+
+                            <div style={{ display: 'flex', gap: '10px', paddingTop: '4px' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setModalHc(false)}
+                                    style={{
+                                        flex: 1,
+                                        padding: '10px',
+                                        background: '#f1f5f9',
+                                        color: '#475569',
+                                        border: '1px solid #cbd5e1',
+                                        borderRadius: '8px',
+                                        fontWeight: 700,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    CANCELAR
+                                </button>
+                                <button
+                                    type="submit"
+                                    style={{
+                                        flex: 1,
+                                        padding: '10px',
+                                        background: '#d97706',
+                                        color: '#fff',
+                                        border: 'none',
+                                        borderRadius: '8px',
+                                        fontWeight: 700,
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    CONFIRMAR
+                                </button>
                             </div>
                         </form>
                     </div>
                 </div>
             )}
 
+            {/* MODAL AUDITORÍA HISTORIAS CLÍNICAS */}
             {esClinica && modalAuditoria && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[1000] p-4">
-                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
-                        <div className="bg-slate-800 p-4 text-white font-bold flex justify-between items-center">
+                <div className="modal-overlay" style={{ padding: '16px', zIndex: 1000 }}>
+                    <div
+                        className="modulo-container"
+                        style={{
+                            width: '860px',
+                            maxWidth: '96vw',
+                            maxHeight: '88vh',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            padding: 0,
+                            borderRadius: '14px',
+                            overflow: 'hidden',
+                            boxShadow: '0 20px 45px rgba(15, 23, 42, 0.3)'
+                        }}
+                    >
+                        <div style={{ background: '#1e293b', padding: '14px 18px', color: '#fff', fontWeight: 700, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span>📜 Bitácora de Historias Clínicas (Antes / Después)</span>
-                            <button onClick={() => setModalAuditoria(false)} className="text-slate-300 hover:text-white">✕</button>
+                            <button
+                                type="button"
+                                onClick={() => setModalAuditoria(false)}
+                                style={{ background: 'transparent', border: 'none', color: '#cbd5e1', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}
+                            >
+                                ✕
+                            </button>
                         </div>
-                        <div className="p-4 overflow-y-auto">
-                            <table className="w-full text-xs text-left border-collapse">
+                        <div style={{ padding: '16px', overflowY: 'auto' }}>
+                            <table style={{ marginTop: 0 }}>
                                 <thead>
-                                    <tr className="border-b bg-slate-50">
-                                        <th className="p-2">Fecha</th>
-                                        <th className="p-2">Evento</th>
-                                        <th className="p-2">Historia (Antes → Después)</th>
-                                        <th className="p-2">Cédula (Antes → Después)</th>
-                                        <th className="p-2">Supervisor</th>
-                                        <th className="p-2">Motivo / Registros</th>
+                                    <tr>
+                                        <th>Fecha</th>
+                                        <th>Evento</th>
+                                        <th>Historia (Antes → Después)</th>
+                                        <th>Cédula (Antes → Después)</th>
+                                        <th>Supervisor</th>
+                                        <th>Motivo / Registros</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {auditorias.map(a => (
-                                        <tr key={a.id} className="border-b">
-                                            <td className="p-2">{new Date(a.fecha).toLocaleString('es-VE')}</td>
-                                            <td className="p-2 font-bold">{a.tipoEvento}</td>
-                                            <td className="p-2">{a.historiaAnterior || '—'} → <b>{a.historiaNueva || '—'}</b></td>
-                                            <td className="p-2">{a.cedulaAnterior || '—'} → <b>{a.cedulaNueva || '—'}</b></td>
-                                            <td className="p-2">{a.supervisorAutorizador || a.usuarioSolicitante}</td>
-                                            <td className="p-2">{a.motivo}{a.registrosReasignados ? ` (${a.registrosReasignados})` : ''}</td>
+                                        <tr key={a.id}>
+                                            <td style={{ fontSize: '0.78rem' }}>{new Date(a.fecha).toLocaleString('es-VE')}</td>
+                                            <td style={{ fontWeight: 700, fontSize: '0.78rem' }}>{a.tipoEvento}</td>
+                                            <td style={{ fontSize: '0.8rem' }}>{a.historiaAnterior || '—'} → <b>{a.historiaNueva || '—'}</b></td>
+                                            <td style={{ fontSize: '0.8rem' }}>{a.cedulaAnterior || '—'} → <b>{a.cedulaNueva || '—'}</b></td>
+                                            <td style={{ fontSize: '0.8rem' }}>{a.supervisorAutorizador || a.usuarioSolicitante}</td>
+                                            <td style={{ fontSize: '0.8rem' }}>{a.motivo}{a.registrosReasignados ? ` (${a.registrosReasignados})` : ''}</td>
                                         </tr>
                                     ))}
                                     {auditorias.length === 0 && (
-                                        <tr><td colSpan="6" className="text-center p-6 text-slate-400">Sin registros aún.</td></tr>
+                                        <tr><td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: '#94a3b8' }}>Sin registros aún.</td></tr>
                                     )}
                                 </tbody>
                             </table>
