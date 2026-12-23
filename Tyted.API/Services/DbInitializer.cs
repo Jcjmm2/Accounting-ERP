@@ -280,6 +280,28 @@ namespace Tyted.API.Services
                 ALTER TABLE "RetencionesIvaRecibidas" ADD COLUMN IF NOT EXISTS "EstadoImprentaDigital" character varying(30) NULL;
                 ALTER TABLE "RetencionesIvaRecibidas" ADD COLUMN IF NOT EXISTS "MensajeImprentaDigital" character varying(500) NULL;
                 ALTER TABLE "RetencionesIvaRecibidas" ADD COLUMN IF NOT EXISTS "FechaSincronizacionDigitalUtc" timestamp without time zone NULL;
+                ALTER TABLE "RetencionesIvaEmitidas" ADD COLUMN IF NOT EXISTS "GastoId" integer NULL;
+                ALTER TABLE "RetencionesIvaEmitidas" ADD COLUMN IF NOT EXISTS "AsientoReversoId" integer NULL;
+                ALTER TABLE "RetencionesIvaEmitidas" ADD COLUMN IF NOT EXISTS "FechaAnulacion" timestamp without time zone NULL;
+                ALTER TABLE "RetencionesIvaEmitidas" ADD COLUMN IF NOT EXISTS "MotivoAnulacion" character varying(300) NULL;
+                CREATE UNIQUE INDEX IF NOT EXISTS "IX_RetencionesIvaEmitidas_GastoId" ON "RetencionesIvaEmitidas" ("GastoId") WHERE "GastoId" IS NOT NULL AND "Estado" = 'Emitida';
+                DO $$ BEGIN
+                    ALTER TABLE "CuentasPorPagar" ALTER COLUMN "CompraId" DROP NOT NULL;
+                EXCEPTION WHEN others THEN NULL;
+                END $$;
+                ALTER TABLE "CuentasPorPagar" ADD COLUMN IF NOT EXISTS "GastoId" integer NULL;
+                ALTER TABLE "CuentasPorPagar" ADD COLUMN IF NOT EXISTS "MontoBrutoFacturaUSD" numeric(18,4) NOT NULL DEFAULT 0;
+                ALTER TABLE "CuentasPorPagar" ADD COLUMN IF NOT EXISTS "MontoRetencionIvaUSD" numeric(18,4) NOT NULL DEFAULT 0;
+                ALTER TABLE "CuentasPorPagar" ADD COLUMN IF NOT EXISTS "MontoRetencionIslrUSD" numeric(18,4) NOT NULL DEFAULT 0;
+                CREATE INDEX IF NOT EXISTS "IX_CuentasPorPagar_GastoId" ON "CuentasPorPagar" ("GastoId");
+                ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "PorcentajeRetencionIva" numeric(18,4) NOT NULL DEFAULT 0;
+                ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "EsCredito" boolean NOT NULL DEFAULT FALSE;
+                ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "FechaVencimiento" timestamp without time zone NULL;
+                ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "CuentaCajaBancoId" integer NULL;
+                ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "CuentaBancariaId" integer NULL;
+                ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "ReferenciaPago" character varying(100) NULL;
+                ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "AsientoPagoId" integer NULL;
+                ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "FechaPago" timestamp without time zone NULL;
                 """;
             context.Database.ExecuteSqlRaw(ddl);
         }
@@ -635,6 +657,7 @@ namespace Tyted.API.Services
                 ("GASTOS", "5.1.2"),
                 ("PROVEEDORES", "2.1.1.01"),
                 ("IVA_RETENCION", "2.1.5.01"),
+                ("ISLR_RETENCION", "2.1.1.02"),
                 ("IGTF_POR_PAGAR", "2.1.5.02"),
                 ("IVA_RETENIDO_CLIENTES", "1.1.5.03"),
                 ("HONORARIOS_MEDICOS_POR_PAGAR", "2.1.1.1.08"),

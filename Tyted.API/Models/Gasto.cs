@@ -113,6 +113,19 @@ namespace Tyted.API.Models
         /// <summary>Comprobante contable generado por el motor de asientos.</summary>
         public int? AsientoContableId { get; set; }
 
+        /// <summary>% de retención de IVA aplicada al gasto (0, 75 o 100) para Contribuyente Especial.</summary>
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal PorcentajeRetencionIva { get; set; }
+
+        public bool EsCredito { get; set; } = false;
+        public DateTime? FechaVencimiento { get; set; }
+        public int? CuentaCajaBancoId { get; set; }
+        public int? CuentaBancariaId { get; set; }
+        [StringLength(100)]
+        public string? ReferenciaPago { get; set; }
+        public int? AsientoPagoId { get; set; }
+        public DateTime? FechaPago { get; set; }
+
         public bool IsAnulada { get; set; } = false;
 
         [StringLength(100)]
@@ -124,5 +137,11 @@ namespace Tyted.API.Models
 
         /// <summary>Fecha de registro/imputación (dentro del periodo fiscal de imputación); Fecha es la de EMISIÓN del documento soporte.</summary>
         public DateTime? FechaRegistroFiscal { get; set; }
+
+        [NotMapped]
+        public int? RetencionIvaId { get; set; }
+
+        [NotMapped]
+        public string? RetencionIvaNumero { get; set; }
     }
 }

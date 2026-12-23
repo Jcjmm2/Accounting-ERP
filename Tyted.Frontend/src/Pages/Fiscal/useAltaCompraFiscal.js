@@ -1,8 +1,9 @@
-import { useState, useContext, useRef } from 'react';
+import { useState, useContext, useRef, useEffect } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { guiaCuentasBase } from './libroComprasHelpers';
 import { useVerificacionDuplicadoFiscal, normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
+import { useTasaBcvPorFecha } from './useTasaBcvPorFecha';
 import {
   fechaHoy,
   periodoSeleccionadoParaAlta,
@@ -21,28 +22,56 @@ import {
 // trabajo preselecciona la imputación. La fecha de emisión puede ser anterior
 // a ese periodo, pero no posterior a su cierre.
 // ---------------------------------------------------------------------------
-const formCompraInicial = (periodos = [], periodoActivo = null) => {
+const esContribuyenteEspecial = (empresaActiva) =>
+  String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+
+const retencionPorDefectoEmpresa = (empresaActiva) =>
+  (esContribuyenteEspecial(empresaActiva) ? (Number(empresaActiva?.tasaRetencionIvaDefecto) || 75) : 0);
+
+const formCompraInicial = (periodos = [], periodoActivo = null, empresaActiva = null) => {
   const periodoIni = periodoSeleccionadoParaAlta(periodos, periodoActivo);
+  const fHoy = fechaAjustadaAlPeriodo(periodoIni, fechaHoy());
+  const dVenc = new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0];
   return {
-    fecha: fechaAjustadaAlPeriodo(periodoIni, fechaHoy()),
+    fecha: fHoy,
     periodoId: periodoIni?.id ?? '',
     codigoProv: '',
     numeroFactura: '',
     numeroControl: '',
-    tipoTransaccion: '01'
+    tipoTransaccion: '01',
+    porcentajeRetencionIva: retencionPorDefectoEmpresa(empresaActiva),
+    esCredito: false,
+    fechaVencimiento: dVenc
   };
 };
 
 export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
-  const { tasa, periodos, periodoActivo } = useContext(ConfigContext);
+  const { tasa, periodos, periodoActivo, empresaActiva } = useContext(ConfigContext);
+  const tipoContribuyenteEmp = empresaActiva?.tipoContribuyente;
+  const tasaRetDefectoEmp = empresaActiva?.tasaRetencionIvaDefecto;
 
   const [guardandoCompra, setGuardandoCompra] = useState(false);
   const enviandoRef = useRef(false);
   const [contabilizarAuto, setContabilizarAuto] = useState(true);
-  const [formCompra, setFormCompra] = useState(() => formCompraInicial(periodos, periodoActivo));
+  const [formCompra, setFormCompra] = useState(() => formCompraInicial(periodos, periodoActivo, empresaActiva));
   const [lineasCompra, setLineasCompra] = useState([]);
   const [buscadorProd, setBuscadorProd] = useState('');
   const [resultadosProd, setResultadosProd] = useState([]);
+
+  const tasaHook = useTasaBcvPorFecha({
+    empresaId,
+    fechaIso: formCompra.fecha,
+    tasaFallback: tasa
+  });
+
+  useEffect(() => {
+    setFormCompra((prev) => ({
+      ...prev,
+      porcentajeRetencionIva: esContribuyenteEspecial({ tipoContribuyente: tipoContribuyenteEmp })
+        ? (Number(tasaRetDefectoEmp) || 75)
+        : 0
+    }));
+  }, [empresaId, tipoContribuyenteEmp, tasaRetDefectoEmp]);
 
   const duplicado = useVerificacionDuplicadoFiscal({
     empresaId,
@@ -54,7 +83,7 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
 
   // Limpia el modo FACTURA al abrirlo, usando el periodo global de trabajo.
   const limpiar = () => {
-    setFormCompra(formCompraInicial(periodos, periodoActivo));
+    setFormCompra(formCompraInicial(periodos, periodoActivo, empresaActiva));
     setLineasCompra([]);
     setBuscadorProd('');
     setResultadosProd([]);
@@ -119,8 +148,8 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
 
   const agregarLineaCompra = (prod) => {
     // El formulario fiscal captura en BOLÍVARES: el costo del producto se
-    // precarga convertido a Bs. con la tasa del día (USD × tasa).
-    const tasaDia = Number(tasa) || 1;
+    // precarga convertido a Bs. con la tasa BCV histórica de la fecha de emisión.
+    const tasaDia = tasaHook.tasaNumerica || Number(tasa) || 1;
     const costoUsd = Number(prod.costoUSD || prod.costoUnitarioMonedaBase || prod.precioUSD || 0);
     setLineasCompra(prev => [...prev, {
       idProductoUnidad: prod.idProductoUnidad,
@@ -182,6 +211,9 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
       if (!confirmado) return false;
 
       setGuardandoCompra(true);
+      const pctRetIva = (esContribuyenteEspecial(empresaActiva) && totalesFormCompra.iva > 0)
+        ? Number(formCompra.porcentajeRetencionIva || 0)
+        : 0;
       const creada = await fiscalApi.crearCompraFiscal({
         empresaId,
         codigoProv: Number(formCompra.codigoProv),
@@ -191,10 +223,15 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
         numeroControl: numCtrlNorm || null,
         tipoTransaccion: formCompra.tipoTransaccion,
         confirmarDuplicadoMaquinaDistinta: Boolean(duplicado.confirmarMaquinaDistinta),
+        porcentajeRetencionIva: pctRetIva,
+        esCredito: Boolean(formCompra.esCredito),
+        fechaVencimiento: formCompra.esCredito && formCompra.fechaVencimiento
+          ? `${formCompra.fechaVencimiento}T12:00:00`
+          : null,
         // El formulario fiscal captura en BOLÍVARES: TipoMoneda VES le indica al
         // backend que los costos llegan en CostoUnitarioMonedaExt (Bs. exactos).
         tipoMoneda: 'VES',
-        tasaDeCambio: Number(tasa) || 1,
+        tasaDeCambio: tasaHook.tasaNumerica || Number(tasa) || 1,
         aplicaLibroCompras: true,
         esGastoServicio: false,
         detalles: lineasCompra.map(l => ({
@@ -218,7 +255,10 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
         }
       }
 
-      alert('✅ Compra fiscal registrada (sin efectos en inventario).');
+      alert(
+        '✅ Compra fiscal registrada (sin efectos en inventario).' +
+        (creada?.retencionIvaNumero ? `\n🧾 Retención IVA emitida: ${creada.retencionIvaNumero}` : '')
+      );
       await cargarCompras();
       return true;
     } catch (error) {
@@ -244,6 +284,7 @@ export function useAltaCompraFiscal({ empresaId, cargarCompras }) {
     guardandoCompra,
     guardarCompraFiscal, limpiar,
     duplicado,
+    tasaHook,
     // Periodo de imputación elegido y aviso si difiere del periodo global.
     periodoDocCompra,
     cambiarFechaCompra, cambiarPeriodoCompra,

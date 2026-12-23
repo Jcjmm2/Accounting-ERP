@@ -257,6 +257,24 @@ public class RetencionIslrService
                 throw new InvalidOperationException(
                     "No se pudo anular: falló el comprobante de reverso contable de la retención. " +
                     (reverso.Advertencia ?? reverso.Mensaje));
+
+            // Si había rebajado la CuentaPorPagar vinculada, restaurar su saldo mientras no esté anulada.
+            if (retencion.CompraId.HasValue || retencion.GastoId.HasValue)
+            {
+                var cxp = await _context.CuentasPorPagar.FirstOrDefaultAsync(c =>
+                    c.EmpresaId == retencion.EmpresaId
+                    && c.Estado != "Anulada"
+                    && ((retencion.CompraId.HasValue && c.CompraId == retencion.CompraId.Value)
+                        || (retencion.GastoId.HasValue && c.GastoId == retencion.GastoId.Value)));
+                if (cxp != null && cxp.MontoRetencionIslrUSD > 0m)
+                {
+                    var resta = Math.Min(cxp.MontoRetencionIslrUSD, retencion.MontoRetenidoUsd);
+                    cxp.MontoRetencionIslrUSD = Math.Max(0m, cxp.MontoRetencionIslrUSD - resta);
+                    cxp.SaldoPendienteUSD = Math.Round(cxp.SaldoPendienteUSD + resta, 2, MidpointRounding.AwayFromZero);
+                    if (cxp.SaldoPendienteUSD > 0.005m && cxp.Estado == "Pagada")
+                        cxp.Estado = "Pendiente";
+                }
+            }
         }
 
         retencion.Estado = "Anulada";
@@ -271,10 +289,39 @@ public class RetencionIslrService
     /// <summary>
     /// Contabiliza la retención de ISLR emitida (Debe Proveedores | Haber ISLR
     /// retenido por pagar) vía motor de asientos automáticos. Idempotente: si ya
-    /// tiene comprobante no se duplica.
+    /// tiene comprobante no se duplica. Si hay CuentaPorPagar activa, rebaja su saldo.
     /// </summary>
-    public Task<MotorAsientosResponse> ContabilizarAsync(RetencionIslrEmitida retencion, int usuarioId = 1)
-        => _motor.GenerarAsientoRetencionIslrAsync(retencion, usuarioId);
+    public async Task<MotorAsientosResponse> ContabilizarAsync(RetencionIslrEmitida retencion, int usuarioId = 1)
+    {
+        var resp = await _motor.GenerarAsientoRetencionIslrAsync(retencion, usuarioId);
+        if (resp.Generada && (retencion.CompraId.HasValue || retencion.GastoId.HasValue))
+        {
+            var cxp = await _context.CuentasPorPagar.FirstOrDefaultAsync(c =>
+                c.EmpresaId == retencion.EmpresaId
+                && c.Estado != "Anulada"
+                && c.SaldoPendienteUSD > 0.005m
+                && ((retencion.CompraId.HasValue && c.CompraId == retencion.CompraId.Value)
+                    || (retencion.GastoId.HasValue && c.GastoId == retencion.GastoId.Value)));
+            if (cxp != null && cxp.MontoRetencionIslrUSD <= 0.005m)
+            {
+                if (cxp.MontoBrutoFacturaUSD <= 0m)
+                    cxp.MontoBrutoFacturaUSD = cxp.MontoTotalUSD;
+                var retUsd = Math.Round(retencion.MontoRetenidoUsd, 2, MidpointRounding.AwayFromZero);
+                if (retUsd > 0m)
+                {
+                    cxp.MontoRetencionIslrUSD = retUsd;
+                    cxp.SaldoPendienteUSD = Math.Max(0m, Math.Round(cxp.SaldoPendienteUSD - retUsd, 2, MidpointRounding.AwayFromZero));
+                    if (cxp.SaldoPendienteUSD <= 0.005m)
+                    {
+                        cxp.SaldoPendienteUSD = 0m;
+                        cxp.Estado = "Pagada";
+                    }
+                    await _context.SaveChangesAsync();
+                }
+            }
+        }
+        return resp;
+    }
 
     /// <summary>
     /// Número de comprobante SENIAT de ISLR: AAAAMM + 8 dígitos correlativos,

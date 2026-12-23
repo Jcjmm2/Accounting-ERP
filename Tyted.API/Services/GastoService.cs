@@ -16,11 +16,22 @@ public class GastoService
 {
     private readonly TytedContext _context;
     private readonly ValidadorDuplicadoFiscalCompraService _validadorDuplicado;
+    private readonly MotorAsientosAutomaticos? _motor;
+    private readonly RetencionIvaService? _retencionIva;
+    private readonly RetencionIslrService? _retencionIslr;
 
-    public GastoService(TytedContext context, ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null)
+    public GastoService(
+        TytedContext context,
+        ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null,
+        MotorAsientosAutomaticos? motor = null,
+        RetencionIvaService? retencionIva = null,
+        RetencionIslrService? retencionIslr = null)
     {
         _context = context;
         _validadorDuplicado = validadorDuplicado ?? new ValidadorDuplicadoFiscalCompraService(context);
+        _motor = motor;
+        _retencionIva = retencionIva;
+        _retencionIslr = retencionIslr;
     }
 
     /// <summary>Listado filtrado por empresa y rango del periodo contable activo.</summary>
@@ -103,7 +114,13 @@ public class GastoService
             NumeroFactura = dto.NumeroFactura,
             NumeroControl = dto.NumeroControl,
             TipoTransaccion = dto.TipoTransaccion ?? string.Empty,
-            TasaDeCambio = tasa
+            TasaDeCambio = tasa,
+            PorcentajeRetencionIva = dto.PorcentajeRetencionIva,
+            EsCredito = dto.EsCredito,
+            FechaVencimiento = dto.EsCredito ? (dto.FechaVencimiento ?? dto.Fecha.AddDays(15)) : null,
+            CuentaCajaBancoId = !dto.EsCredito ? dto.CuentaCajaBancoId : null,
+            CuentaBancariaId = !dto.EsCredito ? dto.CuentaBancariaId : null,
+            ReferenciaPago = !dto.EsCredito && !string.IsNullOrWhiteSpace(dto.ReferenciaPago) ? dto.ReferenciaPago.Trim() : null
         };
 
         if (string.IsNullOrWhiteSpace(gasto.Concepto))
@@ -296,16 +313,164 @@ public class GastoService
         gasto.AsientoContableId = null;
         gasto.Usuario = string.IsNullOrWhiteSpace(usuario) ? "FISCAL" : usuario;
 
-        _context.Gastos.Add(gasto);
+        if (gasto.EsCredito && !gasto.CodigoProv.HasValue)
+            throw new InvalidOperationException("Los gastos a crédito requieren seleccionar un proveedor.");
+
+        if (ivaBsFinal <= 0m)
+            gasto.PorcentajeRetencionIva = 0m;
+        else if (gasto.PorcentajeRetencionIva > 0m && gasto.PorcentajeRetencionIva is not (75m or 100m))
+            throw new InvalidOperationException("El porcentaje de retención de IVA debe ser 0, 75 o 100.");
+
+        if (!gasto.EsCredito && gasto.CuentaBancariaId.HasValue && !gasto.CuentaCajaBancoId.HasValue)
+        {
+            gasto.CuentaCajaBancoId = await _context.CuentasBancarias
+                .AsNoTracking()
+                .Where(b => b.Id == gasto.CuentaBancariaId.Value && b.EmpresaId == gasto.EmpresaId && b.Activa)
+                .Select(b => (int?)b.CuentaContableId)
+                .FirstOrDefaultAsync();
+        }
+
+        using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            await _context.SaveChangesAsync();
+            _context.Gastos.Add(gasto);
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex) when (ValidadorDuplicadoFiscalCompraService.EsViolacionIndiceUnicoPostgres(ex))
+            {
+                throw new DuplicadoFiscalException(
+                    $"⛔ Factura duplicada: Ya existe un gasto activo para este proveedor con la factura N° {gasto.NumeroFactura} (Control: {gasto.NumeroControl}).");
+            }
+
+            RetencionIvaEmitida? retIvaGasto = null;
+            if (gasto.PorcentajeRetencionIva is 75m or 100m && ivaBsFinal > 0m)
+            {
+                var retService = _retencionIva ?? (_motor != null ? new RetencionIvaService(_context, _motor) : null);
+                if (retService != null)
+                {
+                    retIvaGasto = await retService.EmitirSobreDocumentoAsync(
+                        gasto.EmpresaId,
+                        (int)gasto.PorcentajeRetencionIva,
+                        gastoId: gasto.Id,
+                        contabilizarCausacion: false);
+                    gasto.RetencionIvaId = retIvaGasto.Id;
+                    gasto.RetencionIvaNumero = retIvaGasto.NumeroComprobante;
+                }
+            }
+
+            if (gasto.EsCredito)
+            {
+                var totalUsd = tasa > 0m
+                    ? Math.Round(gasto.TotalMonedaExt / tasa, 2, MidpointRounding.AwayFromZero)
+                    : gasto.Monto;
+                var retIvaBs = retIvaGasto?.MontoRetenidoBs ?? 0m;
+                var retIvaUsd = tasa > 0m ? Math.Round(retIvaBs / tasa, 2, MidpointRounding.AwayFromZero) : 0m;
+                var netoUsd = Math.Max(0m, Math.Round(totalUsd - retIvaUsd, 2, MidpointRounding.AwayFromZero));
+
+                _context.CuentasPorPagar.Add(new CuentaPorPagar
+                {
+                    GastoId = gasto.Id,
+                    EmpresaId = gasto.EmpresaId,
+                    MontoBrutoFacturaUSD = totalUsd,
+                    MontoRetencionIvaUSD = retIvaUsd,
+                    MontoRetencionIslrUSD = 0m,
+                    MontoTotalUSD = netoUsd,
+                    SaldoPendienteUSD = netoUsd,
+                    FechaRegistro = DateHelper.GetVenezuelaTime(),
+                    FechaVencimiento = gasto.FechaVencimiento ?? gasto.Fecha.AddDays(15),
+                    Estado = netoUsd <= 0.005m ? "Pagada" : "Pendiente"
+                });
+                await _context.SaveChangesAsync();
+            }
+
+            await transaction.CommitAsync();
+            return gasto;
         }
-        catch (DbUpdateException ex) when (ValidadorDuplicadoFiscalCompraService.EsViolacionIndiceUnicoPostgres(ex))
+        catch
         {
-            throw new DuplicadoFiscalException(
-                $"⛔ Factura duplicada: Ya existe un gasto activo para este proveedor con la factura N° {gasto.NumeroFactura} (Control: {gasto.NumeroControl}).");
+            await transaction.RollbackAsync();
+            throw;
         }
-        return gasto;
+    }
+
+    public async Task AnularGastoAsync(int id, int usuarioId = 1, string? motivo = null)
+    {
+        using var transaction = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            var gasto = await _context.Gastos.FirstOrDefaultAsync(g => g.Id == id)
+                ?? throw new InvalidOperationException("El gasto no existe.");
+            if (gasto.IsAnulada)
+                throw new InvalidOperationException("Este gasto ya fue anulado.");
+
+            await _context.ValidarPeriodoAbiertoParaDocumentoAsync(gasto.EmpresaId, gasto.Fecha, "anular el gasto");
+
+            var cxp = await _context.CuentasPorPagar
+                .FirstOrDefaultAsync(c => c.GastoId == id && c.EmpresaId == gasto.EmpresaId);
+            if (cxp != null && await _context.AbonosCXP.AnyAsync(a => a.CuentaPorPagarId == cxp.Id && a.EmpresaId == gasto.EmpresaId))
+                throw new InvalidOperationException("No se puede anular este gasto porque ya posee pagos aplicados en Cuentas por Pagar.");
+
+            var movBancos = await _context.MovimientosBancarios
+                .Where(m => m.EmpresaId == gasto.EmpresaId
+                    && m.EstadoConciliacion != "ANULADO"
+                    && ((m.OrigenModulo == "GASTO" && m.OrigenId == id)
+                        || (cxp != null && m.OrigenModulo == "CXP" && m.OrigenId == cxp.Id)))
+                .ToListAsync();
+            if (movBancos.Any(m => m.EstadoConciliacion == "CONCILIADO"))
+                throw new InvalidOperationException("No se puede anular este gasto porque tiene movimientos bancarios ya conciliados.");
+            foreach (var mov in movBancos)
+                mov.EstadoConciliacion = "ANULADO";
+
+            if (cxp != null)
+            {
+                cxp.Estado = "Anulada";
+                cxp.SaldoPendienteUSD = 0m;
+            }
+
+            var retIvaActiva = await _context.RetencionesIvaEmitidas
+                .FirstOrDefaultAsync(r => r.GastoId == gasto.Id && r.EmpresaId == gasto.EmpresaId && r.Estado == "Emitida");
+            if (retIvaActiva != null && _motor != null)
+            {
+                var retIvaSvc = _retencionIva ?? new RetencionIvaService(_context, _motor);
+                bool asientoIndependiente = retIvaActiva.AsientoContableId.HasValue
+                    && retIvaActiva.AsientoContableId != gasto.AsientoContableId;
+                await retIvaSvc.AnularPorDocumentoAsync(
+                    gasto.EmpresaId,
+                    compraId: null,
+                    gastoId: gasto.Id,
+                    motivo: motivo ?? $"Anulación gasto #{gasto.NumeroFactura}",
+                    usuarioId: usuarioId,
+                    generarReversoSiContabilizada: asientoIndependiente);
+            }
+
+            var retIslrActiva = await _context.RetencionesIslrEmitidas
+                .FirstOrDefaultAsync(r => r.GastoId == gasto.Id && r.EmpresaId == gasto.EmpresaId && r.Estado == "Emitida");
+            if (retIslrActiva != null && _motor != null)
+            {
+                var retIslrSvc = _retencionIslr ?? new RetencionIslrService(_context, _motor, new ConfigService(_context));
+                await retIslrSvc.AnularAsync(retIslrActiva, motivo ?? $"Anulación gasto #{gasto.NumeroFactura}", usuarioId);
+            }
+
+            if (gasto.AsientoContableId.HasValue && _motor != null)
+            {
+                await _motor.GenerarAsientoReversoEstrictoAsync(
+                    gasto.EmpresaId,
+                    gasto.AsientoContableId.Value,
+                    gasto.Fecha,
+                    $"ANULACIÓN GASTO #{gasto.NumeroFactura ?? gasto.Id.ToString()}",
+                    usuarioId);
+            }
+
+            gasto.IsAnulada = true;
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 }

@@ -2,6 +2,7 @@ import { useContext } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fmt, TIPOS_TRANSACCION } from './libroComprasHelpers';
 import SelectorPeriodoDoc from './SelectorPeriodoDoc';
+import SelectorTasaYRetencionFiscal from './SelectorTasaYRetencionFiscal';
 import { diaIso } from './periodoDocHelper';
 import AlertaDuplicadoFiscal from './AlertaDuplicadoFiscal';
 import { normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
@@ -30,7 +31,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
     contabilizarGastoAuto, setContabilizarGastoAuto,
     guardandoGasto, guardarGasto,
     cambiarFechaGasto, cambiarPeriodoGasto, avisoPeriodo,
-    avisoEmision, esEmisionAnterior, duplicado
+    avisoEmision, esEmisionAnterior, duplicado, tasaHook
   } = alta;
 
   const manejarBlurFiscal = (campo, valor) => {
@@ -53,7 +54,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
             style={controlFiscal}
           />
         </div>
-        <div className="fiscal-span-4">
+        <div className="fiscal-span-5">
           <SelectorPeriodoDoc
             label="Período Imputación (Libro / F.30)"
             periodos={periodos}
@@ -61,7 +62,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
             onChange={cambiarPeriodoGasto}
           />
         </div>
-        <div className="fiscal-span-6">
+        <div className="fiscal-span-5">
           <label style={labelFiscal}>Proveedor {hayLineaGravada ? '*' : '(opcional)'}</label>
           <div style={{ display: 'flex', gap: '6px' }}>
             <select value={formGasto.codigoProv} onChange={(e) => setFormGasto({ ...formGasto, codigoProv: e.target.value })} style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}>
@@ -143,6 +144,18 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
           </select>
         </div>
       </div>
+
+      <SelectorTasaYRetencionFiscal
+        fechaEmision={formGasto.fecha}
+        tasaHook={tasaHook}
+        porcentajeRetencionIva={formGasto.porcentajeRetencionIva}
+        onChangePorcentajeRetencionIva={(val) => setFormGasto((prev) => ({ ...prev, porcentajeRetencionIva: val }))}
+        ivaTotalBs={totalesGasto.iva}
+        esCredito={Boolean(formGasto.esCredito)}
+        onChangeEsCredito={(val) => setFormGasto((prev) => ({ ...prev, esCredito: Boolean(val) }))}
+        fechaVencimiento={formGasto.fechaVencimiento || ''}
+        onChangeFechaVencimiento={(val) => setFormGasto((prev) => ({ ...prev, fechaVencimiento: val }))}
+      />
 
       {/* Aviso: factura emitida en fecha anterior al periodo de imputación */}
       <AlertaDuplicadoFiscal
@@ -226,21 +239,22 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
         );
       })()}
 
-      <div style={barraPieFormulario}>
-        <div style={{ display: 'flex', gap: '8px 16px', flexWrap: 'wrap', fontSize: '0.8rem' }}>
-          <span><b style={{ color: '#94a3b8' }}>Exento:</b> Bs. {fmt(totalesGasto.exento)}</span>
-          <span><b style={{ color: '#94a3b8' }}>Base 8% + IVA 8%:</b> Bs. {fmt(totalesGasto.base8)} + {fmt(totalesGasto.iva8)}</span>
-          <span><b style={{ color: '#94a3b8' }}>Base 16% + IVA 16%:</b> Bs. {fmt(totalesGasto.base16)} + {fmt(totalesGasto.iva16)}</span>
-          <span><b style={{ color: '#94a3b8' }}>Base 31% + IVA 31%:</b> Bs. {fmt(totalesGasto.base31)} + {fmt(totalesGasto.iva31)}</span>
-          <span><b style={{ color: '#94a3b8' }}>Base total:</b> Bs. {fmt(totalesGasto.base)}</span>
-          <span><b style={{ color: '#fbbf24' }}>IVA total:</b> Bs. {fmt(totalesGasto.iva)}</span>
-          <b style={{ color: '#34d399', fontSize: '1rem' }}>Total Bs.: {fmt(totalesGasto.total)}</b>
-        </div>
+      <div style={{ borderTop: '1px solid #334155', paddingTop: '12px', marginTop: '14px', display: 'flex', gap: '8px 16px', flexWrap: 'wrap', fontSize: '0.82rem', alignItems: 'center' }}>
+        <span><b style={{ color: '#94a3b8' }}>Exento:</b> Bs. {fmt(totalesGasto.exento)}</span>
+        <span><b style={{ color: '#94a3b8' }}>Base 8% + IVA 8%:</b> Bs. {fmt(totalesGasto.base8)} + {fmt(totalesGasto.iva8)}</span>
+        <span><b style={{ color: '#94a3b8' }}>Base 16% + IVA 16%:</b> Bs. {fmt(totalesGasto.base16)} + {fmt(totalesGasto.iva16)}</span>
+        <span><b style={{ color: '#94a3b8' }}>Base 31% + IVA 31%:</b> Bs. {fmt(totalesGasto.base31)} + {fmt(totalesGasto.iva31)}</span>
+        <span><b style={{ color: '#94a3b8' }}>Base total:</b> Bs. {fmt(totalesGasto.base)}</span>
+        <span><b style={{ color: '#fbbf24' }}>IVA total:</b> Bs. {fmt(totalesGasto.iva)}</span>
+        <b style={{ color: '#34d399', fontSize: '1.02rem' }}>Total Bs.: {fmt(totalesGasto.total)}</b>
+      </div>
+
+      <div style={{ ...barraPieFormulario, marginTop: '10px', paddingTop: '12px' }}>
+        <label style={{ fontSize: '0.82rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center', cursor: 'pointer' }}>
+          <input type="checkbox" checked={contabilizarGastoAuto} onChange={(e) => setContabilizarGastoAuto(e.target.checked)} />
+          🧾 Contabilizar automáticamente
+        </label>
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
-            <input type="checkbox" checked={contabilizarGastoAuto} onChange={(e) => setContabilizarGastoAuto(e.target.checked)} />
-            🧾 Contabilizar automáticamente
-          </label>
           <button onClick={onCancelar} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
           <button
             onClick={guardarGasto}

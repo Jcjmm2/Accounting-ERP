@@ -172,10 +172,18 @@ export const fiscalApi = {
     return response.data;
   },
 
-  // porcentaje: 75 o 100 (sobre el IVA de la factura). Una sola retención
-  // vigente por factura (el backend responde 400 si ya existe).
-  emitirRetencionIva: async ({ compraId, empresaId, porcentaje }) => {
-    const response = await api.post('/retenciones-iva', { compraId, empresaId, porcentaje });
+  // porcentaje: 75 o 100 (sobre el IVA de la factura o gasto).
+  emitirRetencionIva: async ({
+    compraId = null,
+    gastoId = null,
+    empresaId,
+    porcentaje,
+    contabilizarCausacion = false,
+    actualizarCxp = true
+  }) => {
+    const response = await api.post('/retenciones-iva', {
+      compraId, gastoId, empresaId, porcentaje, contabilizarCausacion, actualizarCxp
+    });
     return response.data;
   },
 
@@ -278,6 +286,18 @@ export const fiscalApi = {
 
   crearGasto: async (gasto) => {
     const response = await api.post('/gastos', gasto);
+    return response.data;
+  },
+
+  anularCompra: async (id) => {
+    const response = await api.post(`/Compras/anular/${id}`);
+    return response.data;
+  },
+
+  anularGasto: async (id, motivo = null) => {
+    const response = await api.post(`/gastos/anular/${id}`, null, {
+      params: motivo ? { motivo } : {}
+    });
     return response.data;
   },
 

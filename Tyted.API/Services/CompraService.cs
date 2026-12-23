@@ -11,17 +11,23 @@ namespace Tyted.API.Services
         private readonly MotorAsientosAutomaticos? _motor;
         private readonly BancosService? _bancos;
         private readonly ValidadorDuplicadoFiscalCompraService _validadorDuplicado;
+        private readonly RetencionIvaService? _retencionIva;
+        private readonly RetencionIslrService? _retencionIslr;
 
         public CompraService(
             TytedContext context,
             MotorAsientosAutomaticos? motor = null,
             BancosService? bancos = null,
-            ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null)
+            ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null,
+            RetencionIvaService? retencionIva = null,
+            RetencionIslrService? retencionIslr = null)
         {
             _context = context;
             _motor = motor;
             _bancos = bancos;
             _validadorDuplicado = validadorDuplicado ?? new ValidadorDuplicadoFiscalCompraService(context);
+            _retencionIva = retencionIva;
+            _retencionIslr = retencionIslr;
         }
 
         public async Task<Compra> RegistrarCompraAsync(Compra compra, int usuarioId = 1, bool contabilizarAutomaticamente = true)
@@ -147,6 +153,11 @@ namespace Tyted.API.Services
                 }
 
                 // 6. Persistencia inicial para obtener compra.Id
+                if (compra.IvaMonedaExt <= 0m && compra.IvaMonedaBase <= 0m)
+                    compra.PorcentajeRetencionIva = 0m;
+                else if (compra.PorcentajeRetencionIva > 0m && compra.PorcentajeRetencionIva is not (75m or 100m))
+                    throw new InvalidOperationException("El porcentaje de retención de IVA debe ser 0, 75 o 100.");
+
                 await _context.SaveChangesAsync();
 
                 if (lotesNuevos.Count > 0)
@@ -159,36 +170,73 @@ namespace Tyted.API.Services
                     await _context.SaveChangesAsync();
                 }
 
-                // 7. Cuenta por Pagar automática si es compra a crédito
+                // 6b. Emisión en causación de Retención de IVA (Contribuyente Especial)
+                RetencionIvaEmitida? retIvaEmitida = null;
+                if (compra.PorcentajeRetencionIva is 75m or 100m && (compra.IvaMonedaExt > 0m || compra.IvaMonedaBase > 0m))
+                {
+                    var retService = _retencionIva ?? (_motor != null ? new RetencionIvaService(_context, _motor) : null);
+                    if (retService != null)
+                    {
+                        retIvaEmitida = await retService.EmitirSobreDocumentoAsync(
+                            compra.EmpresaId,
+                            (int)compra.PorcentajeRetencionIva,
+                            compraId: compra.Id,
+                            contabilizarCausacion: false,
+                            usuarioId: usuarioId,
+                            actualizarCxpSiPendiente: false);
+                        compra.RetencionIvaId = retIvaEmitida.Id;
+                        compra.RetencionIvaNumero = retIvaEmitida.NumeroComprobante;
+                    }
+                }
+
+                var retIvaBs = retIvaEmitida?.MontoRetenidoBs ?? 0m;
+                var retIvaUsd = retIvaEmitida != null
+                    ? (tasa > 0m ? Math.Round(retIvaBs / tasa, 2, MidpointRounding.AwayFromZero) : retIvaEmitida.MontoRetenido)
+                    : 0m;
+                var totalBsCompra = compra.TotalMonedaExt > 0m
+                    ? compra.TotalMonedaExt
+                    : Math.Round(compra.TotalMonedaBase * tasa, 2, MidpointRounding.AwayFromZero);
+                var netoPagarBs = Math.Max(0m, Math.Round(totalBsCompra - retIvaBs, 2, MidpointRounding.AwayFromZero));
+                var netoPagarUsd = Math.Max(0m, Math.Round(compra.TotalMonedaBase - retIvaUsd, 2, MidpointRounding.AwayFromZero));
+
+                // 7. Cuenta por Pagar automática si es compra a crédito (por el NETO REAL)
                 if (compra.EsCredito)
                 {
                     var cxp = new CuentaPorPagar
                     {
                         CompraId = compra.Id,
                         EmpresaId = compra.EmpresaId,
-                        MontoTotalUSD = compra.TotalMonedaBase,
-                        SaldoPendienteUSD = compra.TotalMonedaBase,
+                        MontoBrutoFacturaUSD = compra.TotalMonedaBase,
+                        MontoRetencionIvaUSD = retIvaUsd,
+                        MontoRetencionIslrUSD = 0m,
+                        MontoTotalUSD = netoPagarUsd,
+                        SaldoPendienteUSD = netoPagarUsd,
                         FechaRegistro = DateHelper.GetVenezuelaTime(),
                         FechaVencimiento = compra.FechaVencimiento ?? compra.FechaCompra.AddDays(15),
-                        Estado = "Pendiente"
+                        Estado = netoPagarUsd <= 0.005m ? "Pagada" : "Pendiente"
                     };
                     _context.CuentasPorPagar.Add(cxp);
                     await _context.SaveChangesAsync();
                 }
 
-                // 8. Contabilización automática y movimiento bancario (si contado)
-                if (contabilizarAutomaticamente && _motor != null && compra.TotalMonedaExt > 0m)
+                // 8. Contabilización automática (incluye IVA Retenido en el mismo asiento) y banco por NETO (si contado)
+                if (contabilizarAutomaticamente && _motor != null && totalBsCompra > 0m)
                 {
+                    bool bancoEnUsd = false;
                     // Si viene CuentaBancariaId sin CuentaCajaBancoId, resolver su CuentaContableId
-                    if (!compra.EsCredito && compra.CuentaBancariaId.HasValue && !compra.CuentaCajaBancoId.HasValue)
+                    if (!compra.EsCredito && compra.CuentaBancariaId.HasValue)
                     {
-                        var ctaBanco = await _context.CuentasBancarias
+                        var ctaBancoInfo = await _context.CuentasBancarias
                             .AsNoTracking()
                             .Where(b => b.Id == compra.CuentaBancariaId.Value && b.EmpresaId == compra.EmpresaId)
-                            .Select(b => (int?)b.CuentaContableId)
+                            .Select(b => new { b.CuentaContableId, b.Moneda })
                             .FirstOrDefaultAsync();
-                        if (ctaBanco.HasValue)
-                            compra.CuentaCajaBancoId = ctaBanco.Value;
+                        if (ctaBancoInfo != null)
+                        {
+                            if (!compra.CuentaCajaBancoId.HasValue)
+                                compra.CuentaCajaBancoId = ctaBancoInfo.CuentaContableId;
+                            bancoEnUsd = string.Equals(ctaBancoInfo.Moneda, "USD", StringComparison.OrdinalIgnoreCase);
+                        }
                     }
 
                     var resAsiento = await _motor.GenerarAsientoCompraAsync(compra, usuarioId);
@@ -198,7 +246,7 @@ namespace Tyted.API.Services
                             $"La compra no se registró porque no se pudo contabilizar: {resAsiento.Advertencia ?? resAsiento.Mensaje}");
                     }
 
-                    if (!compra.EsCredito && _bancos != null)
+                    if (!compra.EsCredito && _bancos != null && netoPagarBs > 0.005m)
                     {
                         await _bancos.RegistrarMovimientoAutomaticoAsync(
                             compra.EmpresaId,
@@ -212,9 +260,9 @@ namespace Tyted.API.Services
                             $"Compra contado #{compra.NumeroFactura}",
                             "COMPRA",
                             compra.Id,
-                            compra.TotalMonedaExt,
+                            netoPagarBs,
                             tasa,
-                            null,
+                            bancoEnUsd ? netoPagarUsd : null,
                             saveChanges: true);
                     }
                 }
@@ -236,7 +284,7 @@ namespace Tyted.API.Services
             }
         }
 
-        public async Task AnularCompraAsync(int id)
+        public async Task AnularCompraAsync(int id, int usuarioId = 1, string? motivo = null)
         {
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -247,6 +295,26 @@ namespace Tyted.API.Services
 
                 if (compra == null) throw new Exception("La compra no existe.");
                 if (compra.IsAnulada) throw new Exception("Esta compra ya fue anulada.");
+
+                await _context.ValidarPeriodoAbiertoParaDocumentoAsync(compra.EmpresaId, compra.FechaCompra, "anular la compra");
+
+                var cxp = await _context.CuentasPorPagar
+                    .FirstOrDefaultAsync(c => c.CompraId == id && c.EmpresaId == compra.EmpresaId);
+                if (cxp != null && await _context.AbonosCXP.AnyAsync(a => a.CuentaPorPagarId == cxp.Id && a.EmpresaId == compra.EmpresaId))
+                {
+                    throw new InvalidOperationException("No se puede anular esta compra porque ya posee abonos/pagos aplicados en Cuentas por Pagar.");
+                }
+
+                var movBancos = await _context.MovimientosBancarios
+                    .Where(m => m.EmpresaId == compra.EmpresaId
+                        && m.EstadoConciliacion != "ANULADO"
+                        && ((m.OrigenModulo == "COMPRA" && m.OrigenId == id)
+                            || (cxp != null && m.OrigenModulo == "CXP" && m.OrigenId == cxp.Id)))
+                    .ToListAsync();
+                if (movBancos.Any(m => m.EstadoConciliacion == "CONCILIADO"))
+                    throw new InvalidOperationException("No se puede anular esta compra porque tiene movimientos bancarios ya conciliados.");
+                foreach (var mov in movBancos)
+                    mov.EstadoConciliacion = "ANULADO";
 
                 // Las compras de origen FISCAL nunca tocaron stock ni kardex:
                 // su anulación tampoco revierte inventario (sólo cambia estado).
@@ -300,13 +368,45 @@ namespace Tyted.API.Services
                     lote.Activo = false;
                 }
 
-                // 3. ANULAR CUENTA POR PAGAR
-                var cxp = await _context.CuentasPorPagar
-                    .FirstOrDefaultAsync(c => c.CompraId == id && c.EmpresaId == compra.EmpresaId);
+                // 3. ANULAR CUENTA POR PAGAR + RETENCIONES COORDINADAS + REVERSO ASIENTO
                 if (cxp != null)
                 {
                     cxp.Estado = "Anulada";
                     cxp.SaldoPendienteUSD = 0;
+                }
+
+                var retIvaActiva = await _context.RetencionesIvaEmitidas
+                    .FirstOrDefaultAsync(r => r.CompraId == compra.Id && r.EmpresaId == compra.EmpresaId && r.Estado == "Emitida");
+                if (retIvaActiva != null && _motor != null)
+                {
+                    var retIvaSvc = _retencionIva ?? new RetencionIvaService(_context, _motor);
+                    bool asientoIndependiente = retIvaActiva.AsientoContableId.HasValue
+                        && retIvaActiva.AsientoContableId != compra.AsientoContableId;
+                    await retIvaSvc.AnularPorDocumentoAsync(
+                        compra.EmpresaId,
+                        compraId: compra.Id,
+                        gastoId: null,
+                        motivo: motivo ?? $"Anulación compra #{compra.NumeroFactura}",
+                        usuarioId: usuarioId,
+                        generarReversoSiContabilizada: asientoIndependiente);
+                }
+
+                var retIslrActiva = await _context.RetencionesIslrEmitidas
+                    .FirstOrDefaultAsync(r => r.CompraId == compra.Id && r.EmpresaId == compra.EmpresaId && r.Estado == "Emitida");
+                if (retIslrActiva != null && _motor != null)
+                {
+                    var retIslrSvc = _retencionIslr ?? new RetencionIslrService(_context, _motor, new ConfigService(_context));
+                    await retIslrSvc.AnularAsync(retIslrActiva, motivo ?? $"Anulación compra #{compra.NumeroFactura}", usuarioId);
+                }
+
+                if (compra.AsientoContableId.HasValue && _motor != null)
+                {
+                    await _motor.GenerarAsientoReversoEstrictoAsync(
+                        compra.EmpresaId,
+                        compra.AsientoContableId.Value,
+                        compra.FechaCompra,
+                        $"ANULACIÓN COMPRA #{compra.NumeroFactura ?? compra.Id.ToString()}",
+                        usuarioId);
                 }
 
                 compra.IsAnulada = true;
@@ -474,6 +574,11 @@ namespace Tyted.API.Services
                 }
                 compra.TasaDeCambio = tasa;
 
+                if (compra.IvaMonedaExt <= 0m && compra.IvaMonedaBase <= 0m)
+                    compra.PorcentajeRetencionIva = 0m;
+                else if (compra.PorcentajeRetencionIva > 0m && compra.PorcentajeRetencionIva is not (75m or 100m))
+                    throw new InvalidOperationException("El porcentaje de retención de IVA debe ser 0, 75 o 100.");
+
                 _context.Compras.Add(compra);
                 try
                 {
@@ -484,6 +589,46 @@ namespace Tyted.API.Services
                     throw new DuplicadoFiscalException(
                         $"⛔ Factura duplicada: Ya existe una compra activa para este proveedor con la factura N° {compra.NumeroFactura} (Control: {compra.NumeroControl ?? "S/N"}).");
                 }
+
+                RetencionIvaEmitida? retIvaFiscal = null;
+                if (compra.PorcentajeRetencionIva is 75m or 100m && (compra.IvaMonedaExt > 0m || compra.IvaMonedaBase > 0m))
+                {
+                    var retService = _retencionIva ?? (_motor != null ? new RetencionIvaService(_context, _motor) : null);
+                    if (retService != null)
+                    {
+                        retIvaFiscal = await retService.EmitirSobreDocumentoAsync(
+                            compra.EmpresaId,
+                            (int)compra.PorcentajeRetencionIva,
+                            compraId: compra.Id,
+                            contabilizarCausacion: false);
+                        compra.RetencionIvaId = retIvaFiscal.Id;
+                        compra.RetencionIvaNumero = retIvaFiscal.NumeroComprobante;
+                    }
+                }
+
+                if (compra.EsCredito)
+                {
+                    var retIvaBsFiscal = retIvaFiscal?.MontoRetenidoBs ?? 0m;
+                    var retIvaUsdFiscal = retIvaFiscal != null
+                        ? (tasa > 0m ? Math.Round(retIvaBsFiscal / tasa, 2, MidpointRounding.AwayFromZero) : retIvaFiscal.MontoRetenido)
+                        : 0m;
+                    var netoUsdFiscal = Math.Max(0m, Math.Round(compra.TotalMonedaBase - retIvaUsdFiscal, 2, MidpointRounding.AwayFromZero));
+                    _context.CuentasPorPagar.Add(new CuentaPorPagar
+                    {
+                        CompraId = compra.Id,
+                        EmpresaId = compra.EmpresaId,
+                        MontoBrutoFacturaUSD = compra.TotalMonedaBase,
+                        MontoRetencionIvaUSD = retIvaUsdFiscal,
+                        MontoRetencionIslrUSD = 0m,
+                        MontoTotalUSD = netoUsdFiscal,
+                        SaldoPendienteUSD = netoUsdFiscal,
+                        FechaRegistro = DateHelper.GetVenezuelaTime(),
+                        FechaVencimiento = compra.FechaVencimiento ?? compra.FechaCompra.AddDays(15),
+                        Estado = netoUsdFiscal <= 0.005m ? "Pagada" : "Pendiente"
+                    });
+                    await _context.SaveChangesAsync();
+                }
+
                 await transaction.CommitAsync();
                 return compra;
             }

@@ -136,6 +136,12 @@ namespace Tyted.API.Models
         /// <summary>Flag transitorio de confirmación cuando coincide N° Factura con otro serial de máquina fiscal.</summary>
         [System.ComponentModel.DataAnnotations.Schema.NotMapped]
         public bool ConfirmarDuplicadoMaquinaDistinta { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public int? RetencionIvaId { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public string? RetencionIvaNumero { get; set; }
     }
 
 }

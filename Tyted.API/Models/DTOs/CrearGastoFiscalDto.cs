@@ -27,6 +27,12 @@ public class CrearGastoFiscalDto
     public decimal Total { get; set; }
     public decimal Alicuota { get; set; }
     public bool ConfirmarDuplicadoMaquinaDistinta { get; set; }
+    public decimal PorcentajeRetencionIva { get; set; }
+    public bool EsCredito { get; set; } = false;
+    public DateTime? FechaVencimiento { get; set; }
+    public int? CuentaCajaBancoId { get; set; }
+    public int? CuentaBancariaId { get; set; }
+    public string? ReferenciaPago { get; set; }
     public List<CrearGastoFiscalDetalleDto>? Detalles { get; set; }
 }
 

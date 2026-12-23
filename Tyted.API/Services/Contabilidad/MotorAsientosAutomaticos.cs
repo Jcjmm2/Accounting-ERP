@@ -896,6 +896,15 @@ public class MotorAsientosAutomaticos
         var montoBase = Math.Abs(subtotal);
         var montoIva = Math.Abs(iva);
 
+        var retIvaCausacion = compra.PorcentajeRetencionIva > 0m
+            ? await _context.RetencionesIvaEmitidas
+                .FirstOrDefaultAsync(r => r.CompraId == compra.Id && r.Estado == "Emitida" && !r.AsientoContableId.HasValue)
+            : null;
+        var montoRetIvaCausacion = retIvaCausacion != null
+            ? Math.Min(Math.Abs(retIvaCausacion.MontoRetenidoBs), montoTotal)
+            : 0m;
+        var montoHaberNeto = Math.Max(0m, Math.Round(montoTotal - montoRetIvaCausacion, 2, MidpointRounding.AwayFromZero));
+
         var codigoDebe = compra.EsGastoServicio
             ? await ResolverCodigoCuentaAsync(compra.EmpresaId, "GASTOS", _mapping.Gastos)
             : await ResolverCodigoCuentaAsync(compra.EmpresaId, "INVENTARIO", _mapping.Inventario);
@@ -924,6 +933,10 @@ public class MotorAsientosAutomaticos
         var cuentaIva = montoIva > 0m
             ? await BuscarCuentaActivaAsync(compra.EmpresaId,
                 await ResolverCodigoCuentaAsync(compra.EmpresaId, "IVA_CREDITO", _mapping.IvaCreditoFiscal), faltantes)
+            : null;
+        var cuentaIvaRet = montoRetIvaCausacion > 0.005m
+            ? await BuscarCuentaActivaAsync(compra.EmpresaId,
+                await ResolverCodigoCuentaAsync(compra.EmpresaId, "IVA_RETENCION", _mapping.IvaRetenidoPorEntregar), faltantes)
             : null;
 
         if (faltantes.Count > 0)
@@ -956,12 +969,16 @@ public class MotorAsientosAutomaticos
         var lineas = new List<AsientoDetalle>();
         if (!esNotaCredito)
         {
-            // Compra normal: Debe Compras (base) + IVA Crédito | Haber Proveedor/Caja (total)
+            // Compra normal: Debe Compras/Inventario (base) + IVA Crédito |
+            // Haber IVA Retenido por Entregar (si SPE retuvo en causación) + Proveedor/Banco/Caja (neto)
             if (montoBase > 0m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = montoBase, Haber = 0m });
             if (montoIva > 0m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = montoIva, Haber = 0m });
-            lineas.Add(new AsientoDetalle { CuentaContableId = cuentaHaber!.Id, Debe = 0m, Haber = montoTotal });
+            if (montoRetIvaCausacion > 0.005m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIvaRet!.Id, Debe = 0m, Haber = montoRetIvaCausacion });
+            if (montoHaberNeto > 0.005m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaHaber!.Id, Debe = 0m, Haber = montoHaberNeto });
         }
         else
         {
@@ -970,12 +987,16 @@ public class MotorAsientosAutomaticos
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaDebe!.Id, Debe = 0m, Haber = montoBase });
             if (montoIva > 0m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = 0m, Haber = montoIva });
-            lineas.Add(new AsientoDetalle { CuentaContableId = cuentaHaber!.Id, Debe = montoTotal, Haber = 0m });
+            if (montoRetIvaCausacion > 0.005m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIvaRet!.Id, Debe = montoRetIvaCausacion, Haber = 0m });
+            if (montoHaberNeto > 0.005m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaHaber!.Id, Debe = montoHaberNeto, Haber = 0m });
         }
 
         var numero = string.IsNullOrWhiteSpace(compra.NumeroFactura) ? "(s/n)" : compra.NumeroFactura;
         var etiquetaCompra = esNotaCredito ? "NOTA DE CRÉDITO/ANULACIÓN COMPRA" : "COMPRA";
         var concepto = $"{etiquetaCompra} {numero} control {compra.NumeroControl ?? "-"} total {montoTotal:0.00} Bs." +
+            (montoRetIvaCausacion > 0.005m ? $" (Ret. IVA {montoRetIvaCausacion:0.00}, Neto {montoHaberNeto:0.00})" : "") +
             (compra.PeriodoFiscalId.HasValue ? $" (Emisión: {compra.FechaCompra:dd/MM/yyyy})" : "");
         var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
         {
@@ -993,6 +1014,8 @@ public class MotorAsientosAutomaticos
 
         // Vínculo compra ↔ comprobante (base de la idempotencia)
         compra.AsientoContableId = asiento.Id;
+        if (retIvaCausacion != null)
+            retIvaCausacion.AsientoContableId = asiento.Id;
         await _context.SaveChangesAsync();
 
         return new MotorAsientosResponse
@@ -1044,9 +1067,6 @@ public class MotorAsientosAutomaticos
                 Advertencia = "El gasto no tiene monto."
             };
 
-        var codigoHaber = gasto.CodigoProv.HasValue
-            ? await ResolverCodigoCuentaAsync(gasto.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
-            : await ResolverCodigoCuentaAsync(gasto.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
         var faltantes = new List<string>();
 
         // Debe: la cuenta del CONCEPTO OPERACIONAL seleccionado (puente con el
@@ -1064,15 +1084,48 @@ public class MotorAsientosAutomaticos
         }
 
         var cuentaDebe = await BuscarCuentaActivaAsync(gasto.EmpresaId, codigoDebe, faltantes);
-        var cuentaHaber = await BuscarCuentaActivaAsync(gasto.EmpresaId, codigoHaber, faltantes);
+
+        CuentaContable? cuentaHaber = null;
+        if (!gasto.EsCredito && gasto.CuentaCajaBancoId.HasValue)
+        {
+            cuentaHaber = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == gasto.CuentaCajaBancoId.Value && c.EmpresaId == gasto.EmpresaId);
+            if (cuentaHaber != null && (!cuentaHaber.Activa || !cuentaHaber.EsMovimiento))
+            {
+                faltantes.Add(cuentaHaber.CodigoCuenta + " - no es una cuenta de movimiento");
+                cuentaHaber = null;
+            }
+        }
+        if (cuentaHaber == null)
+        {
+            var codigoHaber = gasto.EsCredito
+                ? await ResolverCodigoCuentaAsync(gasto.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
+                : await ResolverCodigoCuentaAsync(gasto.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
+            cuentaHaber = await BuscarCuentaActivaAsync(gasto.EmpresaId, codigoHaber, faltantes);
+        }
 
         // IVA del gasto capturado en Bs. (alícuotas 8/16/31 del formulario
         // fiscal): se debita TAL CUAL como IVA Crédito Fiscal — SIN conversión
-        // a otra moneda; el Haber es base + IVA, todo en Bolívares.
+        // a otra moneda; el Haber se divide entre IVA retenido (si SPE) y Banco/Caja/Proveedores neto.
         var iva = Math.Abs(gasto.IvaMonedaExt);
+        var totalGasto = Math.Round(monto + iva, 2, MidpointRounding.AwayFromZero);
+        var retIvaCausacion = gasto.PorcentajeRetencionIva > 0m
+            ? await _context.RetencionesIvaEmitidas
+                .FirstOrDefaultAsync(r => r.GastoId == gasto.Id && r.Estado == "Emitida" && !r.AsientoContableId.HasValue)
+            : null;
+        var montoRetIvaCausacion = retIvaCausacion != null
+            ? Math.Min(Math.Abs(retIvaCausacion.MontoRetenidoBs), totalGasto)
+            : 0m;
+        var montoHaberNeto = Math.Max(0m, Math.Round(totalGasto - montoRetIvaCausacion, 2, MidpointRounding.AwayFromZero));
+
         var cuentaIva = iva > 0m
             ? await BuscarCuentaActivaAsync(gasto.EmpresaId,
                 await ResolverCodigoCuentaAsync(gasto.EmpresaId, "IVA_CREDITO", _mapping.IvaCreditoFiscal), faltantes)
+            : null;
+        var cuentaIvaRet = montoRetIvaCausacion > 0.005m
+            ? await BuscarCuentaActivaAsync(gasto.EmpresaId,
+                await ResolverCodigoCuentaAsync(gasto.EmpresaId, "IVA_RETENCION", _mapping.IvaRetenidoPorEntregar), faltantes)
             : null;
 
         if (faltantes.Count > 0)
@@ -1102,7 +1155,19 @@ public class MotorAsientosAutomaticos
         var (periodo, fechaContable) = await ResolverPeriodoImputacionMotorAsync(
             gasto.EmpresaId, gasto.PeriodoFiscalId, gasto.Fecha);
 
-        var concepto = $"GASTO [{gasto.TipoTransaccion}] {gasto.Categoria ?? "S/CAT"} {gasto.Concepto} total {monto:0.00} Bs." +
+        var detalles = new List<AsientoDetalle>
+        {
+            new() { CuentaContableId = cuentaDebe!.Id, Debe = monto, Haber = 0m }
+        };
+        if (iva > 0m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = iva, Haber = 0m });
+        if (montoRetIvaCausacion > 0.005m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = cuentaIvaRet!.Id, Debe = 0m, Haber = montoRetIvaCausacion });
+        if (montoHaberNeto > 0.005m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = cuentaHaber!.Id, Debe = 0m, Haber = montoHaberNeto });
+
+        var concepto = $"GASTO [{gasto.TipoTransaccion}] {gasto.Categoria ?? "S/CAT"} {gasto.Concepto} total {totalGasto:0.00} Bs." +
+            (montoRetIvaCausacion > 0.005m ? $" (Ret. IVA {montoRetIvaCausacion:0.00}, Neto {montoHaberNeto:0.00})" : "") +
             (gasto.PeriodoFiscalId.HasValue ? $" (Emisión: {gasto.Fecha:dd/MM/yyyy})" : "");
         var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
         {
@@ -1115,23 +1180,13 @@ public class MotorAsientosAutomaticos
             OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
             Estado = "Aprobado",
             UsuarioId = usuarioId,
-            Detalles = iva > 0m
-                ? new List<AsientoDetalle>
-                {
-                    // Debe Gastos (base) + Debe IVA Crédito Fiscal | Haber total
-                    new() { CuentaContableId = cuentaDebe!.Id, Debe = monto, Haber = 0m },
-                    new() { CuentaContableId = cuentaIva!.Id, Debe = iva, Haber = 0m },
-                    new() { CuentaContableId = cuentaHaber!.Id, Debe = 0m, Haber = monto + iva }
-                }
-                : new List<AsientoDetalle>
-                {
-                    new() { CuentaContableId = cuentaDebe!.Id, Debe = monto, Haber = 0m },
-                    new() { CuentaContableId = cuentaHaber!.Id, Debe = 0m, Haber = monto }
-                }
+            Detalles = detalles
         });
 
-        // Vínculo gasto ↔ comprobante (idempotencia)
+        // Vínculo gasto ↔ comprobante (idempotencia) + retención IVA
         gasto.AsientoContableId = asiento.Id;
+        if (retIvaCausacion != null)
+            retIvaCausacion.AsientoContableId = asiento.Id;
         await _context.SaveChangesAsync();
 
         return new MotorAsientosResponse
@@ -1139,8 +1194,8 @@ public class MotorAsientosAutomaticos
             Generada = true,
             AsientoId = asiento.Id,
             NumeroComprobante = asiento.NumeroComprobante,
-            TotalDebe = monto + iva,
-            TotalHaber = monto + iva,
+            TotalDebe = totalGasto,
+            TotalHaber = totalGasto,
             Mensaje = "Comprobante contable del gasto generado."
         };
     }
@@ -3136,11 +3191,24 @@ public class MotorAsientosAutomaticos
         return await BuscarCuentaActivaAsync(empresaId, codigoFallback, faltantes);
     }
 
-    public async Task<MotorAsientosResponse> GenerarAsientoPagoCxpAsync(
+    public Task<MotorAsientosResponse> GenerarAsientoPagoCxpAsync(
         CuentaPorPagar cxp, decimal montoBs, int? cuentaBancoCajaId, DateTime fecha, int usuarioId = 1, string? referencia = null)
+        => GenerarAsientoPagoCxpConRetencionIvaAsync(cxp, montoBs, 0m, cuentaBancoCajaId, fecha, usuarioId, referencia);
+
+    /// <summary>
+    /// Asiento unificado de pago a proveedor (Compra o Gasto a crédito):
+    /// Debe Proveedores (efectivoBs + ivaRetenidoNoContabilizadoBs) |
+    /// Haber Banco/Caja (efectivoBs) + Haber IVA_RETENCION (ivaRetenidoNoContabilizadoBs).
+    /// Si la retención de IVA ya fue contabilizada en causación, ivaRetenidoNoContabilizadoBs = 0.
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoPagoCxpConRetencionIvaAsync(
+        CuentaPorPagar cxp, decimal montoEfectivoBancoBs, decimal montoIvaRetenidoNoContabilizadoBs,
+        int? cuentaBancoCajaId, DateTime fecha, int usuarioId = 1, string? referencia = null)
     {
-        montoBs = Math.Abs(montoBs);
-        if (montoBs <= 0.005m)
+        montoEfectivoBancoBs = Math.Max(0m, Math.Round(montoEfectivoBancoBs, 2, MidpointRounding.AwayFromZero));
+        montoIvaRetenidoNoContabilizadoBs = Math.Max(0m, Math.Round(montoIvaRetenidoNoContabilizadoBs, 2, MidpointRounding.AwayFromZero));
+        var totalDebeProv = Math.Round(montoEfectivoBancoBs + montoIvaRetenidoNoContabilizadoBs, 2, MidpointRounding.AwayFromZero);
+        if (totalDebeProv <= 0.005m)
             return new MotorAsientosResponse { Generada = false, Mensaje = "Sin monto que contabilizar." };
 
         var faltantes = new List<string>();
@@ -3148,31 +3216,51 @@ public class MotorAsientosAutomaticos
         var cuentaProv = await BuscarCuentaActivaAsync(cxp.EmpresaId, codigoProv, faltantes);
 
         CuentaContable? cuentaHaber = null;
-        if (cuentaBancoCajaId.HasValue)
+        if (montoEfectivoBancoBs > 0.005m)
         {
-            cuentaHaber = await _context.CuentasContables
-                .AsNoTracking()
-                .FirstOrDefaultAsync(c => c.Id == cuentaBancoCajaId.Value && c.EmpresaId == cxp.EmpresaId);
-            if (cuentaHaber != null && (!cuentaHaber.Activa || !cuentaHaber.EsMovimiento))
+            if (cuentaBancoCajaId.HasValue)
             {
-                faltantes.Add(cuentaHaber.CodigoCuenta + " - no es una cuenta de movimiento");
-                cuentaHaber = null;
+                cuentaHaber = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == cuentaBancoCajaId.Value && c.EmpresaId == cxp.EmpresaId);
+                if (cuentaHaber != null && (!cuentaHaber.Activa || !cuentaHaber.EsMovimiento))
+                {
+                    faltantes.Add(cuentaHaber.CodigoCuenta + " - no es una cuenta de movimiento");
+                    cuentaHaber = null;
+                }
             }
+            if (cuentaHaber == null)
+                cuentaHaber = await BuscarCuentaActivaAsync(cxp.EmpresaId,
+                    await ResolverCodigoCuentaAsync(cxp.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
         }
-        if (cuentaHaber == null)
-            cuentaHaber = await BuscarCuentaActivaAsync(cxp.EmpresaId,
-                await ResolverCodigoCuentaAsync(cxp.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
 
-        if (cuentaProv == null || cuentaHaber == null)
+        var cuentaIvaRet = montoIvaRetenidoNoContabilizadoBs > 0.005m
+            ? await BuscarCuentaActivaAsync(cxp.EmpresaId,
+                await ResolverCodigoCuentaAsync(cxp.EmpresaId, "IVA_RETENCION", _mapping.IvaRetenidoPorEntregar), faltantes)
+            : null;
+
+        if (faltantes.Count > 0 || cuentaProv == null || (montoEfectivoBancoBs > 0.005m && cuentaHaber == null))
             return new MotorAsientosResponse
             {
                 Generada = false,
                 Mensaje = "Plan de cuentas incompleto.",
-                Advertencia = "No se encontró la cuenta PROVEEDORES o la cuenta de caja/banco activa: " + string.Join(", ", faltantes)
+                Advertencia = "No se encontró activa la cuenta requerida para el pago CxP: " + string.Join(", ", faltantes)
             };
 
         var periodo = await BuscarPeriodoAbiertoAsync(cxp.EmpresaId, fecha);
         var refTxt = string.IsNullOrWhiteSpace(referencia) ? string.Empty : $" (Ref. {referencia.Trim()})";
+        var retTxt = montoIvaRetenidoNoContabilizadoBs > 0.005m
+            ? $" + Ret. IVA {montoIvaRetenidoNoContabilizadoBs:0.00}"
+            : string.Empty;
+
+        var detalles = new List<AsientoDetalle>
+        {
+            new() { CuentaContableId = cuentaProv.Id, Debe = totalDebeProv, Haber = 0m, Referencia = referencia ?? string.Empty }
+        };
+        if (montoEfectivoBancoBs > 0.005m)
+            detalles.Add(new() { CuentaContableId = cuentaHaber!.Id, Debe = 0m, Haber = montoEfectivoBancoBs, Referencia = referencia ?? string.Empty });
+        if (montoIvaRetenidoNoContabilizadoBs > 0.005m)
+            detalles.Add(new() { CuentaContableId = cuentaIvaRet!.Id, Debe = 0m, Haber = montoIvaRetenidoNoContabilizadoBs, Referencia = referencia ?? string.Empty });
 
         var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
         {
@@ -3180,16 +3268,12 @@ public class MotorAsientosAutomaticos
             PeriodoContableId = periodo.Id,
             NumeroComprobante = string.Empty,
             FechaComprobante = fecha,
-            Concepto = $"ABONO CXP #{cxp.Id}{refTxt} monto {Math.Round(montoBs, 2):0.00} Bs.",
+            Concepto = $"ABONO CXP #{cxp.Id}{refTxt} neto {montoEfectivoBancoBs:0.00}{retTxt} Bs.",
             TipoComprobante = "Diario",
             OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
             Estado = "Aprobado",
             UsuarioId = usuarioId,
-            Detalles = new List<AsientoDetalle>
-            {
-                new() { CuentaContableId = cuentaProv.Id, Debe = montoBs, Haber = 0m, Referencia = referencia ?? string.Empty },
-                new() { CuentaContableId = cuentaHaber.Id, Debe = 0m, Haber = montoBs, Referencia = referencia ?? string.Empty }
-            }
+            Detalles = detalles
         });
 
         return new MotorAsientosResponse
@@ -3197,9 +3281,148 @@ public class MotorAsientosAutomaticos
             Generada = true,
             AsientoId = asiento.Id,
             NumeroComprobante = asiento.NumeroComprobante,
-            TotalDebe = montoBs,
-            TotalHaber = montoBs,
+            TotalDebe = totalDebeProv,
+            TotalHaber = totalDebeProv,
             Mensaje = "Comprobante contable del abono CXP generado."
+        };
+    }
+
+    /// <summary>
+    /// Contabiliza una retención de IVA emitida en forma tardía o sobre documento
+    /// ya contabilizado (Debe Proveedores/Banco/Caja | Haber IVA_RETENCION).
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoRetencionIvaCausacionAsync(
+        RetencionIvaEmitida retencion, bool esCredito, int? cuentaCajaBancoId, int? periodoFiscalId, int usuarioId = 1)
+    {
+        if (retencion.AsientoContableId.HasValue)
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                AsientoId = retencion.AsientoContableId.Value,
+                Mensaje = "La retención de IVA ya tiene comprobante contable."
+            };
+        if (retencion.Estado == "Anulada")
+            return new MotorAsientosResponse { Generada = false, Mensaje = "La retención de IVA está anulada." };
+
+        var monto = Math.Abs(retencion.MontoRetenidoBs);
+        if (monto <= 0.005m)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Monto de retención inválido." };
+
+        var faltantes = new List<string>();
+        CuentaContable? cuentaDebe = null;
+        if (!esCredito && cuentaCajaBancoId.HasValue)
+        {
+            cuentaDebe = await _context.CuentasContables
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == cuentaCajaBancoId.Value && c.EmpresaId == retencion.EmpresaId);
+            if (cuentaDebe != null && (!cuentaDebe.Activa || !cuentaDebe.EsMovimiento))
+                cuentaDebe = null;
+        }
+        if (cuentaDebe == null)
+        {
+            var codigoDebe = esCredito
+                ? await ResolverCodigoCuentaAsync(retencion.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
+                : await ResolverCodigoCuentaAsync(retencion.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
+            cuentaDebe = await BuscarCuentaActivaAsync(retencion.EmpresaId, codigoDebe, faltantes);
+        }
+
+        var cuentaIvaRet = await BuscarCuentaActivaAsync(retencion.EmpresaId,
+            await ResolverCodigoCuentaAsync(retencion.EmpresaId, "IVA_RETENCION", _mapping.IvaRetenidoPorEntregar), faltantes);
+
+        if (faltantes.Count > 0 || cuentaDebe == null || cuentaIvaRet == null)
+            return new MotorAsientosResponse
+            {
+                Generada = false,
+                Mensaje = "Plan de cuentas incompleto.",
+                Advertencia = "Cuentas faltantes o inactivas para retención IVA: " + string.Join(", ", faltantes)
+            };
+
+        var (periodo, fechaContable) = await ResolverPeriodoImputacionMotorAsync(
+            retencion.EmpresaId, periodoFiscalId, retencion.FechaRetencion);
+        var origenDoc = string.IsNullOrWhiteSpace(retencion.NumeroFactura) ? "(s/n)" : retencion.NumeroFactura;
+
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = retencion.EmpresaId,
+            PeriodoContableId = periodo.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fechaContable,
+            Concepto = $"RETENCIÓN IVA {retencion.NumeroComprobante} ({retencion.PorcentajeRetencion}%) doc {origenDoc} — {monto:0.00} Bs.",
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = new List<AsientoDetalle>
+            {
+                new() { CuentaContableId = cuentaDebe.Id, Debe = monto, Haber = 0m },
+                new() { CuentaContableId = cuentaIvaRet.Id, Debe = 0m, Haber = monto }
+            }
+        });
+
+        retencion.AsientoContableId = asiento.Id;
+        await _context.SaveChangesAsync();
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = monto,
+            TotalHaber = monto,
+            Mensaje = "Comprobante contable de retención de IVA generado."
+        };
+    }
+
+    /// <summary>
+    /// Reversa un comprobante contable existente en su mismo período (exige período abierto;
+    /// usado en anulación coordinada de Compras, Gastos y Retenciones de IVA).
+    /// </summary>
+    public async Task<MotorAsientosResponse> GenerarAsientoReversoEstrictoAsync(
+        int empresaId, int asientoOriginalId, DateTime fechaOperacion, string etiquetaConcepto, int usuarioId = 1)
+    {
+        var original = await _context.AsientosContables
+            .Include(a => a.Detalles)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(a => a.Id == asientoOriginalId && a.EmpresaId == empresaId);
+        if (original == null || original.Detalles.Count == 0)
+            return new MotorAsientosResponse { Generada = false, Mensaje = "Asiento original no encontrado." };
+
+        var periodoAbierto = await _context.BuscarPeriodoAbiertoAsync(empresaId, original.FechaComprobante);
+        if (periodoAbierto == null)
+            throw new InvalidOperationException(
+                $"No se puede anular: el período contable de la fecha {original.FechaComprobante:dd/MM/yyyy} está CERRADO.");
+
+        var lineas = original.Detalles.Select(d => new AsientoDetalle
+        {
+            CuentaContableId = d.CuentaContableId,
+            Debe = d.Haber,
+            Haber = d.Debe,
+            Referencia = d.Referencia
+        }).ToList();
+
+        var totalDebe = lineas.Sum(l => l.Debe);
+        var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
+        {
+            EmpresaId = empresaId,
+            PeriodoContableId = periodoAbierto.Id,
+            NumeroComprobante = string.Empty,
+            FechaComprobante = fechaOperacion == default ? original.FechaComprobante : original.FechaComprobante,
+            Concepto = etiquetaConcepto.Length > 500 ? etiquetaConcepto[..500] : etiquetaConcepto,
+            TipoComprobante = "Diario",
+            OrigenGeneracion = OrigenGeneracionAsiento.MotorFiscal,
+            Estado = "Aprobado",
+            UsuarioId = usuarioId,
+            Detalles = lineas
+        });
+
+        return new MotorAsientosResponse
+        {
+            Generada = true,
+            AsientoId = asiento.Id,
+            NumeroComprobante = asiento.NumeroComprobante,
+            TotalDebe = totalDebe,
+            TotalHaber = totalDebe,
+            Mensaje = "Comprobante de reverso generado."
         };
     }
 

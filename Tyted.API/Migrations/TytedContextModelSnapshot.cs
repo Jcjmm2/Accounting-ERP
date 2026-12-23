@@ -1527,7 +1527,7 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
-                    b.Property<int>("CompraId")
+                    b.Property<int?>("CompraId")
                         .HasColumnType("integer");
 
                     b.Property<int>("EmpresaId")
@@ -1542,6 +1542,18 @@ namespace Tyted.API.Migrations
                     b.Property<DateTime>("FechaVencimiento")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<int?>("GastoId")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("MontoBrutoFacturaUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoRetencionIslrUSD")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("MontoRetencionIvaUSD")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<decimal>("MontoTotalUSD")
                         .HasColumnType("decimal(18, 4)");
 
@@ -1553,6 +1565,8 @@ namespace Tyted.API.Migrations
                     b.HasIndex("CompraId");
 
                     b.HasIndex("EmpresaId");
+
+                    b.HasIndex("GastoId");
 
                     b.ToTable("CuentasPorPagar");
                 });
@@ -1809,6 +1823,9 @@ namespace Tyted.API.Migrations
                     b.Property<int?>("AsientoContableId")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("AsientoPagoId")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("Base16")
                         .HasColumnType("decimal(18, 4)");
 
@@ -1833,8 +1850,17 @@ namespace Tyted.API.Migrations
                     b.Property<int?>("ConceptoOperacionalId")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("CuentaBancariaId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("CuentaCajaBancoId")
+                        .HasColumnType("integer");
+
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("EsCredito")
+                        .HasColumnType("boolean");
 
                     b.Property<decimal>("Exento")
                         .HasColumnType("decimal(18, 4)");
@@ -1842,7 +1868,13 @@ namespace Tyted.API.Migrations
                     b.Property<DateTime>("Fecha")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<DateTime?>("FechaPago")
+                        .HasColumnType("timestamp without time zone");
+
                     b.Property<DateTime?>("FechaRegistroFiscal")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("FechaVencimiento")
                         .HasColumnType("timestamp without time zone");
 
                     b.Property<bool>("IsAnulada")
@@ -1880,6 +1912,13 @@ namespace Tyted.API.Migrations
 
                     b.Property<int?>("PeriodoFiscalId")
                         .HasColumnType("integer");
+
+                    b.Property<decimal>("PorcentajeRetencionIva")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("ReferenciaPago")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<decimal>("TasaDeCambio")
                         .HasColumnType("decimal(18, 4)");
@@ -3735,6 +3774,9 @@ namespace Tyted.API.Migrations
                     b.Property<int?>("AsientoContableId")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("AsientoReversoId")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("BaseImponible")
                         .HasColumnType("decimal(18, 4)");
 
@@ -3752,8 +3794,14 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<DateTime?>("FechaAnulacion")
+                        .HasColumnType("timestamp without time zone");
+
                     b.Property<DateTime>("FechaRetencion")
                         .HasColumnType("timestamp without time zone");
+
+                    b.Property<int?>("GastoId")
+                        .HasColumnType("integer");
 
                     b.Property<decimal>("IvaCalculado")
                         .HasColumnType("decimal(18, 4)");
@@ -3772,6 +3820,10 @@ namespace Tyted.API.Migrations
 
                     b.Property<decimal>("MontoRetenidoBs")
                         .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("MotivoAnulacion")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
 
                     b.Property<string>("NumeroComprobante")
                         .IsRequired()
@@ -3800,6 +3852,10 @@ namespace Tyted.API.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CompraId");
+
+                    b.HasIndex("GastoId")
+                        .IsUnique()
+                        .HasFilter("\"GastoId\" IS NOT NULL AND \"Estado\" = 'Emitida'");
 
                     b.ToTable("RetencionesIvaEmitidas");
                 });
@@ -4910,10 +4966,16 @@ namespace Tyted.API.Migrations
                     b.HasOne("Tyted.API.Models.Compra", "Compra")
                         .WithMany()
                         .HasForeignKey("CompraId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Tyted.API.Models.Gasto", "Gasto")
+                        .WithMany()
+                        .HasForeignKey("GastoId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Compra");
+
+                    b.Navigation("Gasto");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.DocumentoDigitalLog", b =>
@@ -5258,7 +5320,13 @@ namespace Tyted.API.Migrations
                         .WithMany()
                         .HasForeignKey("CompraId");
 
+                    b.HasOne("Tyted.API.Models.Gasto", "Gasto")
+                        .WithMany()
+                        .HasForeignKey("GastoId");
+
                     b.Navigation("Compra");
+
+                    b.Navigation("Gasto");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.RetencionIvaRecibida", b =>

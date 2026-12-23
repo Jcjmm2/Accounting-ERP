@@ -22,13 +22,20 @@ public class GastosController : ControllerBase
     private readonly MotorAsientosAutomaticos _motor;
     private readonly TytedContext _context;
     private readonly EmpresaAccessService _access;
+    private readonly BancosService? _bancos;
 
-    public GastosController(GastoService gastoService, MotorAsientosAutomaticos motor, TytedContext context, EmpresaAccessService access)
+    public GastosController(
+        GastoService gastoService,
+        MotorAsientosAutomaticos motor,
+        TytedContext context,
+        EmpresaAccessService access,
+        BancosService? bancos = null)
     {
         _gastoService = gastoService;
         _motor = motor;
         _context = context;
         _access = access;
+        _bancos = bancos;
     }
 
     /// <summary>Gastos del periodo/empresa activos (filtros opcionales).</summary>
@@ -98,7 +105,56 @@ public class GastosController : ControllerBase
         {
             var usuarioId = await ObtenerUsuarioIdAsync();
             var respuesta = await _motor.GenerarAsientoGastoAsync(gasto, usuarioId);
+            if (respuesta.Generada && !gasto.EsCredito && gasto.CuentaBancariaId.HasValue && _bancos != null)
+            {
+                var retIvaBs = await _context.RetencionesIvaEmitidas
+                    .AsNoTracking()
+                    .Where(r => r.GastoId == gasto.Id && r.Estado == "Emitida")
+                    .Select(r => r.MontoRetenidoBs)
+                    .FirstOrDefaultAsync();
+                var totalBs = gasto.TotalMonedaExt > 0m ? gasto.TotalMonedaExt : Math.Round(gasto.MontoMonedaExt + gasto.IvaMonedaExt, 2);
+                var netoBs = Math.Max(0m, Math.Round(totalBs - retIvaBs, 2, MidpointRounding.AwayFromZero));
+                var tasa = gasto.TasaDeCambio > 0m ? gasto.TasaDeCambio : 1m;
+                if (netoBs > 0.005m)
+                {
+                    await _bancos.RegistrarMovimientoAutomaticoAsync(
+                        gasto.EmpresaId,
+                        gasto.CuentaBancariaId,
+                        gasto.CuentaCajaBancoId,
+                        respuesta.AsientoId,
+                        gasto.Fecha,
+                        "EGRESO",
+                        "PAGO_PROVEEDOR",
+                        gasto.ReferenciaPago ?? gasto.NumeroFactura,
+                        $"Gasto contado #{gasto.NumeroFactura ?? gasto.Id.ToString()}",
+                        "GASTO",
+                        gasto.Id,
+                        netoBs,
+                        tasa,
+                        null,
+                        saveChanges: true);
+                }
+            }
             return Ok(respuesta);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("anular/{id}")]
+    public async Task<IActionResult> AnularGasto(int id, [FromQuery] string? motivo = null)
+    {
+        var gasto = await _context.Gastos.AsNoTracking().FirstOrDefaultAsync(g => g.Id == id);
+        if (gasto == null) return NotFound(new { message = "El gasto no existe." });
+        await _access.ValidarAccesoYRolAsync(User, gasto.EmpresaId, "AdminEmpresa", "Contador");
+
+        try
+        {
+            var usuarioId = await ObtenerUsuarioIdAsync();
+            await _gastoService.AnularGastoAsync(id, usuarioId, motivo);
+            return Ok(new { message = "Gasto y retenciones vinculadas anulados correctamente." });
         }
         catch (InvalidOperationException ex)
         {

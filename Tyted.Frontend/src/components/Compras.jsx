@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import { descargarComprobanteRetencionIvaPdf, imprimirComprobanteRetencionIva } from '../Utils/comprobanteRetencionIva';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -48,11 +49,15 @@ const Compras = () => {
 
     // Historial
     const [listaCompras, setListaCompras] = useState([]);
+    const [retencionesIvaMap, setRetencionesIvaMap] = useState(new Map());
+    const [ultimaRetencionIva, setUltimaRetencionIva] = useState(null);
+    const [ultimaCompraRegistrada, setUltimaCompraRegistrada] = useState(null);
     const [verHistorial, setVerHistorial] = useState(false);
 
+    const esContribuyenteEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+
     const obtenerRetencionPorDefecto = () => {
-        const esEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
-        if (!esEspecial) return 0;
+        if (!esContribuyenteEspecial) return 0;
         const pct = Number(empresaActiva?.tasaRetencionIvaDefecto);
         return pct > 0 ? pct : 75;
     };
@@ -126,13 +131,28 @@ const Compras = () => {
 
     const cargarHistorialCompras = async () => {
         try {
-            const res = await fetch(`${API_URL}/Compras?empresaId=${empresaId}`, {
-                method: 'GET',
-                headers: getAuthHeaders(false)
-            });
+            const [res, resRet] = await Promise.all([
+                fetch(`${API_URL}/Compras?empresaId=${empresaId}`, {
+                    method: 'GET',
+                    headers: getAuthHeaders(false)
+                }),
+                fetch(`${API_URL}/retenciones-iva?empresaId=${empresaId}`, {
+                    method: 'GET',
+                    headers: getAuthHeaders(false)
+                }).catch(() => ({ ok: false }))
+            ]);
             if (res.ok) {
                 const data = await res.json();
                 setListaCompras(Array.isArray(data) ? data : (data?.$values || []));
+            }
+            if (resRet.ok) {
+                const retData = await resRet.json();
+                const retArr = Array.isArray(retData) ? retData : (retData?.$values || []);
+                const mapa = new Map();
+                retArr.filter(r => r.compraId && (r.estado || 'Emitida') === 'Emitida').forEach(r => {
+                    mapa.set(Number(r.compraId), r);
+                });
+                setRetencionesIvaMap(mapa);
             }
         } catch (error) {
             console.error("Error cargando historial:", error);
@@ -494,7 +514,8 @@ const handleBusquedaChange = (texto) => {
     }, { exentoDoc: 0, baseDoc: 0, ivaDoc: 0 });
 
     const subtotalDoc = round2(totales.exentoDoc + totales.baseDoc);
-    const ivaRetenidoDoc = round2(totales.ivaDoc * (num(compra.porcentajeRetencionIva) / 100));
+    const pctRetEfectivo = (esContribuyenteEspecial && totales.ivaDoc > 0) ? num(compra.porcentajeRetencionIva) : 0;
+    const ivaRetenidoDoc = round2(totales.ivaDoc * (pctRetEfectivo / 100));
     const igtfDoc = compra.aplicaIgtf ? round2((subtotalDoc + totales.ivaDoc) * 0.03) : 0;
     const totalFacturaDoc = round2(subtotalDoc + totales.ivaDoc + igtfDoc);
     const netoAPagarProveedorDoc = round2(totalFacturaDoc - ivaRetenidoDoc);
@@ -623,13 +644,15 @@ const compraParaEnviar = {
             CuentaBancariaId: !compra.esCredito && compra.cuentaBancariaId ? Number(compra.cuentaBancariaId) : null,
             CuentaCajaBancoId: !compra.esCredito && compra.cuentaCajaBancoId ? Number(compra.cuentaCajaBancoId) : null,
             ReferenciaPago: !compra.esCredito && compra.referenciaPago?.trim() ? compra.referenciaPago.trim() : null,
-            PorcentajeRetencionIva: num(compra.porcentajeRetencionIva),
+            PorcentajeRetencionIva: pctRetEfectivo,
             AplicaIgtf: Boolean(compra.aplicaIgtf),
             MontoIgtfPagado: convertirAUsd(igtfDoc)
         };
 
         try {
             setGuardando(true);
+            setUltimaRetencionIva(null);
+            setUltimaCompraRegistrada(null);
             const res = await fetch(`${API_URL}/Compras`, {
                 method: 'POST',
                 headers: getAuthHeaders(true),
@@ -637,6 +660,19 @@ const compraParaEnviar = {
             });
 
             if (res.ok) {
+                const compraCreada = await res.json().catch(() => null);
+                setUltimaCompraRegistrada(compraCreada);
+                if (compraCreada?.retencionIvaId) {
+                    try {
+                        const rRet = await fetch(`${API_URL}/retenciones-iva?empresaId=${empresaId}`, { headers: getAuthHeaders(false) });
+                        if (rRet.ok) {
+                            const listRet = await rRet.json();
+                            const arr = Array.isArray(listRet) ? listRet : (listRet?.$values || []);
+                            const found = arr.find(x => Number(x.id) === Number(compraCreada.retencionIvaId));
+                            if (found) setUltimaRetencionIva(found);
+                        }
+                    } catch { /* fallback no bloqueante */ }
+                }
                 setPropuestas(listaPropuestas);
                 setPaso(2);
             } else {
@@ -764,16 +800,45 @@ return (
                             </tr>
                         </thead>
                         <tbody>
-                            {listaCompras.length > 0 ? listaCompras.map(c => (
+                            {listaCompras.length > 0 ? listaCompras.map(c => {
+                                const retIva = retencionesIvaMap.get(Number(c.id));
+                                return (
                                 <tr key={c.id} style={{ borderBottom: '1px solid #e2e8f0', fontSize: '0.9rem' }}>
                                     <td style={{ padding: '10px 12px' }}>{new Date(c.fechaCompra).toLocaleDateString('es-VE')}</td>
                                     <td><strong>{c.proveedor?.razonsocial}</strong><br /><small style={{ color: '#64748b' }}>{c.proveedor?.rif}</small></td>
-                                    <td>{c.numeroFactura}</td>
+                                    <td>
+                                        {c.numeroFactura}
+                                        {retIva && (
+                                            <div style={{ fontSize: '0.72rem', color: '#be185d', fontWeight: 'bold' }}>
+                                                Ret. IVA {retIva.numeroComprobante} ({retIva.porcentajeRetencion}%)
+                                            </div>
+                                        )}
+                                    </td>
                                     <td><code>{c.numeroControl || 'N/A (M. Fiscal)'}</code></td>
                                     <td>{c.tipoMoneda || 'USD'}</td>
                                     <td style={{ textAlign: 'right', fontWeight: 'bold' }}>${fmt2(c.totalMonedaBase)}</td>
                                     <td style={{ textAlign: 'right', paddingRight: '16px', color: '#0f766e' }}>{fmt2(c.totalMonedaExt)} Bs</td>
-                                    <td style={{ textAlign: 'center' }}>
+                                    <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                        {retIva && !c.isAnulada && (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => descargarComprobanteRetencionIvaPdf(retIva, empresaActiva, c)}
+                                                    title="Descargar PDF Comprobante Retención IVA"
+                                                    style={{ background: '#be185d', color: '#fff', border: 'none', borderRadius: '4px', padding: '4px 7px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 'bold', marginRight: '4px' }}
+                                                >
+                                                    📄 Ret.IVA
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => imprimirComprobanteRetencionIva(retIva, empresaActiva, c)}
+                                                    title="Imprimir Comprobante Retención IVA"
+                                                    style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', padding: '4px 7px', cursor: 'pointer', fontSize: '0.75rem', marginRight: '6px' }}
+                                                >
+                                                    🖨️
+                                                </button>
+                                            </>
+                                        )}
                                         <button
                                             onClick={() => handleAnularCompra(c.id)}
                                             style={{ color: '#ef4444', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 'bold' }}
@@ -782,7 +847,8 @@ return (
                                         </button>
                                     </td>
                                 </tr>
-                            )) : (
+                                );
+                            }) : (
                                 <tr><td colSpan="8" style={{ padding: '24px', textAlign: 'center', color: '#64748b' }}>No hay compras registradas.</td></tr>
                             )}
                         </tbody>
@@ -1307,11 +1373,18 @@ return (
                                 </div>
                             )}
 
-                            <label style={{ fontSize: '0.78rem', fontWeight: 'bold', display: 'block', marginBottom: '4px' }}>Retención IVA (Contrib. Especial)</label>
+                            <label style={{ fontSize: '0.78rem', fontWeight: 'bold', display: 'block', marginBottom: '4px' }}>
+                                Retención IVA {esContribuyenteEspecial ? '(Contrib. Especial)' : '(Solo Contrib. Especial)'}
+                            </label>
                             <select
-                                value={compra.porcentajeRetencionIva}
+                                value={(esContribuyenteEspecial && totales.ivaDoc > 0) ? compra.porcentajeRetencionIva : 0}
+                                disabled={!esContribuyenteEspecial || totales.ivaDoc <= 0}
                                 onChange={(e) => setCompra({ ...compra, porcentajeRetencionIva: num(e.target.value) })}
-                                style={{ width: '100%', padding: '7px', borderRadius: '5px', border: '1px solid #cbd5e1', marginBottom: '8px', fontSize: '0.84rem' }}
+                                style={{
+                                    width: '100%', padding: '7px', borderRadius: '5px', border: '1px solid #cbd5e1',
+                                    marginBottom: '8px', fontSize: '0.84rem',
+                                    opacity: (!esContribuyenteEspecial || totales.ivaDoc <= 0) ? 0.65 : 1
+                                }}
                             >
                                 <option value={0}>Sin retención (0%)</option>
                                 <option value={75}>Retención 75% IVA</option>
@@ -1395,6 +1468,21 @@ return (
                     <div style={{ backgroundColor: '#fff7ed', padding: '12px', borderRadius: '6px', marginBottom: '15px', fontSize: '0.88rem', border: '1px solid #fed7aa' }}>
                         ℹ️ <strong>Factura del {fmtFechaDDMMYYYY(compra.fechaEmision)} · Tasa BCV: {fmt4(tasaActiva)} Bs./$</strong> — La factura ya quedó contabilizada a tasa fiscal BCV. Aquí puedes ajustar los <strong>Precios de Venta (USD)</strong> tomando como piso el costo de reposición.
                     </div>
+                    {ultimaRetencionIva && (
+                        <div style={{ backgroundColor: '#fdf2f8', padding: '12px 14px', borderRadius: '8px', marginBottom: '15px', border: '1px solid #f472b6', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                            <div style={{ fontSize: '0.86rem', color: '#831843' }}>
+                                🧾 <strong>Comprobante de Retención IVA emitido: {ultimaRetencionIva.numeroComprobante}</strong> ({ultimaRetencionIva.porcentajeRetencion}% = <strong>{fmt2(ultimaRetencionIva.montoRetenidoBs)} Bs.</strong>) — Ya contabilizado y rebajado de la obligación con el proveedor.
+                            </div>
+                            <div style={{ display: 'flex', gap: '8px' }}>
+                                <button type="button" onClick={() => descargarComprobanteRetencionIvaPdf(ultimaRetencionIva, empresaActiva, ultimaCompraRegistrada)} style={{ background: '#be185d', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}>
+                                    📄 Descargar PDF
+                                </button>
+                                <button type="button" onClick={() => imprimirComprobanteRetencionIva(ultimaRetencionIva, empresaActiva, ultimaCompraRegistrada)} style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}>
+                                    🖨️ Imprimir Comprobante
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                     {propuestas.map((p, i) => {
                         const tasaReferenciaUSDT = num(tasasReferencia.find(t => String(t.nombreTasa || t.nombre).toUpperCase().includes("USDT"))?.tasa) || tasaActiva;

@@ -44,12 +44,12 @@ public class RetencionesIvaController : ControllerBase
         return Ok(lista);
     }
 
-    /// <summary>Emite el comprobante de retencion del IVA de una factura de compra.</summary>
+    /// <summary>Emite el comprobante de retencion del IVA de una factura de compra o gasto fiscal.</summary>
     [HttpPost]
     public async Task<ActionResult<RetencionIvaEmitida>> Emitir([FromBody] EmitirRetencionIvaRequest request)
     {
-        if (request is null || request.CompraId <= 0)
-            return BadRequest(new { message = "Indique la factura de compra (compraId)." });
+        if (request is null || ((!request.CompraId.HasValue || request.CompraId <= 0) && (!request.GastoId.HasValue || request.GastoId <= 0)))
+            return BadRequest(new { message = "Indique la factura de compra (compraId) o el gasto fiscal (gastoId)." });
         if (request.EmpresaId <= 0)
             return BadRequest(new { message = "Indique la empresa activa (empresaId)." });
 
@@ -57,7 +57,15 @@ public class RetencionesIvaController : ControllerBase
 
         try
         {
-            var retencion = await _service.EmitirAsync(request.CompraId, request.EmpresaId, request.Porcentaje);
+            var usuarioId = await ObtenerUsuarioIdAsync();
+            var retencion = await _service.EmitirSobreDocumentoAsync(
+                request.EmpresaId,
+                request.Porcentaje,
+                request.CompraId,
+                request.GastoId,
+                contabilizarCausacion: request.ContabilizarCausacion,
+                usuarioId: usuarioId,
+                actualizarCxpSiPendiente: request.ActualizarCxp);
             return Ok(retencion);
         }
         catch (InvalidOperationException ex)
@@ -104,8 +112,12 @@ public class RetencionesIvaController : ControllerBase
 /// <summary>Solicitud de emision de un comprobante de retencion de IVA.</summary>
 public class EmitirRetencionIvaRequest
 {
-    public int CompraId { get; set; }
+    public int? CompraId { get; set; }
+    public int? GastoId { get; set; }
     public int EmpresaId { get; set; }
     /// <summary>75 o 100 (porcentaje sobre el IVA de la factura).</summary>
     public int Porcentaje { get; set; } = 75;
+    /// <summary>True para generar el asiento de causación en ese instante si el doc ya está contabilizado.</summary>
+    public bool ContabilizarCausacion { get; set; } = false;
+    public bool ActualizarCxp { get; set; } = true;
 }
