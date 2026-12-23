@@ -161,7 +161,8 @@ const Productos = () => {
     costoServicioBase: 0,
     porcentajeMargenDefecto: 0,
     categoriaFiscalClinica: 'ATENCION_CLINICA',
-    esInsumoDescartable: true
+    esInsumoDescartable: true,
+    sujetoRetencionIslr: ''
   }), [tasasIva]);
 
   const [productoForm, setProductoForm] = useState(() => crearFormVacio([]));
@@ -430,6 +431,9 @@ const Productos = () => {
         || p.CategoriaFiscalClinica
         || sugerirClasificacionFiscal(naturaleza, p.idTasaIVA ?? tasasIva[0]?.idTasaIVA, tasasIva).categoriaFiscalClinica,
       esInsumoDescartable: Boolean(p.esInsumoDescartable ?? p.EsInsumoDescartable),
+      sujetoRetencionIslr: (p.sujetoRetencionIslr ?? p.SujetoRetencionIslr) === true
+        ? 'true'
+        : ((p.sujetoRetencionIslr ?? p.SujetoRetencionIslr) === false ? 'false' : ''),
       isNew: false,
       unidades: listaUnidades.map((u) => ({
         idProductoUnidad: u.idProductoUnidad,
@@ -624,6 +628,9 @@ const Productos = () => {
           && productoForm.naturalezaItem === 'PRODUCTO'
           && productoForm.esInsumoDescartable
         ),
+        sujetoRetencionIslr: productoForm.sujetoRetencionIslr === 'true'
+          ? true
+          : (productoForm.sujetoRetencionIslr === 'false' ? false : null),
         unidades: productoForm.unidades.map((u) => ({
           idProductoUnidad: parseInt(u.idProductoUnidad || 0, 10),
           idUnidad: parseInt(u.idUnidad, 10),
@@ -1517,6 +1524,19 @@ const Productos = () => {
                 )}
               </div>
               )}
+
+              <div>
+                <label style={labelStyle}>Sujeción a Retención ISLR (Decreto 1.808)</label>
+                <select
+                  value={productoForm.sujetoRetencionIslr ?? ''}
+                  onChange={(e) => setProductoForm({ ...productoForm, sujetoRetencionIslr: e.target.value })}
+                  style={inputStyle}
+                >
+                  <option value="">Automático (Sí si es Servicio, No si es Bien/Inventario)</option>
+                  <option value="true">Sí — Siempre sujeto a ISLR</option>
+                  <option value="false">No — Excluido de ISLR</option>
+                </select>
+              </div>
 
               <div>
                 <label style={labelStyle}>Concepto Contable (VENTA) *</label>

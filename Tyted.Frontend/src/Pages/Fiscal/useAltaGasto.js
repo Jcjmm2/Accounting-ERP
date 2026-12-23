@@ -254,6 +254,12 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
       );
       if (!confirmado) return false;
 
+      const momentoEmpresa = String(empresaActiva?.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA').toUpperCase();
+      const conceptoSelActual = conceptosGasto.find((x) => Number(x.id) === Number(conceptoGastoId));
+      const concIslrParaAlta = (!proveedorSeleccionado?.esExentoIslr && emitirIslrAlFinalizar && (!formGasto.esCredito || momentoEmpresa === 'ABONO_EN_CUENTA'))
+        ? (Number(formGasto.conceptoIslrId || conceptoSelActual?.conceptoIslrSugeridoId || proveedorSeleccionado?.conceptoIslrSugeridoId) || null)
+        : null;
+
       setGuardandoGasto(true);
       const creado = await fiscalApi.crearGasto({
         empresaId,
@@ -264,6 +270,8 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
         // define la cuenta del Debe del comprobante contable.
         conceptoOperacionalId: Number(formGasto.conceptoId),
         codigoProv: formGasto.codigoProv ? Number(formGasto.codigoProv) : null,
+        conceptoIslrId: concIslrParaAlta,
+        baseIslrBs: concIslrParaAlta ? totalesGasto.base : null,
         // Datos fiscales del documento soporte (columnas N° Factura/N° Control
         // y Tipo de transacción del Libro de Compras SENIAT).
         numeroFactura: numFactNorm,
@@ -312,20 +320,20 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
 
       alert(
         '✅ Gasto fiscal registrado.' +
-        (creado?.retencionIvaNumero ? `\n🧾 Retención IVA emitida: ${creado.retencionIvaNumero}` : '')
+        (creado?.retencionIvaNumero ? `\n🧾 Retención IVA emitida: ${creado.retencionIvaNumero}` : '') +
+        (creado?.retencionIslrNumero ? `\n📑 Retención ISLR emitida: ${creado.retencionIslrNumero}` : '') +
+        (creado?.advertenciaIslr ? `\n\n${creado.advertenciaIslr}` : '')
       );
       await cargarCompras();
 
-      // Modo híbrido ISLR: si se pidió emitir la retención al finalizar, se
-      // abre el modal de emisión con el gasto creado y el concepto ISLR
-      // sugerido por el concepto GASTO preseleccionado (la emisión sigue
-      // siendo explícita: el usuario confirma y puede cambiar el concepto).
-      if (emitirIslrAlFinalizar && creado?.id) {
+      // Modo híbrido ISLR: si no se emitió aún en el alta (ej. AL_PAGAR o sin concepto sugerido),
+      // abre el modal para simulación/confirmación explícita por documento.
+      if (emitirIslrAlFinalizar && creado?.id && !creado?.retencionIslrId && !proveedorSeleccionado?.esExentoIslr) {
         const conceptoSel = conceptosGasto.find((x) => Number(x.id) === Number(conceptoGastoId));
         const prov = proveedores.find((p) => Number(p.codigoProv) === Number(codigoProvGasto)) || null;
         await abrirModalIslr({
           gasto: { ...creado, proveedor: prov },
-          conceptoId: conceptoSel?.conceptoIslrSugeridoId || ''
+          conceptoId: conceptoSel?.conceptoIslrSugeridoId || prov?.conceptoIslrSugeridoId || ''
         });
       }
       return true;

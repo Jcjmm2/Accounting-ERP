@@ -143,5 +143,20 @@ namespace Tyted.API.Models
 
         [NotMapped]
         public string? RetencionIvaNumero { get; set; }
+
+        [NotMapped]
+        public int? ConceptoIslrId { get; set; }
+
+        [NotMapped]
+        public decimal? BaseIslrBs { get; set; }
+
+        [NotMapped]
+        public int? RetencionIslrId { get; set; }
+
+        [NotMapped]
+        public string? RetencionIslrNumero { get; set; }
+
+        [NotMapped]
+        public string? AdvertenciaIslr { get; set; }
     }
 }

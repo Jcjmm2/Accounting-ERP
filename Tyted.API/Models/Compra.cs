@@ -142,6 +142,21 @@ namespace Tyted.API.Models
 
         [System.ComponentModel.DataAnnotations.Schema.NotMapped]
         public string? RetencionIvaNumero { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public int? ConceptoIslrId { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public decimal? BaseIslrBs { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public int? RetencionIslrId { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public string? RetencionIslrNumero { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public string? AdvertenciaIslr { get; set; }
     }
 
 }

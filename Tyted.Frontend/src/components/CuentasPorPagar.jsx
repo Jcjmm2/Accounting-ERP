@@ -62,6 +62,9 @@ export default function CuentasPorPagar() {
     const [conceptosIslr, setConceptosIslr] = useState([]);
     const [islrConceptoId, setIslrConceptoId] = useState('');
     const [islrBaseBs, setIslrBaseBs] = useState('');
+    const [simulacionIslr, setSimulacionIslr] = useState(null);
+    const [simulandoIslr, setSimulandoIslr] = useState(false);
+    const simIslrSeqRef = useRef(0);
 
     // Historial abonos
     const [historialCuenta, setHistorialCuenta] = useState(null);
@@ -214,13 +217,47 @@ export default function CuentasPorPagar() {
     const retIvaNuevaUsd = retIvaNuevaBs > 0 && tasaDocModal > 0 ? round2(retIvaNuevaBs / tasaDocModal) : 0;
 
     const conceptoIslrSel = conceptosIslr.find(x => String(x.id) === String(islrConceptoId));
-    const pctIslrNueva = (aplicarIslrEnPago && conceptoIslrSel) ? num(conceptoIslrSel.porcentajeRetencion) : 0;
     const baseIslrNum = num(islrBaseBs);
-    const sustrIslrNueva = (aplicarIslrEnPago && conceptoIslrSel?.aplicaSustraendo) ? num(conceptoIslrSel.montoSustraendoBs) : 0;
-    const retIslrNuevaBs = (!seleccionada?.retencionIslr && aplicarIslrEnPago && conceptoIslrSel && baseIslrNum > 0)
-        ? Math.max(0, round2((baseIslrNum * pctIslrNueva / 100) - sustrIslrNueva))
+
+    useEffect(() => {
+        if (!seleccionada || seleccionada.retencionIslr || !aplicarIslrEnPago || !islrConceptoId || baseIslrNum <= 0 || seleccionada.proveedor?.esExentoIslr) {
+            setSimulacionIslr(null);
+            return;
+        }
+        const seq = ++simIslrSeqRef.current;
+        setSimulandoIslr(true);
+        fetch(`${API_URL}/retenciones-islr/simular`, {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({
+                empresaId,
+                fechaOperacion: fechaPago ? `${fechaPago}T12:00:00` : null,
+                compraId: seleccionada.compraId || null,
+                gastoId: seleccionada.gastoId || null,
+                codigoProv: seleccionada.proveedor?.codigoProv || null,
+                conceptoOperacionalId: Number(islrConceptoId),
+                montoOperacionBs: baseIslrNum,
+                tasaBcvOperacion: tasaActivaModal
+            })
+        })
+            .then(r => (r.ok ? r.json() : null))
+            .then(d => {
+                if (seq === simIslrSeqRef.current) setSimulacionIslr(d);
+            })
+            .catch(() => {
+                if (seq === simIslrSeqRef.current) setSimulacionIslr(null);
+            })
+            .finally(() => {
+                if (seq === simIslrSeqRef.current) setSimulandoIslr(false);
+            });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [seleccionada?.id, aplicarIslrEnPago, islrConceptoId, baseIslrNum, fechaPago, tasaActivaModal]);
+
+    const pctIslrNueva = simulacionIslr ? num(simulacionIslr.porcentajeAplicado) : ((aplicarIslrEnPago && conceptoIslrSel) ? num(conceptoIslrSel.porcentajeRetencion) : 0);
+    const retIslrNuevaBs = (!seleccionada?.retencionIslr && aplicarIslrEnPago && simulacionIslr?.debeEmitirComprobante)
+        ? num(simulacionIslr.montoRetenidoBs)
         : 0;
-    const retIslrNuevaUsd = retIslrNuevaBs > 0 && tasaDocModal > 0 ? round2(retIslrNuevaBs / tasaDocModal) : 0;
+    const retIslrNuevaUsd = retIslrNuevaBs > 0 && tasaActivaModal > 0 ? round2(retIslrNuevaBs / tasaActivaModal) : 0;
     const saldoNetoCalculadoUsd = Math.max(0, round2(num(seleccionada?.saldoRestanteUSD) - retIvaNuevaUsd - retIslrNuevaUsd));
 
     useEffect(() => {
@@ -870,13 +907,17 @@ export default function CuentasPorPagar() {
 
                                 {seleccionada.retencionIslr ? (
                                     <div style={{ background: '#eff6ff', border: '1px solid #60a5fa', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem', color: '#1e3a8a' }}>
-                                        🔒 <strong>Retención ISLR emitida:</strong> Nº {seleccionada.retencionIslr.numeroComprobante} (Cód. {seleccionada.retencionIslr.codigoConcepto || '—'} · {num(seleccionada.retencionIslr.porcentajeRetencion)}%) = <strong>{fmtBs(seleccionada.retencionIslr.montoRetenidoBs)} Bs.</strong>
+                                        🔒 <strong>Retención ISLR emitida:</strong> Nº {seleccionada.retencionIslr.numeroComprobante} (Cód. {seleccionada.retencionIslr.codigoConcepto || '—'} · {num(seleccionada.retencionIslr.porcentajeRetencion)}%) = <strong>{fmtBs(seleccionada.retencionIslr.montoRetenidoBs)} Bs.</strong> (no retener dos veces)
+                                    </div>
+                                ) : seleccionada.proveedor?.esExentoIslr ? (
+                                    <div style={{ background: '#fef3c7', border: '1px solid #f59e0b', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem', color: '#92400e' }}>
+                                        🛡️ <strong>Proveedor Exento de ISLR:</strong> no corresponde practicar retención de Impuesto sobre la Renta.
                                     </div>
                                 ) : (
                                     <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem' }}>
                                         <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontWeight: 700, color: '#1e40af' }}>
                                             <input type="checkbox" checked={aplicarIslrEnPago} onChange={(e) => { setMontoEditadoManual(false); setAplicarIslrEnPago(e.target.checked); }} />
-                                            📑 Aplicar Retención de ISLR en este pago (Decreto 1.808 — todas las empresas)
+                                            📑 Aplicar Retención de ISLR en este pago (hecho generador = fecha y tasa BCV de pago)
                                         </label>
                                         {aplicarIslrEnPago && (
                                             <div style={{ display: 'grid', gap: '6px', marginTop: '8px' }}>
@@ -886,7 +927,7 @@ export default function CuentasPorPagar() {
                                                         const esSugerido = String(seleccionada.proveedor?.conceptoIslrSugeridoId || '') === String(ci.id);
                                                         return (
                                                             <option key={ci.id} value={ci.id}>
-                                                                {esSugerido ? '⭐ ' : ''}[{ci.codigoSeniat}] {ci.nombreConcepto} ({ci.porcentajeRetencion}%{ci.aplicaSustraendo ? ` · Sustr. ${fmtBs(ci.montoSustraendoBs)}` : ''})
+                                                                {esSugerido ? '⭐ ' : ''}{ci.codigoInterno ? `${ci.codigoInterno} · ` : ''}[{ci.codigoSeniat || 'S/C'}] {ci.nombreConcepto} ({ci.esTarifa2 ? 'Tarifa 2' : `${ci.porcentajeRetencion}%`}{ci.aplicaSustraendo ? ` · Sustr. ${fmtBs(ci.montoSustraendoBs)}` : ''})
                                                             </option>
                                                         );
                                                     })}
@@ -897,9 +938,19 @@ export default function CuentasPorPagar() {
                                                         <input type="number" step="0.01" min="0.01" value={islrBaseBs} onChange={(e) => { setMontoEditadoManual(false); setIslrBaseBs(e.target.value); }} style={{ width: '100%', padding: '5px', borderRadius: '5px', border: '1px solid #93c5fd', boxSizing: 'border-box' }} />
                                                     </div>
                                                     <div style={{ color: '#1e3a8a', fontWeight: 700, paddingTop: '12px' }}>
-                                                        ISLR a retener: -{fmtBs(retIslrNuevaBs)} Bs. (-${fmt2(retIslrNuevaUsd)})
+                                                        {simulandoIslr ? '⏳ Simulando…' : (
+                                                            <>ISLR a retener: -{fmtBs(retIslrNuevaBs)} Bs. (-${fmt2(retIslrNuevaUsd)})</>
+                                                        )}
                                                     </div>
                                                 </div>
+                                                {simulacionIslr && (
+                                                    <div style={{ fontSize: '0.72rem', color: simulacionIslr.debeEmitirComprobante ? '#1e3a8a' : '#b45309', background: '#eff6ff', padding: '5px 8px', borderRadius: '5px' }}>
+                                                        Base gravable: {fmtBs(simulacionIslr.baseGravableBs)} Bs. ({simulacionIslr.porcentajeBaseImponible}%) ·{' '}
+                                                        {simulacionIslr.esTarifa2 ? `Tarifa 2 (${simulacionIslr.tramoTarifa2})` : `${simulacionIslr.porcentajeAplicado}%`} ·{' '}
+                                                        Sustr.: {fmtBs(simulacionIslr.sustraendoBs)} Bs.
+                                                        {!simulacionIslr.debeEmitirComprobante && ` · ⚠️ ${simulacionIslr.motivo || 'Bajo mínimo exento'}`}
+                                                    </div>
+                                                )}
                                             </div>
                                         )}
                                     </div>

@@ -106,22 +106,35 @@ public class PagosProveedorService
                     actualizarCxpSiPendiente: false);
             }
 
-            // 2. Emisión de Retención ISLR en el acto de pago (aplica a TODAS las empresas)
+            // 2. Emisión de Retención ISLR en el acto de pago (hecho generador = pago: usa fecha y tasa BCV del pago)
             if (dto.EmitirRetencionIslrConceptoId.HasValue && dto.EmitirRetencionIslrConceptoId.Value > 0)
             {
                 if (retIslr != null)
                     throw new InvalidOperationException(
                         $"Este documento ya posee un comprobante de retención ISLR vigente ({retIslr.NumeroComprobante}); no se permite duplicar.");
 
-                var baseDocBs = cuenta.Compra != null
-                    ? (cuenta.Compra.SubtotalMonedaExt > 0m
-                        ? cuenta.Compra.SubtotalMonedaExt
-                        : Math.Round(cuenta.Compra.SubtotalMonedaBase * tasaDoc, 2, MidpointRounding.AwayFromZero))
-                    : (cuenta.Gasto != null
-                        ? (cuenta.Gasto.MontoMonedaExt > 0m
-                            ? cuenta.Gasto.MontoMonedaExt
-                            : Math.Round(cuenta.Gasto.Monto * tasaDoc, 2, MidpointRounding.AwayFromZero))
-                        : 0m);
+                decimal baseDocBs;
+                if (cuenta.Compra != null)
+                {
+                    var esUsd = !string.Equals(cuenta.Compra.TipoMoneda, "VES", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(cuenta.Compra.TipoMoneda, "BS", StringComparison.OrdinalIgnoreCase);
+                    baseDocBs = esUsd && cuenta.Compra.SubtotalMonedaBase > 0m
+                        ? Math.Round(cuenta.Compra.SubtotalMonedaBase * tasaEfectiva, 2, MidpointRounding.AwayFromZero)
+                        : (cuenta.Compra.SubtotalMonedaExt > 0m
+                            ? cuenta.Compra.SubtotalMonedaExt
+                            : Math.Round(cuenta.Compra.SubtotalMonedaBase * tasaEfectiva, 2, MidpointRounding.AwayFromZero));
+                }
+                else if (cuenta.Gasto != null)
+                {
+                    baseDocBs = cuenta.Gasto.MontoMonedaExt > 0m
+                        ? cuenta.Gasto.MontoMonedaExt
+                        : Math.Round(cuenta.Gasto.Monto * tasaEfectiva, 2, MidpointRounding.AwayFromZero);
+                }
+                else
+                {
+                    baseDocBs = 0m;
+                }
+
                 var baseIslr = dto.EmitirRetencionIslrBaseBs.HasValue && dto.EmitirRetencionIslrBaseBs.Value > 0m
                     ? dto.EmitirRetencionIslrBaseBs.Value
                     : baseDocBs;
@@ -132,13 +145,16 @@ public class PagosProveedorService
                 var pctIslr = dto.EmitirRetencionIslrPorcentaje ?? conceptoIslr?.PorcentajeRetencion ?? 0m;
 
                 retIslr = await _retencionIslr.EmitirAsync(
-                    empresaId,
-                    baseIslr,
-                    pctIslr,
-                    tasaDoc,
+                    empresaId: empresaId,
+                    baseImponible: baseIslr,
+                    porcentaje: pctIslr,
+                    tasaDeCambio: tasaEfectiva,
                     compraId: cuenta.CompraId,
                     gastoId: cuenta.GastoId,
-                    conceptoOperacionalId: dto.EmitirRetencionIslrConceptoId.Value);
+                    conceptoOperacionalId: dto.EmitirRetencionIslrConceptoId.Value,
+                    fechaOperacion: fechaPagoEfectiva,
+                    generarAsientoContable: false,
+                    usuarioId: usuarioId);
             }
 
             // 3. Si hay retención ISLR sin asiento aún, contabilizarla primero (idempotente)
@@ -151,8 +167,9 @@ public class PagosProveedorService
             }
             if (retIslr != null && cuenta.MontoRetencionIslrUSD <= 0.005m)
             {
-                var islrUsd = tasaDoc > 0m
-                    ? Math.Round(retIslr.MontoRetenidoBs / tasaDoc, 2, MidpointRounding.AwayFromZero)
+                var tasaUsdIslr = retIslr.TasaDeCambio > 0m ? retIslr.TasaDeCambio : tasaEfectiva;
+                var islrUsd = tasaUsdIslr > 0m
+                    ? Math.Round(retIslr.MontoRetenidoBs / tasaUsdIslr, 2, MidpointRounding.AwayFromZero)
                     : retIslr.MontoRetenidoUsd;
                 if (cuenta.MontoBrutoFacturaUSD <= 0m)
                     cuenta.MontoBrutoFacturaUSD = cuenta.MontoTotalUSD;

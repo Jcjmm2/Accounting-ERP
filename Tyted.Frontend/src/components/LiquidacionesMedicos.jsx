@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import { generarComprobanteISLR } from '../Pages/Fiscal/reportesRetenciones';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -18,6 +19,7 @@ export default function LiquidacionesMedicos() {
     const [resumenMedicos, setResumenMedicos] = useState([]);
     const [liquidaciones, setLiquidaciones] = useState([]);
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
+    const [conceptosIslr, setConceptosIslr] = useState([]);
     const [loading, setLoading] = useState(true);
 
     // Filtros y selección
@@ -26,10 +28,14 @@ export default function LiquidacionesMedicos() {
     const [seleccionIds, setSeleccionIds] = useState([]);
     const [ajusteIdsSel, setAjusteIdsSel] = useState([]);
 
-    // Parámetros de liquidación (M1 + ISLR)
+    // Parámetros de liquidación (M1 + Motor ISLR)
     const [pctComision, setPctComision] = useState('');
-    const [pctIslr, setPctIslr] = useState('3');
-    const [aplicaSustraendo, setAplicaSustraendo] = useState(true);
+    const [conceptoIslrId, setConceptoIslrId] = useState('');
+    const [numeroFacturaMedico, setNumeroFacturaMedico] = useState('');
+    const [numeroControlMedico, setNumeroControlMedico] = useState('');
+    const [simulacionIslr, setSimulacionIslr] = useState(null);
+    const [simulandoIslr, setSimulandoIslr] = useState(false);
+    const simSeqRef = useRef(0);
     const [pagarYa, setPagarYa] = useState(true);
     const [cuentaBancariaId, setCuentaBancariaId] = useState('');
     const [referenciaPago, setReferenciaPago] = useState('');
@@ -57,10 +63,11 @@ export default function LiquidacionesMedicos() {
         }
         try {
             setLoading(true);
-            const [resPend, resHist, resBancos] = await Promise.all([
+            const [resPend, resHist, resBancos, resIslr] = await Promise.all([
                 fetch(`${API_URL}/LiquidacionesMedicos/pendientes?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }),
                 fetch(`${API_URL}/LiquidacionesMedicos?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }),
-                fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }).catch(() => ({ ok: false }))
+                fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { headers: getAuthHeaders(false) }).catch(() => ({ ok: false })),
+                fetch(`${API_URL}/conceptos-operacionales?empresaId=${empresaId}&tipo=ISLR`, { headers: getAuthHeaders(false) }).catch(() => ({ ok: false }))
             ]);
             if (resPend.ok) {
                 const d = await resPend.json();
@@ -77,6 +84,11 @@ export default function LiquidacionesMedicos() {
                 const d = await resBancos.json();
                 const lista = Array.isArray(d) ? d : (d?.$values || []);
                 setCuentasBancarias(lista.filter(b => b.activa !== false));
+            }
+            if (resIslr.ok) {
+                const d = await resIslr.json();
+                const lista = Array.isArray(d) ? d : (d?.$values || []);
+                setConceptosIslr(lista.filter(c => c.activo !== false));
             }
         } catch (e) {
             console.error('Error cargando liquidaciones médicas:', e);
@@ -120,6 +132,15 @@ export default function LiquidacionesMedicos() {
             }
             if (prev.length === 0) {
                 setPctComision(String(item.porcentajeComisionClinica ?? 0));
+                if (item.medicoConceptoIslrSugeridoId) {
+                    setConceptoIslrId(String(item.medicoConceptoIslrSugeridoId));
+                } else {
+                    const tp = String(item.medicoTipoPersonaIslr || 'PNR').toUpperCase();
+                    const prefCod = tp === 'PNR' ? 'HON-01' : (tp === 'PJD' ? 'HON-03' : (tp === 'PNNR' ? 'HON-02' : 'HON-04'));
+                    const match = conceptosIslr.find(c => String(c.codigoInterno || '').toUpperCase() === prefCod)
+                        || conceptosIslr.find(c => String(c.tipoPersona || '').toUpperCase() === tp);
+                    setConceptoIslrId(match ? String(match.id) : '');
+                }
             }
             return [...prev, item.ventaDetalleId];
         });
@@ -149,7 +170,44 @@ export default function LiquidacionesMedicos() {
     const comSelUsd = round2(brutoSelUsd * (pctComVal / 100));
     const comSelBs = round2(brutoSelBs * (pctComVal / 100));
     const netoAntesIslrBs = Math.max(0, round2(brutoSelBs - comSelBs));
-    const islrEstBs = round2(netoAntesIslrBs * (num(pctIslr) / 100));
+
+    useEffect(() => {
+        if (!empresaId || !medicoSeleccionado || netoAntesIslrBs <= 0) {
+            setSimulacionIslr(null);
+            return;
+        }
+        if (!conceptoIslrId && !medicoSeleccionado.medicoEsExentoIslr) {
+            setSimulacionIslr(null);
+            return;
+        }
+        const seq = ++simSeqRef.current;
+        setSimulandoIslr(true);
+        fetch(`${API_URL}/retenciones-islr/simular`, {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({
+                empresaId,
+                medicoId: medicoSeleccionado.medicoId,
+                rifSujeto: medicoSeleccionado.medicoRif || '',
+                conceptoOperacionalId: conceptoIslrId ? Number(conceptoIslrId) : null,
+                montoOperacionBs: netoAntesIslrBs,
+                tasaBcvOperacion: num(tasa) > 0 ? num(tasa) : 1
+            })
+        })
+            .then(r => (r.ok ? r.json() : null))
+            .then(data => {
+                if (seq === simSeqRef.current) setSimulacionIslr(data);
+            })
+            .catch(() => {
+                if (seq === simSeqRef.current) setSimulacionIslr(null);
+            })
+            .finally(() => {
+                if (seq === simSeqRef.current) setSimulandoIslr(false);
+            });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [empresaId, medicoSeleccionado?.medicoId, netoAntesIslrBs, conceptoIslrId, tasa]);
+
+    const islrEstBs = simulacionIslr ? num(simulacionIslr.montoRetenidoBs) : 0;
 
     const bancoSeleccionado = cuentasBancarias.find(x => String(x.id) === String(cuentaBancariaId)) || null;
 
@@ -170,8 +228,11 @@ export default function LiquidacionesMedicos() {
                 ventaDetalleIds: seleccionIds,
                 ajusteHonorarioIds: ajusteIdsSel,
                 porcentajeComisionClinica: pctComVal,
-                porcentajeIslr: num(pctIslr),
-                aplicaSustraendo,
+                porcentajeIslr: simulacionIslr ? num(simulacionIslr.porcentajeAplicado) : 0,
+                conceptoIslrId: conceptoIslrId ? Number(conceptoIslrId) : null,
+                aplicaSustraendo: simulacionIslr ? num(simulacionIslr.sustraendoBs) > 0 : false,
+                numeroFacturaMedico: numeroFacturaMedico.trim() || null,
+                numeroControlMedico: numeroControlMedico.trim() || null,
                 tasaDeCambio: num(tasa) > 0 ? num(tasa) : 1,
                 observaciones: observaciones.trim() || null,
                 pagarInmediatamente: pagarYa,
@@ -189,6 +250,9 @@ export default function LiquidacionesMedicos() {
                 alert(`✅ Liquidación ${data.numeroLiquidacion} procesada (${data.estado}). Neto a pagar: ${fmtBs(data.netoAPagarMedicoBs)} Bs.`);
                 setSeleccionIds([]);
                 setAjusteIdsSel([]);
+                setNumeroFacturaMedico('');
+                setNumeroControlMedico('');
+                setSimulacionIslr(null);
                 if (pagarYa) setCuentaBancariaId('');
                 setReferenciaPago('');
                 setObservaciones('');
@@ -442,30 +506,59 @@ export default function LiquidacionesMedicos() {
                     {/* Panel de Liquidación y Pago */}
                     {itemsSeleccionados.length > 0 && (
                         <div style={{ marginTop: '18px', padding: '16px', background: '#f8fafc', border: '2px solid #2563eb', borderRadius: '10px' }}>
-                            <h3 style={{ margin: '0 0 12px 0', color: '#1e3a8a' }}>
-                                🧾 Liquidar a {medicoSeleccionado?.medicoNombre} ({itemsSeleccionados.length} ítems)
-                            </h3>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '12px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+                                <h3 style={{ margin: 0, color: '#1e3a8a' }}>
+                                    🧾 Liquidar a {medicoSeleccionado?.medicoNombre} ({itemsSeleccionados.length} ítems)
+                                </h3>
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                    <span style={{ background: '#dbeafe', color: '#1e40af', padding: '2px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                                        Sujeto: {medicoSeleccionado?.medicoTipoPersonaIslr || 'PNR'}
+                                    </span>
+                                    {medicoSeleccionado?.medicoEsExentoIslr && (
+                                        <span style={{ background: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                                            🛡️ Exento ISLR
+                                        </span>
+                                    )}
+                                    {simulacionIslr?.esTarifa2 && (
+                                        <span style={{ background: '#ede9fe', color: '#5b21b6', padding: '2px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                                            Tarifa N° 2 ({simulacionIslr.tramoTarifa2})
+                                        </span>
+                                    )}
+                                    {simulacionIslr && !simulacionIslr.debeEmitirComprobante && !medicoSeleccionado?.medicoEsExentoIslr && (
+                                        <span style={{ background: '#fef3c7', color: '#b45309', padding: '2px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                                            ⚠️ No supera mínimo exento (sin comprobante)
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px', marginBottom: '12px' }}>
                                 <div>
                                     <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>% Comisión Clínica</label>
                                     <input type="number" step="0.01" min="0" max="100" value={pctComision} onChange={(e) => setPctComision(e.target.value)} style={{ width: '100%' }} />
                                 </div>
                                 <div>
-                                    <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>% Retención ISLR (Dec. 1.808)</label>
-                                    <select value={pctIslr} onChange={(e) => setPctIslr(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-                                        <option value="0">0% (Sin retención)</option>
-                                        <option value="1">1%</option>
-                                        <option value="2">2%</option>
-                                        <option value="3">3% (PNR Honorarios)</option>
-                                        <option value="5">5% (PJD Honorarios)</option>
-                                        <option value="34">34% (No residente)</option>
+                                    <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>Concepto ISLR (Decreto 1.808)</label>
+                                    <select
+                                        value={conceptoIslrId}
+                                        disabled={Boolean(medicoSeleccionado?.medicoEsExentoIslr)}
+                                        onChange={(e) => setConceptoIslrId(e.target.value)}
+                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                    >
+                                        <option value="">— Sin retención ISLR —</option>
+                                        {conceptosIslr.map(c => (
+                                            <option key={c.id} value={c.id}>
+                                                {c.codigoInterno ? `${c.codigoInterno} · ` : ''}[{c.codigoSeniat || 'S/C'}] {c.nombreConcepto} ({c.tipoPersona} {c.esTarifa2 ? 'Tarifa 2' : `${c.porcentajeRetencion}%`})
+                                            </option>
+                                        ))}
                                     </select>
                                 </div>
-                                <div style={{ display: 'flex', alignItems: 'center', paddingTop: '18px' }}>
-                                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', cursor: 'pointer' }}>
-                                        <input type="checkbox" checked={aplicaSustraendo} onChange={(e) => setAplicaSustraendo(e.target.checked)} />
-                                        Aplica sustraendo (PNR)
-                                    </label>
+                                <div>
+                                    <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>N° Factura del Médico (XML)</label>
+                                    <input type="text" value={numeroFacturaMedico} onChange={(e) => setNumeroFacturaMedico(e.target.value)} placeholder="Opcional (sino N° Liq.)" style={{ width: '100%' }} />
+                                </div>
+                                <div>
+                                    <label style={{ fontSize: '0.76rem', fontWeight: 'bold' }}>N° Control Factura (XML)</label>
+                                    <input type="text" value={numeroControlMedico} onChange={(e) => setNumeroControlMedico(e.target.value)} placeholder="Opcional (sino NA)" style={{ width: '100%' }} />
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', paddingTop: '18px' }}>
                                     <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', fontWeight: 'bold', cursor: 'pointer', color: '#059669' }}>
@@ -507,9 +600,19 @@ export default function LiquidacionesMedicos() {
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', background: '#fff', padding: '12px', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
                                 <div style={{ fontSize: '0.86rem' }}>
                                     Bruto: <strong>${fmt2(brutoSelUsd)} ({fmtBs(brutoSelBs)} Bs)</strong> ·
-                                    Comisión Clínica ({pctComVal}%): <strong style={{ color: '#2563eb' }}>-${fmt2(comSelUsd)} (-{fmtBs(comSelBs)} Bs)</strong> ·
-                                    ISLR est. ({pctIslr}%): <strong style={{ color: '#d97706' }}>~{fmtBs(islrEstBs)} Bs</strong>
-                                    {aplicaSustraendo && num(pctIslr) > 0 && <small style={{ color: '#64748b' }}> (menos sustraendo UT en servidor)</small>}
+                                    Comisión Clínica ({pctComVal}%): <strong style={{ color: '#2563eb' }}>-${fmt2(comSelUsd)} (-{fmtBs(comSelBs)} Bs)</strong> ·{' '}
+                                    {simulandoIslr ? (
+                                        <span style={{ color: '#64748b' }}>⏳ Simulando ISLR...</span>
+                                    ) : simulacionIslr ? (
+                                        <>
+                                            ISLR ({simulacionIslr.porcentajeAplicado}%
+                                            {num(simulacionIslr.sustraendoBs) > 0 ? `, Sustr. ${fmtBs(simulacionIslr.sustraendoBs)} Bs` : ''}):{' '}
+                                            <strong style={{ color: '#d97706' }}>{fmtBs(islrEstBs)} Bs</strong>
+                                            {' · '}Neto a Pagar: <strong style={{ color: '#0f766e' }}>{fmtBs(Math.max(0, round2(netoAntesIslrBs - islrEstBs)))} Bs</strong>
+                                        </>
+                                    ) : (
+                                        <>ISLR: <strong style={{ color: '#64748b' }}>0,00 Bs</strong></>
+                                    )}
                                 </div>
                                 <button onClick={crearLiquidacion} disabled={procesando} className="btn-primary">
                                     {procesando ? 'Procesando...' : (pagarYa ? '💸 Liquidar y Pagar al Médico' : '📋 Emitir Liquidación (Por Pagar)')}
@@ -529,6 +632,7 @@ export default function LiquidacionesMedicos() {
                                 <th style={{ textAlign: 'right' }}>Bruto ($)</th>
                                 <th style={{ textAlign: 'right' }}>Comisión ($)</th>
                                 <th style={{ textAlign: 'right' }}>ISLR Ret. (Bs)</th>
+                                <th>Comp. ISLR</th>
                                 <th style={{ textAlign: 'right' }}>Neto Pagado (Bs)</th>
                                 <th>Estado</th>
                                 <th>Acciones</th>
@@ -536,7 +640,7 @@ export default function LiquidacionesMedicos() {
                         </thead>
                         <tbody>
                             {liquidaciones.length === 0 ? (
-                                <tr><td colSpan="9" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>Sin liquidaciones registradas.</td></tr>
+                                <tr><td colSpan="10" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>Sin liquidaciones registradas.</td></tr>
                             ) : liquidaciones.map((l) => (
                                 <tr key={l.id}>
                                     <td><strong>{l.numeroLiquidacion}</strong></td>
@@ -545,6 +649,13 @@ export default function LiquidacionesMedicos() {
                                     <td style={{ textAlign: 'right' }}>${fmt2(l.totalBrutoUSD)}</td>
                                     <td style={{ textAlign: 'right', color: '#2563eb' }}>${fmt2(l.montoComisionClinicaUSD)} ({num(l.porcentajeComisionClinica)}%)</td>
                                     <td style={{ textAlign: 'right', color: '#d97706' }}>{fmtBs(l.montoIslrRetenidoBs)}</td>
+                                    <td style={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>
+                                        {l.retencionIslr ? (
+                                            <span style={{ background: '#eff6ff', color: '#1e40af', padding: '2px 6px', borderRadius: '4px', fontWeight: 700 }}>
+                                                {l.retencionIslr.numeroComprobante}
+                                            </span>
+                                        ) : '—'}
+                                    </td>
                                     <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#0f766e' }}>{fmtBs(l.netoAPagarMedicoBs)} Bs</td>
                                     <td>
                                         <span style={{
@@ -555,7 +666,28 @@ export default function LiquidacionesMedicos() {
                                             {l.estado}
                                         </span>
                                     </td>
-                                    <td style={{ display: 'flex', gap: '6px' }}>
+                                    <td style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                        {l.retencionIslr && (
+                                            <button
+                                                type="button"
+                                                onClick={() => generarComprobanteISLR(
+                                                    l.retencionIslr,
+                                                    {
+                                                        numeroFactura: l.numeroFacturaMedico || l.numeroLiquidacion,
+                                                        proveedor: {
+                                                            razonsocial: l.medico?.nombreCompleto || '',
+                                                            rif: l.medico?.rif || ''
+                                                        }
+                                                    },
+                                                    empresaActiva
+                                                )}
+                                                className="btn-secondary"
+                                                style={{ padding: '4px 8px', fontSize: '0.76rem' }}
+                                                title="Descargar comprobante PDF Decreto 1.808"
+                                            >
+                                                📄 PDF ISLR
+                                            </button>
+                                        )}
                                         {l.estado === 'Liquidada' && (
                                             <>
                                                 <button onClick={() => setPagarModal(l)} className="btn-primary" style={{ padding: '4px 8px', fontSize: '0.78rem' }}>💸 Pagar</button>

@@ -102,6 +102,12 @@ namespace Tyted.API.Models
 
         public bool EsInsumoDescartable { get; set; } = false;
 
+        /// <summary>
+        /// Regla ISLR por ítem para facturas mixtas: null = automático según EsServicio / NaturalezaItem
+        /// (bienes muebles no retienen; servicios/honorarios sí), true/false = override explícito.
+        /// </summary>
+        public bool? SujetoRetencionIslr { get; set; }
+
         // Alias técnico existente conservado por compatibilidad con POS antiguo.
     }
 }

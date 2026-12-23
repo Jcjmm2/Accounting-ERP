@@ -205,7 +205,8 @@ namespace Tyted.API.Controllers
                 CostoServicioBase = dto.CostoServicioBase,
                 PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto,
                 CategoriaFiscalClinica = catFiscal,
-                EsInsumoDescartable = esDescartable
+                EsInsumoDescartable = esDescartable,
+                SujetoRetencionIslr = dto.SujetoRetencionIslr
             };
 
             try
@@ -617,6 +618,7 @@ namespace Tyted.API.Controllers
                     naturaleza != "PRODUCTO");
                 producto.CategoriaFiscalClinica = catFiscalAct;
                 producto.EsInsumoDescartable = esDescartableAct;
+                producto.SujetoRetencionIslr = dto.SujetoRetencionIslr;
 
                 _context.Entry(producto).State = EntityState.Modified;
 
@@ -812,6 +814,7 @@ namespace Tyted.API.Controllers
             public decimal PorcentajeMargenDefecto { get; set; }
             public string? CategoriaFiscalClinica { get; set; }
             public bool? EsInsumoDescartable { get; set; }
+            public bool? SujetoRetencionIslr { get; set; }
         }
 
         public class UnidadPrecioDto

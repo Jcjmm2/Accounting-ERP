@@ -25,13 +25,18 @@ namespace Tyted.API.Models
         public Compra? Compra { get; set; }
 
         /// <summary>
-        /// Documento de origen (gasto fiscal) si aplica. Exclusivo con CompraId:
-        /// una retención de ISLR se emite sobre UN solo documento de origen.
+        /// Documento de origen (gasto fiscal) si aplica. Exclusivo con CompraId y LiquidacionMedicoId.
         /// </summary>
         public int? GastoId { get; set; }
 
         [ForeignKey(nameof(GastoId))]
         public Gasto? Gasto { get; set; }
+
+        /// <summary>Liquidación médica origen si aplica (honorarios médicos por cuenta de terceros).</summary>
+        public int? LiquidacionMedicoId { get; set; }
+
+        [ForeignKey(nameof(LiquidacionMedicoId))]
+        public LiquidacionMedico? LiquidacionMedico { get; set; }
 
         public DateTime FechaRetencion { get; set; }
 
@@ -73,7 +78,18 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18,4)")]
         public decimal SustraendoBs { get; set; }
 
-        /// <summary>Porcentaje de retención de ISLR aplicado (ej: 2, 3, 4, 6, 34...).</summary>
+        /// <summary>Porcentaje de la operación que integra la base imponible (100, 90, 50, etc.).</summary>
+        [Column(TypeName = "decimal(6,2)")]
+        public decimal PorcentajeBaseImponible { get; set; } = 100m;
+
+        /// <summary>True si aplicó Tarifa N° 2 acumulativa anual (PJND).</summary>
+        public bool EsTarifa2 { get; set; } = false;
+
+        /// <summary>Valor de la Unidad Tributaria vigente en la fecha de la operación usada en el cálculo.</summary>
+        [Column(TypeName = "decimal(18,4)")]
+        public decimal UtAplicada { get; set; } = 0m;
+
+        /// <summary>Porcentaje de retención de ISLR aplicado (ej: 2, 3, 5, 15, 22, 34).</summary>
         [Column(TypeName = "decimal(6,4)")]
         public decimal PorcentajeRetencion { get; set; }
 
@@ -92,6 +108,17 @@ namespace Tyted.API.Models
         /// <summary>Emitida | Anulada.</summary>
         [Required, StringLength(20)]
         public string Estado { get; set; } = "Emitida";
+
+        /// <summary>Estado frente al enteramiento SENIAT: PENDIENTE | DECLARADA.</summary>
+        [Required, StringLength(20)]
+        public string EstadoDeclaracion { get; set; } = "PENDIENTE";
+
+        /// <summary>Fecha en que la retención fue declarada/enterada al SENIAT.</summary>
+        public DateTime? FechaDeclaracion { get; set; }
+
+        /// <summary>Período enterado en formato AAAAMM (ej. 202612).</summary>
+        [StringLength(6)]
+        public string? PeriodoEnterado { get; set; }
 
         // ------------------------------------------------------------------
         // CONTABILIZACIÓN (integración administrativo-contable): comprobante

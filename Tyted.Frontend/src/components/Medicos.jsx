@@ -22,7 +22,25 @@ const FORM_VACIO = {
     registroMpps: '',
     porcentajeComisionClinica: '',
     cuentaContablePasivo: '',
+    tipoPersonaISLR: 'PNR',
+    esExentoIslr: false,
+    conceptoIslrSugeridoId: '',
     activo: true
+};
+
+const personaPorRif = (rif) => {
+    const pref = String(rif || '').trim().toUpperCase()[0];
+    return (pref === 'V' || pref === 'E') ? 'PNR' : (pref ? 'PJD' : 'PNR');
+};
+
+const buscarConceptoSugeridoPorPersona = (persona, conceptos) => {
+    const norm = String(persona || 'PNR').toUpperCase();
+    const codigoPreferido = norm === 'PNR' ? 'HON-01'
+        : (norm === 'PJD' ? 'HON-03' : (norm === 'PNNR' ? 'HON-02' : 'HON-04'));
+    const matchExact = conceptos.find((c) => String(c.codigoInterno || '').toUpperCase() === codigoPreferido);
+    if (matchExact) return String(matchExact.id);
+    const matchPersona = conceptos.find((c) => String(c.tipoPersona || '').toUpperCase() === norm);
+    return matchPersona ? String(matchPersona.id) : '';
 };
 
 const Medicos = () => {
@@ -30,6 +48,7 @@ const Medicos = () => {
     const empresaId = Number(empresaActiva?.id ?? 0);
 
     const [medicos, setMedicos] = useState([]);
+    const [conceptosIslr, setConceptosIslr] = useState([]);
     const [loading, setLoading] = useState(true);
     const [busqueda, setBusqueda] = useState('');
     const [soloActivos, setSoloActivos] = useState(true);
@@ -47,15 +66,23 @@ const Medicos = () => {
     const cargarMedicos = async () => {
         try {
             setLoading(true);
-            const res = await fetch(`${API_URL}/Medicos?empresaId=${empresaId}`, {
-                headers: getAuthHeaders()
-            });
+            const [res, resIslr] = await Promise.all([
+                fetch(`${API_URL}/Medicos?empresaId=${empresaId}`, { headers: getAuthHeaders() }),
+                fetch(`${API_URL}/conceptos-operacionales?empresaId=${empresaId}&tipo=ISLR`, { headers: getAuthHeaders() }).catch(() => ({ ok: false }))
+            ]);
             if (res.ok) {
                 const data = await res.json();
                 const lista = Array.isArray(data) ? data : (data?.$values || []);
                 setMedicos(lista);
             } else if (res.status === 401) {
                 console.error('No autorizado para consultar médicos');
+            }
+            if (resIslr.ok) {
+                const dIslr = await resIslr.json();
+                const listaI = Array.isArray(dIslr) ? dIslr : (dIslr?.$values || []);
+                setConceptosIslr(listaI.filter((c) => c.activo !== false));
+            } else {
+                setConceptosIslr([]);
             }
         } catch (error) {
             console.error('Error al cargar médicos:', error);
@@ -72,12 +99,16 @@ const Medicos = () => {
 
 const abrirNuevo = () => {
         setEditandoId(null);
-        setFormData(FORM_VACIO);
+        setFormData({
+            ...FORM_VACIO,
+            conceptoIslrSugeridoId: buscarConceptoSugeridoPorPersona('PNR', conceptosIslr)
+        });
         setShowModal(true);
     };
 
     const abrirEdicion = (m) => {
         setEditandoId(m.id);
+        const tipoP = m.tipoPersonaISLR || personaPorRif(m.rif);
         setFormData({
             nombreCompleto: m.nombreCompleto || '',
             rif: m.rif || '',
@@ -85,6 +116,9 @@ const abrirNuevo = () => {
             registroMpps: m.registroMpps || '',
             porcentajeComisionClinica: m.porcentajeComisionClinica != null ? String(m.porcentajeComisionClinica) : '',
             cuentaContablePasivo: m.cuentaContablePasivo || '',
+            tipoPersonaISLR: tipoP,
+            esExentoIslr: Boolean(m.esExentoIslr),
+            conceptoIslrSugeridoId: m.conceptoIslrSugeridoId ? String(m.conceptoIslrSugeridoId) : '',
             activo: m.activo !== false
         });
         setShowModal(true);
@@ -104,6 +138,9 @@ const abrirNuevo = () => {
         registroMpps: formData.registroMpps.trim() || null,
         porcentajeComisionClinica: Number(formData.porcentajeComisionClinica) || 0,
         cuentaContablePasivo: formData.cuentaContablePasivo.trim() || null,
+        tipoPersonaISLR: formData.tipoPersonaISLR || personaPorRif(rifCanonico),
+        esExentoIslr: Boolean(formData.esExentoIslr),
+        conceptoIslrSugeridoId: formData.conceptoIslrSugeridoId ? Number(formData.conceptoIslrSugeridoId) : null,
         activo: formData.activo
     });
 
@@ -171,6 +208,9 @@ const abrirNuevo = () => {
                     registroMpps: m.registroMpps || null,
                     porcentajeComisionClinica: Number(m.porcentajeComisionClinica) || 0,
                     cuentaContablePasivo: m.cuentaContablePasivo || null,
+                    tipoPersonaISLR: m.tipoPersonaISLR || personaPorRif(m.rif),
+                    esExentoIslr: Boolean(m.esExentoIslr),
+                    conceptoIslrSugeridoId: m.conceptoIslrSugeridoId || null,
                     activo: m.activo === false
                 })
             });
@@ -243,6 +283,7 @@ const abrirNuevo = () => {
                             <tr>
                                 <th>Nombre</th>
                                 <th>RIF</th>
+                                <th>Perfil ISLR (Dec. 1.808)</th>
                                 <th>Especialidad</th>
                                 <th>Registro MPPS</th>
                                 <th style={{ textAlign: 'right' }}>Comisión %</th>
@@ -253,11 +294,28 @@ const abrirNuevo = () => {
                         </thead>
                         <tbody>
                             {filtrados.length === 0 ? (
-                                <tr><td colSpan={8} style={{ textAlign: 'center', color: '#94a3b8', padding: '24px' }}>Sin médicos registrados.</td></tr>
+                                <tr><td colSpan={9} style={{ textAlign: 'center', color: '#94a3b8', padding: '24px' }}>Sin médicos registrados.</td></tr>
                             ) : filtrados.map((m) => (
 <tr key={m.id}>
                                     <td><strong>{m.nombreCompleto}</strong></td>
                                     <td style={{ fontFamily: 'monospace' }}>{formatearDocumentoVisual(m.rif, 'RIF')}</td>
+                                    <td>
+                                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                            <span style={{ background: '#eff6ff', color: '#1d4ed8', padding: '2px 7px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: 700 }}>
+                                                {m.tipoPersonaISLR || personaPorRif(m.rif)}
+                                            </span>
+                                            {m.esExentoIslr && (
+                                                <span style={{ background: '#fef3c7', color: '#92400e', padding: '2px 7px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: 700 }}>
+                                                    🛡️ Exento ISLR
+                                                </span>
+                                            )}
+                                        </div>
+                                        {m.conceptoIslrSugerido && (
+                                            <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '2px' }}>
+                                                {m.conceptoIslrSugerido.codigoInterno || m.conceptoIslrSugerido.codigoSeniat || 'ISLR'} · {m.conceptoIslrSugerido.porcentajeRetencion}%
+                                            </div>
+                                        )}
+                                    </td>
                                     <td>{m.especialidad || '—'}</td>
                                     <td>{m.registroMpps || '—'}</td>
                                     <td style={{ textAlign: 'right' }}>{Number(m.porcentajeComisionClinica || 0).toLocaleString('es-VE', { maximumFractionDigits: 2 })}%</td>
@@ -327,11 +385,56 @@ const abrirNuevo = () => {
                                         tipoIdentificacion="RIF"
                                         permitirSoloCedula={false}
                                         tema="light"
-                                        onChange={(res) => setFormData((prev) => ({
-                                            ...prev,
-                                            rif: res.valido ? res.canonico : res.rawCanonicoParcial
-                                        }))}
+                                        onChange={(res) => {
+                                            const rifNuevo = res.valido ? res.canonico : res.rawCanonicoParcial;
+                                            const sugeridoPersona = personaPorRif(rifNuevo || res.prefijo);
+                                            setFormData((prev) => {
+                                                const nextPersona = !editandoId ? sugeridoPersona : prev.tipoPersonaISLR;
+                                                const nextConc = (!editandoId || nextPersona !== prev.tipoPersonaISLR)
+                                                    ? buscarConceptoSugeridoPorPersona(nextPersona, conceptosIslr)
+                                                    : prev.conceptoIslrSugeridoId;
+                                                return {
+                                                    ...prev,
+                                                    rif: rifNuevo,
+                                                    tipoPersonaISLR: nextPersona,
+                                                    conceptoIslrSugeridoId: nextConc
+                                                };
+                                            });
+                                        }}
                                     />
+                                </div>
+                                <div>
+                                    <label style={labelEstilo}>Tipo Persona ISLR (Dec. 1.808)</label>
+                                    <select
+                                        value={formData.tipoPersonaISLR}
+                                        onChange={(e) => {
+                                            const nextP = e.target.value;
+                                            setFormData((prev) => ({
+                                                ...prev,
+                                                tipoPersonaISLR: nextP,
+                                                conceptoIslrSugeridoId: buscarConceptoSugeridoPorPersona(nextP, conceptosIslr) || prev.conceptoIslrSugeridoId
+                                            }));
+                                        }}
+                                    >
+                                        <option value="PNR">PNR — Persona Natural Residente (3% - Sustr.)</option>
+                                        <option value="PNNR">PNNR — Persona Natural No Residente</option>
+                                        <option value="PJD">PJD — Persona Jurídica Domiciliada (5%)</option>
+                                        <option value="PJND">PJND — Persona Jurídica No Domiciliada (Tarifa 2)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label style={labelEstilo}>Concepto ISLR Sugerido</label>
+                                    <select
+                                        value={formData.conceptoIslrSugeridoId}
+                                        onChange={(e) => setFormData({ ...formData, conceptoIslrSugeridoId: e.target.value })}
+                                    >
+                                        <option value="">— Seleccionar (según tipo persona) —</option>
+                                        {conceptosIslr.map((c) => (
+                                            <option key={c.id} value={c.id}>
+                                                {c.codigoInterno ? `${c.codigoInterno} · ` : ''}[{c.codigoSeniat || 'S/C'}] {c.nombreConcepto} ({c.tipoPersona} {c.esTarifa2 ? 'Tarifa 2' : `${c.porcentajeRetencion}%`})
+                                            </option>
+                                        ))}
+                                    </select>
                                 </div>
                                 <div>
                                     <label style={labelEstilo}>Especialidad</label>
@@ -374,15 +477,26 @@ const abrirNuevo = () => {
                                 </div>
                             </div>
 
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '14px', fontSize: '0.9rem', color: '#334155' }}>
-                                <input
-                                    type="checkbox"
-                                    checked={formData.activo}
-                                    onChange={(e) => setFormData({ ...formData, activo: e.target.checked })}
-                                    style={{ width: 'auto' }}
-                                />
-                                Médico activo (disponible en facturación)
-                            </label>
+                            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '14px' }}>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.9rem', color: '#334155' }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={formData.activo}
+                                        onChange={(e) => setFormData({ ...formData, activo: e.target.checked })}
+                                        style={{ width: 'auto' }}
+                                    />
+                                    Médico activo (disponible en facturación)
+                                </label>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.9rem', color: '#b45309', fontWeight: 600 }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(formData.esExentoIslr)}
+                                        onChange={(e) => setFormData({ ...formData, esExentoIslr: e.target.checked })}
+                                        style={{ width: 'auto' }}
+                                    />
+                                    🛡️ Exento de retención ISLR
+                                </label>
+                            </div>
 
                             <div style={{ marginTop: '20px', display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
                                 <button type="button" onClick={cerrarModal} style={{ padding: '10px 18px', background: '#64748b', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer' }}>

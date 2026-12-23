@@ -432,7 +432,7 @@ namespace Tyted.API.Controllers
                     BaseImponibleBs = baseBsDoc,
                     IvaBs = ivaBsDoc,
                     Proveedor = prov != null
-                        ? new { prov.CodigoProv, prov.Razonsocial, prov.RIF, prov.PersonaISLR, prov.ConceptoIslrSugeridoId }
+                        ? new { prov.CodigoProv, prov.Razonsocial, prov.RIF, prov.PersonaISLR, prov.ConceptoIslrSugeridoId, prov.EsExentoIslr, prov.EsRadioemisora }
                         : null,
                     MontoBrutoFacturaUSD = c.MontoBrutoFacturaUSD > 0m ? c.MontoBrutoFacturaUSD : c.MontoTotalUSD,
                     c.MontoRetencionIvaUSD,

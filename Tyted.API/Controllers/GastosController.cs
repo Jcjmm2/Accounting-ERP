@@ -112,8 +112,13 @@ public class GastosController : ControllerBase
                     .Where(r => r.GastoId == gasto.Id && r.Estado == "Emitida")
                     .Select(r => r.MontoRetenidoBs)
                     .FirstOrDefaultAsync();
+                var retIslrBs = await _context.RetencionesIslrEmitidas
+                    .AsNoTracking()
+                    .Where(r => r.GastoId == gasto.Id && r.Estado == "Emitida")
+                    .Select(r => r.MontoRetenidoBs)
+                    .FirstOrDefaultAsync();
                 var totalBs = gasto.TotalMonedaExt > 0m ? gasto.TotalMonedaExt : Math.Round(gasto.MontoMonedaExt + gasto.IvaMonedaExt, 2);
-                var netoBs = Math.Max(0m, Math.Round(totalBs - retIvaBs, 2, MidpointRounding.AwayFromZero));
+                var netoBs = Math.Max(0m, Math.Round(totalBs - retIvaBs - retIslrBs, 2, MidpointRounding.AwayFromZero));
                 var tasa = gasto.TasaDeCambio > 0m ? gasto.TasaDeCambio : 1m;
                 if (netoBs > 0.005m)
                 {

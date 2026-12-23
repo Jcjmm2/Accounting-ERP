@@ -2,6 +2,7 @@ import React, { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import ModalProveedor from './Common/ModalProveedor';
 import { descargarComprobanteRetencionIvaPdf, imprimirComprobanteRetencionIva } from '../Utils/comprobanteRetencionIva';
+import { generarComprobanteISLR } from '../Pages/Fiscal/reportesRetenciones';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -36,6 +37,7 @@ const Compras = () => {
     const [tasasReferencia, setTasasReferencia] = useState([]);
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
     const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
+    const [conceptosIslr, setConceptosIslr] = useState([]);
 
     // Flujo y parámetros monetarios
     const [paso, setPaso] = useState(1);
@@ -52,6 +54,9 @@ const Compras = () => {
     const [listaCompras, setListaCompras] = useState([]);
     const [retencionesIvaMap, setRetencionesIvaMap] = useState(new Map());
     const [ultimaRetencionIva, setUltimaRetencionIva] = useState(null);
+    const [ultimaRetencionIslr, setUltimaRetencionIslr] = useState(null);
+    const [simIslr, setSimIslr] = useState(null);
+    const [simulandoIslr, setSimulandoIslr] = useState(false);
     const [ultimaCompraRegistrada, setUltimaCompraRegistrada] = useState(null);
     const [verHistorial, setVerHistorial] = useState(false);
     const [mostrarModalProveedor, setMostrarModalProveedor] = useState(false);
@@ -92,6 +97,7 @@ const Compras = () => {
         cuentaCajaBancoId: '',
         referenciaPago: '',
         porcentajeRetencionIva: obtenerRetencionPorDefecto(), // 0, 75, 100
+        conceptoIslrId: '',
         aplicaIgtf: false,
         detalles: []
     });
@@ -176,12 +182,18 @@ const Compras = () => {
 
     const cargarDatosIniciales = async () => {
         try {
-            const [resProv, resProd, resCtas, resBancos] = await Promise.all([
+            const [resProv, resProd, resCtas, resBancos, resIslr] = await Promise.all([
                 fetch(`${API_URL}/Proveedores?empresaId=${empresaId}`, { method: 'GET', headers: getAuthHeaders(false) }),
-                fetch(`${API_URL}/Productos?empresaId=${empresaId}&soloInventariables=true`, { method: 'GET', headers: getAuthHeaders(false) }),
+                fetch(`${API_URL}/Productos?empresaId=${empresaId}`, { method: 'GET', headers: getAuthHeaders(false) }),
                 fetch(`${API_URL}/contabilidad/cuentas?empresaId=${empresaId}`, { method: 'GET', headers: getAuthHeaders(false) }),
-                fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { method: 'GET', headers: getAuthHeaders(false) }).catch(() => ({ ok: false }))
+                fetch(`${API_URL}/Bancos/cuentas?empresaId=${empresaId}`, { method: 'GET', headers: getAuthHeaders(false) }).catch(() => ({ ok: false })),
+                fetch(`${API_URL}/conceptos-operacionales?empresaId=${empresaId}&tipo=ISLR`, { method: 'GET', headers: getAuthHeaders(false) }).catch(() => ({ ok: false }))
             ]);
+            if (resIslr.ok) {
+                const islrData = await resIslr.json();
+                const arrIslr = Array.isArray(islrData) ? islrData : (islrData?.$values || []);
+                setConceptosIslr(arrIslr.filter(c => c.activo !== false));
+            }
             if (resCtas.ok) {
                 const ctas = await resCtas.json();
                 const listaCtas = Array.isArray(ctas) ? ctas : (ctas?.$values || []);
@@ -200,7 +212,8 @@ const Compras = () => {
 
             if (resProd.ok) {
                 const prodData = await resProd.json();
-                const lista = Array.isArray(prodData) ? prodData : (prodData?.$values || []);
+                const lista = (Array.isArray(prodData) ? prodData : (prodData?.$values || []))
+                    .filter(p => String(p.naturalezaItem || 'PRODUCTO').toUpperCase() !== 'HONORARIO');
                 const listaAplanada = lista.flatMap(prod => {
                     const unidades = prod.unidadesDeVenta?.$values || prod.unidadesDeVenta || [];
                     return unidades.map(u => ({
@@ -213,7 +226,10 @@ const Compras = () => {
                         precioVentaActual: num(u.precioMonedaBase),
                         precio2Actual: num(u.precio2MonedaBase),
                         precio3Actual: num(u.precio3MonedaBase),
-                        porcentajeIva: num(prod.tasaIVA?.porcentaje ?? prod.porcentajeIva ?? 0)
+                        porcentajeIva: num(prod.tasaIVA?.porcentaje ?? prod.porcentajeIva ?? 0),
+                        esServicio: Boolean(prod.esServicio),
+                        sujetoRetencionIslr: prod.sujetoRetencionIslr ?? null,
+                        naturalezaItem: prod.naturalezaItem || 'PRODUCTO'
                     }));
                 });
                 setProductosMaster(listaAplanada);
@@ -499,9 +515,12 @@ const handleBusquedaChange = (texto) => {
             cuentaCajaBancoId: '',
             referenciaPago: '',
             porcentajeRetencionIva: obtenerRetencionPorDefecto(),
+            conceptoIslrId: '',
             aplicaIgtf: false,
             detalles: []
         });
+        setSimIslr(null);
+        setUltimaRetencionIslr(null);
         setPropuestas([]);
         setPaso(1);
     };
@@ -533,7 +552,60 @@ const handleBusquedaChange = (texto) => {
     const ivaRetenidoDoc = round2(totales.ivaDoc * (pctRetEfectivo / 100));
     const igtfDoc = compra.aplicaIgtf ? round2((subtotalDoc + totales.ivaDoc) * 0.03) : 0;
     const totalFacturaDoc = round2(subtotalDoc + totales.ivaDoc + igtfDoc);
-    const netoAPagarProveedorDoc = round2(totalFacturaDoc - ivaRetenidoDoc);
+
+    const proveedorSeleccionado = proveedores.find(p => String(p.codigoProv) === String(compra.idProveedor));
+    const esProveedorExentoIslr = Boolean(proveedorSeleccionado?.esExentoIslr);
+    const momentoRetencionEmpresa = String(empresaActiva?.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA').toUpperCase();
+    const emiteIslrEnCompra = !compra.esCredito || momentoRetencionEmpresa === 'ABONO_EN_CUENTA';
+
+    const baseRetenibleIslrDoc = round2(compra.detalles.reduce((acc, det) => {
+        const infoProd = productosMaster.find(p => Number(p.idProductoUnidad) === Number(det.idProductoUnidad));
+        const sujeto = infoProd?.sujetoRetencionIslr === true
+            || (infoProd?.sujetoRetencionIslr == null && Boolean(infoProd?.esServicio));
+        return sujeto ? round2(acc + subLineaDeDetalle(det)) : acc;
+    }, 0));
+
+    const tasaPreviewIslr = num(tasaCompra) > 0 ? round4(tasaCompra) : (num(tasa) > 0 ? round4(tasa) : 1);
+    const baseRetenibleIslrBs = monedaFactura === 'BS'
+        ? baseRetenibleIslrDoc
+        : round2(baseRetenibleIslrDoc * tasaPreviewIslr);
+
+    const simIslrKey = (empresaId && baseRetenibleIslrBs > 0 && compra.conceptoIslrId && !esProveedorExentoIslr && compra.idProveedor)
+        ? `${empresaId}|${compra.idProveedor}|${compra.conceptoIslrId}|${baseRetenibleIslrBs}|${tasaPreviewIslr}|${compra.fechaEmision}`
+        : '';
+
+    useEffect(() => {
+        if (!simIslrKey) return;
+        let cancelado = false;
+        Promise.resolve().then(() => { if (!cancelado) setSimulandoIslr(true); });
+        fetch(`${API_URL}/retenciones-islr/simular`, {
+            method: 'POST',
+            headers: getAuthHeaders(true),
+            body: JSON.stringify({
+                empresaId,
+                codigoProv: Number(compra.idProveedor),
+                conceptoOperacionalId: Number(compra.conceptoIslrId),
+                montoOperacionBs: baseRetenibleIslrBs,
+                tasaBcvOperacion: tasaPreviewIslr,
+                fechaOperacion: compra.fechaEmision ? `${compra.fechaEmision}T12:00:00` : null
+            })
+        })
+            .then(async (r) => (r.ok ? r.json() : null))
+            .then((d) => { if (!cancelado) setSimIslr({ key: simIslrKey, data: d }); })
+            .catch(() => { if (!cancelado) setSimIslr({ key: simIslrKey, data: null }); })
+            .finally(() => { if (!cancelado) setSimulandoIslr(false); });
+        return () => { cancelado = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [simIslrKey]);
+
+    const simIslrActivo = simIslrKey && simIslr?.key === simIslrKey ? simIslr.data : null;
+    const islrRetenidoBs = (emiteIslrEnCompra && !esProveedorExentoIslr && simIslrActivo?.aplicaRetencion)
+        ? round2(simIslrActivo.montoRetenidoBs)
+        : 0;
+    const islrRetenidoDoc = islrRetenidoBs > 0
+        ? (monedaFactura === 'BS' ? islrRetenidoBs : (tasaPreviewIslr > 0 ? round2(islrRetenidoBs / tasaPreviewIslr) : 0))
+        : 0;
+    const netoAPagarProveedorDoc = Math.max(0, round2(totalFacturaDoc - ivaRetenidoDoc - islrRetenidoDoc));
 
     const resumenUsdExacto = (montoDoc) => (
         monedaFactura === 'BS' ? round2(num(montoDoc) / tasaActiva) : round2(montoDoc)
@@ -660,6 +732,12 @@ const compraParaEnviar = {
             CuentaCajaBancoId: !compra.esCredito && compra.cuentaCajaBancoId ? Number(compra.cuentaCajaBancoId) : null,
             ReferenciaPago: !compra.esCredito && compra.referenciaPago?.trim() ? compra.referenciaPago.trim() : null,
             PorcentajeRetencionIva: pctRetEfectivo,
+            ConceptoIslrId: (emiteIslrEnCompra && baseRetenibleIslrBs > 0 && !esProveedorExentoIslr && compra.conceptoIslrId)
+                ? Number(compra.conceptoIslrId)
+                : null,
+            BaseIslrBs: (emiteIslrEnCompra && baseRetenibleIslrBs > 0 && !esProveedorExentoIslr && compra.conceptoIslrId)
+                ? baseRetenibleIslrBs
+                : 0,
             AplicaIgtf: Boolean(compra.aplicaIgtf),
             MontoIgtfPagado: convertirAUsd(igtfDoc)
         };
@@ -667,6 +745,7 @@ const compraParaEnviar = {
         try {
             setGuardando(true);
             setUltimaRetencionIva(null);
+            setUltimaRetencionIslr(null);
             setUltimaCompraRegistrada(null);
             const res = await fetch(`${API_URL}/Compras`, {
                 method: 'POST',
@@ -677,6 +756,9 @@ const compraParaEnviar = {
             if (res.ok) {
                 const compraCreada = await res.json().catch(() => null);
                 setUltimaCompraRegistrada(compraCreada);
+                if (compraCreada?.advertenciaIslr) {
+                    alert(compraCreada.advertenciaIslr);
+                }
                 if (compraCreada?.retencionIvaId) {
                     try {
                         const rRet = await fetch(`${API_URL}/retenciones-iva?empresaId=${empresaId}`, { headers: getAuthHeaders(false) });
@@ -685,6 +767,17 @@ const compraParaEnviar = {
                             const arr = Array.isArray(listRet) ? listRet : (listRet?.$values || []);
                             const found = arr.find(x => Number(x.id) === Number(compraCreada.retencionIvaId));
                             if (found) setUltimaRetencionIva(found);
+                        }
+                    } catch { /* fallback no bloqueante */ }
+                }
+                if (compraCreada?.retencionIslrId) {
+                    try {
+                        const rIslr = await fetch(`${API_URL}/retenciones-islr?empresaId=${empresaId}`, { headers: getAuthHeaders(false) });
+                        if (rIslr.ok) {
+                            const listIslr = await rIslr.json();
+                            const arr = Array.isArray(listIslr) ? listIslr : (listIslr?.$values || []);
+                            const found = arr.find(x => Number(x.id) === Number(compraCreada.retencionIslrId));
+                            if (found) setUltimaRetencionIslr(found);
                         }
                     } catch { /* fallback no bloqueante */ }
                 }
@@ -890,7 +983,10 @@ return (
                                                     ...prev,
                                                     idProveedor: idVal,
                                                     fechaVencimiento: calcularFechaVencimiento(prev.fechaEmision, prov?.diasCredito ?? 15),
-                                                    porcentajeRetencionIva: obtenerRetencionParaProveedor(prov)
+                                                    porcentajeRetencionIva: obtenerRetencionParaProveedor(prov),
+                                                    conceptoIslrId: (!prov?.esExentoIslr && prov?.conceptoIslrSugeridoId)
+                                                        ? String(prov.conceptoIslrSugeridoId)
+                                                        : ''
                                                 }));
                                             }}
                                             style={{ flex: 1, minWidth: 0, padding: '9px', borderRadius: '5px', border: '1px solid #cbd5e1' }}
@@ -1433,7 +1529,7 @@ return (
                                 <option value={100}>Retención 100% IVA</option>
                             </select>
 
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '0.8rem', color: '#334155' }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '0.8rem', color: '#334155', marginBottom: '8px' }}>
                                 <input
                                     type="checkbox"
                                     checked={compra.aplicaIgtf}
@@ -1441,6 +1537,56 @@ return (
                                 />
                                 Pago en divisas sujeto a IGTF (3%)
                             </label>
+
+                            {compra.detalles.length > 0 && baseRetenibleIslrDoc <= 0 && (
+                                <div style={{ fontSize: '0.75rem', color: '#64748b', backgroundColor: '#f8fafc', padding: '6px 8px', borderRadius: '5px', border: '1px solid #e2e8f0', marginTop: '4px' }}>
+                                    ℹ️ Bienes muebles: no sujetos a retención ISLR.
+                                </div>
+                            )}
+                            {baseRetenibleIslrDoc > 0 && esProveedorExentoIslr && (
+                                <div style={{ fontSize: '0.75rem', color: '#92400e', backgroundColor: '#fef3c7', padding: '6px 8px', borderRadius: '5px', border: '1px solid #fde68a', marginTop: '4px' }}>
+                                    ℹ️ Proveedor marcado como <strong>Exento de ISLR</strong>.
+                                </div>
+                            )}
+                            {baseRetenibleIslrDoc > 0 && !esProveedorExentoIslr && (
+                                <div style={{ marginTop: '6px', padding: '8px', backgroundColor: '#eff6ff', borderRadius: '6px', border: '1px solid #bfdbfe' }}>
+                                    <label style={{ fontSize: '0.76rem', fontWeight: 'bold', display: 'block', marginBottom: '4px', color: '#1e3a8a' }}>
+                                        Retención ISLR (Base servicios: {fmt2(baseRetenibleIslrBs)} Bs.)
+                                    </label>
+                                    <select
+                                        value={compra.conceptoIslrId || ''}
+                                        onChange={(e) => setCompra({ ...compra, conceptoIslrId: e.target.value })}
+                                        style={{ width: '100%', padding: '6px', borderRadius: '5px', border: '1px solid #93c5fd', fontSize: '0.8rem', marginBottom: '5px' }}
+                                    >
+                                        <option value="">-- Sin retención ISLR --</option>
+                                        {conceptosIslr.map(c => (
+                                            <option key={c.id} value={c.id}>
+                                                {c.codigoSeniat ? `[${c.codigoSeniat}] ` : ''}{c.nombre}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {!emiteIslrEnCompra ? (
+                                        <div style={{ fontSize: '0.74rem', color: '#1e40af' }}>
+                                            ⏳ Empresa en modo <strong>AL_PAGAR</strong>: la retención ISLR se emitirá al pagar en CxP.
+                                        </div>
+                                    ) : simulandoIslr ? (
+                                        <div style={{ fontSize: '0.74rem', color: '#475569' }}>⏳ Calculando ISLR...</div>
+                                    ) : simIslrActivo ? (
+                                        <div style={{ fontSize: '0.74rem', color: simIslrActivo.aplicaRetencion ? '#1e3a8a' : '#64748b' }}>
+                                            {simIslrActivo.aplicaRetencion ? (
+                                                <>
+                                                    Alícuota <strong>{simIslrActivo.porcentajeAplicado}%</strong>
+                                                    {num(simIslrActivo.sustraendoBs) > 0 && <> · Sustraendo {fmt2(simIslrActivo.sustraendoBs)} Bs.</>}
+                                                    {' '}→ Retenido: <strong>{fmt2(simIslrActivo.montoRetenidoBs)} Bs.</strong>
+                                                    {simIslrActivo.ajustadoPorRadioemisora && <span> (Radio 3%)</span>}
+                                                </>
+                                            ) : (
+                                                <span>{simIslrActivo.motivoNoRetencion || 'No alcanza mínimo tributario.'}</span>
+                                            )}
+                                        </div>
+                                    ) : null}
+                                </div>
+                            )}
                         </div>
 
                         {/* RESUMEN DUAL-CURRENCY */}
@@ -1485,12 +1631,20 @@ return (
                                 </div>
                             </div>
 
-                            {ivaRetenidoDoc > 0 && (
+                            {(ivaRetenidoDoc > 0 || islrRetenidoDoc > 0) && (
                                 <div style={{ marginTop: '8px', padding: '8px', backgroundColor: '#fef3c7', borderRadius: '6px', fontSize: '0.8rem' }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#92400e' }}>
-                                        <span>IVA Retenido ({compra.porcentajeRetencionIva}%):</span>
-                                        <strong>-{fmt2(ivaRetenidoDoc)} {monedaFactura}</strong>
-                                    </div>
+                                    {ivaRetenidoDoc > 0 && (
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', color: '#92400e' }}>
+                                            <span>IVA Retenido ({compra.porcentajeRetencionIva}%):</span>
+                                            <strong>-{fmt2(ivaRetenidoDoc)} {monedaFactura}</strong>
+                                        </div>
+                                    )}
+                                    {islrRetenidoDoc > 0 && (
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', color: '#1e3a8a', marginTop: '2px' }}>
+                                            <span>ISLR Retenido ({simIslrActivo?.porcentajeAplicado || 0}%):</span>
+                                            <strong>-{fmt2(islrRetenidoDoc)} {monedaFactura}</strong>
+                                        </div>
+                                    )}
                                     <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', marginTop: '3px' }}>
                                         <span>Neto a Pagar Proveedor:</span>
                                         <span>
@@ -1526,6 +1680,20 @@ return (
                         </div>
                     )}
 
+                    {ultimaRetencionIslr && (
+                        <div style={{ backgroundColor: '#eff6ff', padding: '12px 14px', borderRadius: '8px', marginBottom: '15px', border: '1px solid #60a5fa', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                            <div style={{ fontSize: '0.86rem', color: '#1e3a8a' }}>
+                                📋 <strong>Comprobante de Retención ISLR emitido: {ultimaRetencionIslr.numeroComprobante}</strong> ({ultimaRetencionIslr.porcentajeRetencion}% = <strong>{fmt2(ultimaRetencionIslr.montoRetenidoBs)} Bs.</strong>) — Contabilizado y rebajado de la obligación con el proveedor.
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => generarComprobanteISLR(ultimaRetencionIslr, { ...ultimaCompraRegistrada, proveedor: proveedorSeleccionado || ultimaCompraRegistrada?.proveedor }, empresaActiva)}
+                                style={{ background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
+                            >
+                                📄 Descargar PDF ISLR
+                            </button>
+                        </div>
+                    )}
                     {propuestas.map((p, i) => {
                         const tasaReferenciaUSDT = num(tasasReferencia.find(t => String(t.nombreTasa || t.nombre).toUpperCase().includes("USDT"))?.tasa) || tasaActiva;
                         return (
@@ -1596,7 +1764,10 @@ return (
                         ...prev,
                         idProveedor: String(nuevo.codigoProv),
                         fechaVencimiento: calcularFechaVencimiento(prev.fechaEmision, nuevo?.diasCredito ?? 15),
-                        porcentajeRetencionIva: obtenerRetencionParaProveedor(nuevo)
+                        porcentajeRetencionIva: obtenerRetencionParaProveedor(nuevo),
+                        conceptoIslrId: (!nuevo?.esExentoIslr && nuevo?.conceptoIslrSugeridoId)
+                            ? String(nuevo.conceptoIslrSugeridoId)
+                            : ''
                     }));
                     setMostrarModalProveedor(false);
                 }}

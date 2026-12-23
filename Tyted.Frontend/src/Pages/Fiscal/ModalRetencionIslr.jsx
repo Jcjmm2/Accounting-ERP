@@ -1,4 +1,6 @@
-import { fmt, calcularRetencionIslr } from './libroComprasHelpers';
+import { useState, useEffect, useRef } from 'react';
+import { fiscalApi } from '../../Services/Fiscal/FiscalApi';
+import { fmt } from './libroComprasHelpers';
 
 // ---------------------------------------------------------------------------
 // MODAL DE EMISIÓN DE RETENCIÓN DE ISLR (Decreto 1.808): selector de concepto
@@ -8,8 +10,43 @@ import { fmt, calcularRetencionIslr } from './libroComprasHelpers';
 // useRetencionIslr (la página los pasa como props).
 // ---------------------------------------------------------------------------
 export default function ModalRetencionIslr({ modal, conceptos, onCambio, onEmitir, onCerrar, emitiendo, contabilizarAuto = true, onCambioContabilizarAuto }) {
+  const [simState, setSimState] = useState({ key: '', data: null, settledKey: '' });
+  const simSeqRef = useRef(0);
+
+  const docIslr = modal?.compra || modal?.gasto || null;
+  const empresaIdDoc = Number(docIslr?.empresaId || 0);
+  const compraId = modal?.compra?.id || null;
+  const gastoId = modal?.gasto?.id || null;
+  const codigoProv = docIslr?.codigoProv || docIslr?.proveedor?.codigoProv || null;
+  const conceptoId = modal?.conceptoId || '';
+  const baseBs = modal?.baseBs ?? '';
+  const simKey = modal && empresaIdDoc && conceptoId
+    ? `${empresaIdDoc}|${compraId || 0}|${gastoId || 0}|${codigoProv || 0}|${conceptoId}|${baseBs}`
+    : '';
+
+  useEffect(() => {
+    if (!simKey) return;
+    const seq = ++simSeqRef.current;
+    fiscalApi.simularRetencionIslr({
+      empresaId: empresaIdDoc,
+      compraId,
+      gastoId,
+      codigoProv,
+      conceptoOperacionalId: Number(conceptoId),
+      montoOperacionBs: Number(baseBs) > 0 ? Number(baseBs) : null
+    })
+      .then((res) => {
+        if (seq === simSeqRef.current) setSimState({ key: simKey, data: res, settledKey: simKey });
+      })
+      .catch(() => {
+        if (seq === simSeqRef.current) setSimState({ key: simKey, data: null, settledKey: simKey });
+      });
+  }, [simKey, empresaIdDoc, compraId, gastoId, codigoProv, conceptoId, baseBs]);
+
+  const simulacion = simKey && simState.key === simKey ? simState.data : null;
+  const simulando = Boolean(simKey && simState.settledKey !== simKey);
+
   if (!modal) return null;
-  const docIslr = modal.compra || modal.gasto;
   const proveedorIslr = docIslr?.proveedor || {};
   const personaProv = String(modal.personaIslrProveedor || proveedorIslr.personaISLR || '').toUpperCase();
   const conceptosOrdenados = [...conceptos].sort((a, b) => {
@@ -48,7 +85,7 @@ export default function ModalRetencionIslr({ modal, conceptos, onCambio, onEmiti
             const coincidePersona = personaProv && String(c.tipoPersona || '').toUpperCase() === personaProv;
             return (
               <option key={c.id} value={c.id}>
-                {coincidePersona ? '⭐ ' : ''}{c.codigoSeniat} — {c.nombreConcepto} ({c.tipoPersona} {c.porcentajeRetencion}%)
+                {coincidePersona ? '⭐ ' : ''}{c.codigoInterno ? `${c.codigoInterno} · ` : ''}{c.codigoSeniat || 'S/C'} — {c.nombreConcepto} ({c.tipoPersona} {c.esTarifa2 ? 'Tarifa 2' : `${c.porcentajeRetencion}%`})
               </option>
             );
           })}
@@ -75,29 +112,51 @@ export default function ModalRetencionIslr({ modal, conceptos, onCambio, onEmiti
           </span>
         </div>
 
-        {/* Vista previa del cálculo con el concepto elegido */}
-        {modal.conceptoId && (() => {
-          const concepto = conceptos.find((x) => Number(x.id) === Number(modal.conceptoId));
-          if (!concepto) return null;
-          const { pct, sustraendo, neto } = calcularRetencionIslr(concepto, modal.baseBs);
-          return (
-            <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '8px', padding: '14px', marginTop: '16px', fontSize: '0.85rem', lineHeight: '1.8' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Base imponible (Bs.)</span><b>{fmt(modal.baseBs)}</b></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Tarifa</span><b>{pct}%</b></div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Sustraendo (Bs.)</span><b style={{ color: sustraendo > 0 ? '#34d399' : '#64748b' }}>{fmt(sustraendo)}</b></div>
-              <div style={{ borderTop: '1px solid #334155', marginTop: '8px', paddingTop: '8px', display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: '#94a3b8', fontWeight: 'bold' }}>Monto a retener (Bs.)</span>
-                <b style={{ color: '#fbbf24', fontSize: '1rem' }}>{fmt(neto)}</b>
-              </div>
-              {sustraendo > 0 && (
-                <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '6px' }}>
-                  Sustraendo calculado con la Unidad Tributaria VIGENTE (⚙️ Conceptos → 📑 ISLR);
-                  el backend lo recalcula con la UT vigente al momento de emitir.
+        {/* Vista previa del cálculo en vivo desde el Motor Fiscal Único */}
+        {modal.conceptoId && (
+          <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '8px', padding: '14px', marginTop: '16px', fontSize: '0.84rem', lineHeight: '1.75' }}>
+            {simulando ? (
+              <div style={{ color: '#94a3b8' }}>⏳ Simulando cálculo Decreto 1.808 en el servidor…</div>
+            ) : simulacion ? (
+              <>
+                {simulacion.ajustadoPorRadioemisora && (
+                  <div style={{ background: '#0c4a6e', color: '#7dd3fc', padding: '6px 8px', borderRadius: '6px', fontSize: '0.76rem', marginBottom: '8px' }}>
+                    📻 Proveedor radioemisora: redirigido automáticamente a <b>PUB-04 (3%)</b>.
+                  </div>
+                )}
+                {simulacion.esFacturaMixta && (
+                  <div style={{ background: '#1e293b', color: '#cbd5e1', padding: '6px 8px', borderRadius: '6px', fontSize: '0.76rem', marginBottom: '8px' }}>
+                    🧾 Factura Mixta: se excluyeron <b>Bs. {fmt(simulacion.montoExcluidoBienesBs)}</b> de bienes muebles no sujetos.
+                  </div>
+                )}
+                {!simulacion.codigoSeniatValido && (
+                  <div style={{ background: '#78350f', color: '#fde68a', padding: '6px 8px', borderRadius: '6px', fontSize: '0.76rem', marginBottom: '8px' }}>
+                    ⚠️ Concepto sin Código SENIAT XML de 3 dígitos; configúrelo en Conceptos → Retenciones ISLR antes de emitir.
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Base Retenible Neta (Bs.)</span><b>{fmt(simulacion.baseRetenibleNetaBs)}</b></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>% Base Imponible → Base Gravable</span><b>{Number(simulacion.porcentajeBaseImponible || 100)}% → Bs. {fmt(simulacion.baseGravableBs)}</b></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>UT aplicada (fecha op.)</span><b>Bs. {Number(simulacion.utAplicada || 0).toFixed(4)}</b></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#94a3b8' }}>{simulacion.esTarifa2 ? 'Tarifa N° 2 (PJND)' : 'Tarifa'}</span>
+                  <b>{simulacion.esTarifa2 ? `${simulacion.tramoTarifa2} (${simulacion.porcentajeAplicado}%)` : `${simulacion.porcentajeAplicado}%`}</b>
                 </div>
-              )}
-            </div>
-          );
-        })()}
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#94a3b8' }}>Sustraendo (Bs.)</span><b style={{ color: simulacion.sustraendoBs > 0 ? '#34d399' : '#64748b' }}>{fmt(simulacion.sustraendoBs)}</b></div>
+                <div style={{ borderTop: '1px solid #334155', marginTop: '8px', paddingTop: '8px', display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#94a3b8', fontWeight: 'bold' }}>Retención Final (Bs.)</span>
+                  <b style={{ color: simulacion.debeEmitirComprobante ? '#fbbf24' : '#94a3b8', fontSize: '1rem' }}>{fmt(simulacion.montoRetenidoBs)}</b>
+                </div>
+                {!simulacion.debeEmitirComprobante && (
+                  <div style={{ color: '#fbbf24', fontSize: '0.75rem', marginTop: '6px' }}>
+                    ℹ️ {simulacion.motivo || 'No supera mínimo exento o sujeto exento: no se emitirá comprobante.'}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div style={{ color: '#94a3b8' }}>Seleccione un concepto ISLR para simular el cálculo.</div>
+            )}
+          </div>
+        )}
 
         {/* Contabilización automática (default activo): el asiento nace en el
             periodo del documento origen (fecha de la retención = fecha del
@@ -118,11 +177,11 @@ export default function ModalRetencionIslr({ modal, conceptos, onCambio, onEmiti
           <button onClick={onCerrar} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
           <button
             onClick={onEmitir}
-            disabled={!modal.conceptoId || emitiendo}
+            disabled={!modal.conceptoId || emitiendo || (simulacion && (!simulacion.debeEmitirComprobante || !simulacion.codigoSeniatValido))}
             style={{
               background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 18px',
-              cursor: !modal.conceptoId || emitiendo ? 'not-allowed' : 'pointer',
-              fontWeight: 'bold', opacity: !modal.conceptoId || emitiendo ? 0.6 : 1
+              cursor: !modal.conceptoId || emitiendo || (simulacion && (!simulacion.debeEmitirComprobante || !simulacion.codigoSeniatValido)) ? 'not-allowed' : 'pointer',
+              fontWeight: 'bold', opacity: !modal.conceptoId || emitiendo || (simulacion && (!simulacion.debeEmitirComprobante || !simulacion.codigoSeniatValido)) ? 0.6 : 1
             }}
           >
             {emitiendo ? '⏳ Emitiendo…' : '📑 Emitir retención ISLR'}

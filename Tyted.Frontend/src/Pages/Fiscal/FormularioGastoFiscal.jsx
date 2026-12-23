@@ -70,6 +70,7 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
               onChange={(e) => {
                 const val = e.target.value;
                 const prov = proveedores.find((p) => String(p.codigoProv) === String(val));
+                const conceptoGastoSel = conceptosGasto.find((x) => Number(x.id) === Number(formGasto.conceptoId));
                 const esEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
                 const dias = Number.isFinite(Number(prov?.diasCredito)) ? Number(prov.diasCredito) : 15;
                 const fBase = /^\d{4}-\d{2}-\d{2}/.test(String(formGasto.fecha || ''))
@@ -79,12 +80,19 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
                 const pctProv = (prov?.porcentajeRetencionIvaHabitual !== null && prov?.porcentajeRetencionIvaHabitual !== undefined)
                   ? Number(prov.porcentajeRetencionIvaHabitual)
                   : (Number(empresaActiva?.tasaRetencionIvaDefecto) || 75);
+                const concIslrAuto = conceptoGastoSel?.conceptoIslrSugeridoId || prov?.conceptoIslrSugeridoId || '';
                 setFormGasto((prev) => ({
                   ...prev,
                   codigoProv: val,
                   fechaVencimiento: fBase.toISOString().slice(0, 10),
-                  porcentajeRetencionIva: esEspecial ? (val ? pctProv : (Number(empresaActiva?.tasaRetencionIvaDefecto) || 75)) : 0
+                  porcentajeRetencionIva: esEspecial ? (val ? pctProv : (Number(empresaActiva?.tasaRetencionIvaDefecto) || 75)) : 0,
+                  conceptoIslrId: prov?.esExentoIslr ? '' : (concIslrAuto ? String(concIslrAuto) : prev.conceptoIslrId)
                 }));
+                if (prov?.esExentoIslr) {
+                  setIslrEnGasto(false);
+                } else if (conceptoGastoSel?.aplicaRetencionIslr || prov?.conceptoIslrSugeridoId) {
+                  setIslrEnGasto(true);
+                }
               }}
               style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}
             >
@@ -149,11 +157,15 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
             value={formGasto.conceptoId}
             onChange={(e) => {
               const concepto = conceptosGasto.find((x) => Number(x.id) === Number(e.target.value));
-              setFormGasto({ ...formGasto, conceptoId: e.target.value });
-              // Modo híbrido ISLR: si el concepto está marcado «sujeta
-              // a ISLR» se premarca la casilla (siempre desmarcable: la
-              // emisión es explícita por documento).
-              setIslrEnGasto(Boolean(concepto?.aplicaRetencionIslr));
+              const provSel = proveedores.find((p) => String(p.codigoProv) === String(formGasto.codigoProv));
+              const concSugerido = concepto?.conceptoIslrSugeridoId || provSel?.conceptoIslrSugeridoId || '';
+              setFormGasto((prev) => ({
+                ...prev,
+                conceptoId: e.target.value,
+                conceptoIslrId: provSel?.esExentoIslr ? '' : (concSugerido ? String(concSugerido) : prev.conceptoIslrId)
+              }));
+              // Modo híbrido ISLR: prioriza concepto gasto y luego perfil proveedor; omite si es exento
+              setIslrEnGasto(!provSel?.esExentoIslr && Boolean(concepto?.aplicaRetencionIslr || provSel?.conceptoIslrSugeridoId));
             }}
             style={controlFiscal}
           >
@@ -245,17 +257,24 @@ export default function FormularioGastoFiscal({ alta, proveedores, onNuevoProvee
           (casilla desmarcable y confirmación en el modal). --- */}
       {(() => {
         const conceptoSel = conceptosGasto.find((x) => Number(x.id) === Number(formGasto.conceptoId));
-        if (!conceptoSel?.aplicaRetencionIslr) return null;
+        const provSel = proveedores.find((p) => String(p.codigoProv) === String(formGasto.codigoProv));
+        if (provSel?.esExentoIslr) {
+          return (
+            <div style={{ background: '#451a03', border: '1px solid #f59e0b', color: '#fde68a', borderRadius: '8px', padding: '8px 12px', marginBottom: '14px', fontSize: '0.8rem' }}>
+              🛡️ <b>{provSel.razonsocial}</b> está marcado como <b>Exento de ISLR</b> (no aplica retención).
+            </div>
+          );
+        }
+        if (!conceptoSel?.aplicaRetencionIslr && !provSel?.conceptoIslrSugeridoId) return null;
         return (
           <div style={{ background: '#0c2947', border: '1px solid #2563eb', borderRadius: '8px', padding: '10px 14px', marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <label style={{ fontSize: '0.82rem', color: '#93c5fd', display: 'flex', gap: '6px', alignItems: 'center', cursor: 'pointer', fontWeight: 'bold' }}>
               <input type="checkbox" checked={islrEnGasto} onChange={(e) => setIslrEnGasto(e.target.checked)} />
-              📑 Emitir retención ISLR al finalizar
+              📑 Emitir retención ISLR al guardar / finalizar
             </label>
             <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-              El concepto «{conceptoSel.nombreMostrar || conceptoSel.nombreConcepto}» está marcado como sujeto a ISLR
-              {Number(conceptoSel.conceptoIslrSugeridoId) > 0 ? ' (concepto ISLR sugerido preseleccionado)' : ''}.
-              La emisión es explícita por documento: se confirma en el modal y el monto se congela en Bs. con correlativo SENIAT.
+              Sugerencia desde {conceptoSel?.aplicaRetencionIslr ? `concepto «${conceptoSel.nombreMostrar || conceptoSel.nombreConcepto}»` : `proveedor «${provSel?.razonsocial}»`}
+              {' '}(se verificará con el Motor Fiscal único según {empresaActiva?.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA'}).
             </span>
           </div>
         );

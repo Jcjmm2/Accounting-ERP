@@ -1,7 +1,39 @@
-import { useState, useContext, useEffect, useCallback } from 'react';
+import { useState, useContext, useEffect, useCallback, useRef } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { contabilidadApi } from '../../Services/Contabilidad/ContabilidadApi';
+
+const PLANTILLA_CSV_ISLR = [
+  'codigo_interno,codigo_seniat_xml,concepto,tipo_sujeto,pct_base,pct_retencion,es_tarifa_2,aplica_sustraendo,factor_sustraendo_ut,activo',
+  'HON-01,002,Honorarios profesionales no mercantiles,PN-R,100.00,3.00,false,true,2.500002,true',
+  'HON-02,003,Honorarios profesionales no mercantiles,PN-NR,90.00,34.00,false,false,0.000000,true',
+  'HON-03,004,Honorarios profesionales no mercantiles,PJ-D,100.00,5.00,false,false,0.000000,true',
+  'HON-04,,Honorarios profesionales no mercantiles,PJ-ND,90.00,0.00,true,false,0.000000,true',
+  'CON-01,053,Contratistas y subcontratistas (obras/servicios),PN-R,100.00,1.00,false,true,0.833334,true',
+  'CON-02,054,Contratistas y subcontratistas (obras/servicios),PN-NR,100.00,34.00,false,false,0.000000,true',
+  'CON-03,055,Contratistas y subcontratistas (obras/servicios),PJ-D,100.00,2.00,false,false,0.000000,true',
+  'CON-04,,Contratistas y subcontratistas (obras/servicios),PJ-ND,100.00,0.00,true,false,0.000000,true',
+  'ARI-01,057,Arrendamiento de bienes inmuebles,PN-R,100.00,3.00,false,true,2.500002,true',
+  'ARI-02,058,Arrendamiento de bienes inmuebles,PN-NR,100.00,34.00,false,false,0.000000,true',
+  'ARI-03,059,Arrendamiento de bienes inmuebles,PJ-D,100.00,5.00,false,false,0.000000,true',
+  'ARI-04,,Arrendamiento de bienes inmuebles,PJ-ND,100.00,0.00,true,false,0.000000,true',
+  'ARM-01,061,Arrendamiento de bienes muebles,PN-R,100.00,3.00,false,true,2.500002,true',
+  'ARM-03,063,Arrendamiento de bienes muebles,PJ-D,100.00,5.00,false,false,0.000000,true',
+  'COM-01,014,Comisiones mercantiles y venta inmuebles,PN-R,100.00,3.00,false,true,2.500002,true',
+  'COM-03,016,Comisiones mercantiles y venta inmuebles,PJ-D,100.00,5.00,false,false,0.000000,true',
+  'FLT-01,071,Fletes internos nacionales,PN-R,100.00,1.00,false,true,0.833334,true',
+  'FLT-02,072,Fletes internos nacionales,PJ-D,100.00,3.00,false,false,0.000000,true',
+  'PUB-01,083,Publicidad y propaganda,PN-R,100.00,3.00,false,true,2.500002,true',
+  'PUB-03,084,Publicidad y propaganda (medios generales),PJ-D,100.00,5.00,false,false,0.000000,true',
+  'PUB-04,,Publicidad y propaganda (radioemisoras),PJ-D,100.00,3.00,false,false,0.000000,true',
+  'INT-01,024,Intereses de capitales (no bancarios),PN-R,100.00,3.00,false,true,2.500002,true',
+  'INT-03,026,Intereses de capitales (no bancarios),PJ-D,100.00,5.00,false,false,0.000000,true',
+  'SEG-01,073,Pagos de aseguradoras (talleres/clinicas/corredores),PN-R,100.00,3.00,false,true,2.500002,true',
+  'SEG-02,074,Pagos de aseguradoras (talleres/clinicas/corredores),PJ-D,100.00,5.00,false,false,0.000000,true',
+  'TEC-02,038,Servicios tecnologicos del exterior,PJ-ND,50.00,0.00,true,false,0.000000,true',
+  'AST-02,,Asistencia tecnica del exterior,PJ-ND,30.00,0.00,true,false,0.000000,true',
+  'REG-02,,Regalias y participaciones analogas,PJ-ND,90.00,0.00,true,false,0.000000,true'
+].join('\n');
 
 // ---------------------------------------------------------------------------
 // PANEL DE CONTROL DE CONCEPTOS DE OPERACIÓN (INGRESOS / GASTOS / COMPRAS)
@@ -76,23 +108,40 @@ export default function ConceptosOperacionales() {
   const [form, setForm] = useState({
     nombreConcepto: '', tipoOperacion: 'VENTA', cuentaContable: '',
     cuentaContableId: null, usarNombreCuentaContable: true,
-    codigoSeniat: '', tipoPersona: 'PNR', porcentajeRetencion: '', aplicaSustraendo: false,
+    codigoInterno: '', codigoSeniat: '', tipoPersona: 'PNR',
+    porcentajeBaseImponible: '100', porcentajeRetencion: '', esTarifa2: false,
+    aplicaSustraendo: false, factorSustraendoUt: '0', permiteControlNA: false, activo: true,
     aplicaRetencionIslr: false, conceptoIslrSugeridoId: ''
   });
   // Catálogo ISLR de la empresa para el selector de "concepto ISLR sugerido"
   // de los conceptos GASTO (modo híbrido; carga bajo demanda).
   const [conceptosIslrSugeribles, setConceptosIslrSugeribles] = useState([]);
 
-  // UNIDAD TRIBUTARIA VIGENTE (configuración GLOBAL, decreto por Gaceta
-  // Oficial): rige el sustraendo del Decreto 1.808. Se carga una vez y se
-  // gestiona desde la pestaña ISLR.
-  const [utVigente, setUtVigente] = useState({ valor: '', gaceta: '' });
+  // UNIDAD TRIBUTARIA VIGENTE e Histórico (Decreto 1.808).
+  const [utVigente, setUtVigente] = useState({
+    valor: '',
+    gaceta: '',
+    fechaVigenciaDesde: new Date().toISOString().slice(0, 10)
+  });
+  const [utHistorial, setUtHistorial] = useState([]);
+  const [mostrarHistorialUt, setMostrarHistorialUt] = useState(false);
   const [guardandoUt, setGuardandoUt] = useState(false);
-  useEffect(() => {
+  const [importandoCsv, setImportandoCsv] = useState(false);
+  const [resultadoCsv, setResultadoCsv] = useState(null);
+  const inputCsvRef = useRef(null);
+
+  const cargarUtYHistorial = useCallback(() => {
     fiscalApi.getUtVigente()
-      .then((r) => setUtVigente({ valor: String(r?.valor ?? ''), gaceta: r?.gaceta || '' }))
+      .then((r) => setUtVigente((prev) => ({ ...prev, valor: String(r?.valor ?? ''), gaceta: r?.gaceta || '' })))
       .catch((error) => console.warn('Error cargando la UT vigente:', error));
+    fiscalApi.getUtHistorial()
+      .then((h) => setUtHistorial(Array.isArray(h) ? h : (h?.$values || [])))
+      .catch(() => setUtHistorial([]));
   }, []);
+
+  useEffect(() => {
+    cargarUtYHistorial();
+  }, [cargarUtYHistorial]);
 
   const cargarConceptos = useCallback(async (tipo) => {
     if (!empresaId || !tipo) { setConceptos([]); return; }
@@ -178,8 +227,10 @@ export default function ConceptosOperacionales() {
     setMostrarForm(true);
     setForm({
       nombreConcepto: '', tipoOperacion: tipoActivo, cuentaContable: '',
-      cuentaContableId: null, usarNombreCuentaContable: tipoActivo !== 'SISTEMA',
-      codigoSeniat: '', tipoPersona: 'PNR', porcentajeRetencion: '', aplicaSustraendo: false,
+      cuentaContableId: null, usarNombreCuentaContable: tipoActivo !== 'SISTEMA' && tipoActivo !== 'ISLR',
+      codigoInterno: '', codigoSeniat: '', tipoPersona: 'PNR',
+      porcentajeBaseImponible: '100', porcentajeRetencion: '', esTarifa2: false,
+      aplicaSustraendo: false, factorSustraendoUt: '0', permiteControlNA: false, activo: true,
       aplicaRetencionIslr: false, conceptoIslrSugeridoId: ''
     });
     setBusquedaCuenta('');
@@ -191,7 +242,7 @@ export default function ConceptosOperacionales() {
     setMostrarForm(true);
     const cuenta = String(concepto.cuentaContable || '').trim();
     const tipoOp = concepto.tipoOperacion || tipoActivo;
-    const usarNombrePlan = Boolean(concepto.usarNombreCuentaContable ?? true);
+    const usarNombrePlan = tipoOp !== 'ISLR' && Boolean(concepto.usarNombreCuentaContable ?? true);
     const nombreEdit = tipoOp === 'SISTEMA'
       ? (concepto.claveSistema || concepto.nombrePersonalizado || concepto.nombreConcepto || '')
       : (concepto.nombrePersonalizado || concepto.nombreMostrar || concepto.nombreConcepto || '');
@@ -201,10 +252,16 @@ export default function ConceptosOperacionales() {
       cuentaContable: cuenta,
       cuentaContableId: concepto.cuentaContableId ?? null,
       usarNombreCuentaContable: usarNombrePlan,
+      codigoInterno: concepto.codigoInterno || '',
       codigoSeniat: concepto.codigoSeniat || '',
       tipoPersona: concepto.tipoPersona || 'PNR',
+      porcentajeBaseImponible: String(concepto.porcentajeBaseImponible ?? 100),
       porcentajeRetencion: concepto.porcentajeRetencion ?? '',
+      esTarifa2: Boolean(concepto.esTarifa2),
       aplicaSustraendo: Boolean(concepto.aplicaSustraendo),
+      factorSustraendoUt: String(concepto.factorSustraendoUt ?? 0),
+      permiteControlNA: Boolean(concepto.permiteControlNA),
+      activo: concepto.activo !== false,
       aplicaRetencionIslr: Boolean(concepto.aplicaRetencionIslr),
       conceptoIslrSugeridoId: concepto.conceptoIslrSugeridoId ?? ''
     });
@@ -217,8 +274,10 @@ export default function ConceptosOperacionales() {
     setMostrarForm(false);
     setForm({
       nombreConcepto: '', tipoOperacion: tipoActivo, cuentaContable: '',
-      cuentaContableId: null, usarNombreCuentaContable: tipoActivo !== 'SISTEMA',
-      codigoSeniat: '', tipoPersona: 'PNR', porcentajeRetencion: '', aplicaSustraendo: false,
+      cuentaContableId: null, usarNombreCuentaContable: tipoActivo !== 'SISTEMA' && tipoActivo !== 'ISLR',
+      codigoInterno: '', codigoSeniat: '', tipoPersona: 'PNR',
+      porcentajeBaseImponible: '100', porcentajeRetencion: '', esTarifa2: false,
+      aplicaSustraendo: false, factorSustraendoUt: '0', permiteControlNA: false, activo: true,
       aplicaRetencionIslr: false, conceptoIslrSugeridoId: ''
     });
     setBusquedaCuenta('');
@@ -268,9 +327,38 @@ export default function ConceptosOperacionales() {
     }
   };
 
-  // Cambio de la UT vigente (decreto por Gaceta Oficial): el backend actualiza
-  // la configuración global y recalcula el sustraendo (Bs.) de TODOS los
-  // conceptos ISLR. Las retenciones ya emitidas NO se modifican (inmutabilidad).
+  const descargarPlantillaCsv = () => {
+    const blob = new Blob(['\uFEFF' + PLANTILLA_CSV_ISLR], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'plantilla_catalogo_islr_decreto_1808.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleArchivoCsv = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !empresaId) return;
+    setImportandoCsv(true);
+    setResultadoCsv(null);
+    try {
+      const texto = await file.text();
+      const res = await fiscalApi.importarCsvIslr(empresaId, texto);
+      setResultadoCsv(res);
+      await cargarConceptos('ISLR');
+    } catch (error) {
+      console.error('Error importando CSV ISLR:', error);
+      alert(`❌ No se pudo importar el CSV:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setImportandoCsv(false);
+    }
+  };
+
+  // Cambio de la UT vigente / histórico (decreto por Gaceta Oficial)
   const guardarUt = async () => {
     const valor = Number(utVigente.valor);
     if (!(valor > 0)) {
@@ -278,16 +366,18 @@ export default function ConceptosOperacionales() {
       return;
     }
     const ok = window.confirm(
-      `Actualizar la Unidad Tributaria vigente a Bs. ${valor}?\n\n` +
-      (utVigente.gaceta ? `Gaceta/Resolución: ${utVigente.gaceta}\n` : '') +
-      'El sustraendo (Bs.) de TODOS los conceptos ISLR se recalculará con la nueva UT.\n' +
+      `Registrar / actualizar la Unidad Tributaria a Bs. ${valor}?\n` +
+      `Vigencia desde: ${utVigente.fechaVigenciaDesde || 'Hoy'}\n` +
+      (utVigente.gaceta ? `Gaceta/Resolución: ${utVigente.gaceta}\n\n` : '\n') +
+      'El sustraendo (Bs.) de TODOS los conceptos ISLR se recalculará con la UT vigente más reciente.\n' +
       'Las retenciones de ISLR ya emitidas NO se modifican (su monto está congelado).\n\n¿Continuar?'
     );
     if (!ok) return;
     setGuardandoUt(true);
     try {
-      const r = await fiscalApi.setUtVigente(valor, utVigente.gaceta || null);
+      const r = await fiscalApi.setUtVigente(valor, utVigente.gaceta || null, utVigente.fechaVigenciaDesde || null);
       alert(`✅ ${r.message}`);
+      cargarUtYHistorial();
       await cargarConceptos(tipoActivo);
     } catch (error) {
       console.error('Error actualizando la UT vigente:', error);
@@ -323,8 +413,15 @@ export default function ConceptosOperacionales() {
 
     // Validación específica para conceptos ISLR (Decreto 1.808).
     if (form.tipoOperacion === 'ISLR') {
-      if (!form.codigoSeniat?.trim()) { alert('⚠️ Indique el Código SENIAT de 3 dígitos (ej. 002).'); return; }
-      if (!(Number(form.porcentajeRetencion) > 0)) { alert('⚠️ Indique el porcentaje de retención del Decreto 1.808.'); return; }
+      const codSen = String(form.codigoSeniat || '').trim();
+      if (codSen && !/^[0-9]{3}$/.test(codSen)) {
+        alert('⚠️ El Código SENIAT XML debe tener exactamente 3 dígitos numéricos (ej. 002) o dejarse vacío si aún está pendiente.');
+        return;
+      }
+      if (!form.esTarifa2 && !(Number(form.porcentajeRetencion) > 0)) {
+        alert('⚠️ Indique el porcentaje de retención del Decreto 1.808 (o marque Tarifa N° 2 para PJND).');
+        return;
+      }
     }
 
     const confirmado = window.confirm(
@@ -333,20 +430,25 @@ export default function ConceptosOperacionales() {
     );
     if (!confirmado) return;
 
-    // Payload con los atributos fiscales ISLR (sólo cuando aplica).
+    // Payload con los atributos fiscales ISLR (matriz 3D).
     const payloadBase = {
       nombreConcepto: nombre,
       tipoOperacion: form.tipoOperacion,
       cuentaContable: cuenta,
       cuentaContableId: cuentaAsignada?.id || form.cuentaContableId || null,
       usarNombreCuentaContable: form.tipoOperacion === 'SISTEMA' ? true : Boolean(form.usarNombreCuentaContable),
-      codigoSeniat: form.tipoOperacion === 'ISLR' ? form.codigoSeniat?.trim() : null,
+      codigoInterno: form.tipoOperacion === 'ISLR' ? (form.codigoInterno?.trim().toUpperCase() || null) : null,
+      codigoSeniat: form.tipoOperacion === 'ISLR' ? (form.codigoSeniat?.trim() || null) : null,
       tipoPersona: form.tipoOperacion === 'ISLR' ? form.tipoPersona : null,
-      porcentajeRetencion: form.tipoOperacion === 'ISLR' ? Number(form.porcentajeRetencion) : null,
-      aplicaSustraendo: form.tipoOperacion === 'ISLR' ? Boolean(form.aplicaSustraendo) : false,
-      // Sujección ISLR de conceptos GASTO (modo híbrido): SÓLO una sugerencia
-      // de preselección al registrar el gasto; la emisión de la retención
-      // siempre es explícita por documento.
+      porcentajeBaseImponible: form.tipoOperacion === 'ISLR' ? (Number(form.porcentajeBaseImponible) || 100) : 100,
+      esTarifa2: form.tipoOperacion === 'ISLR' ? Boolean(form.esTarifa2) : false,
+      porcentajeRetencion: form.tipoOperacion === 'ISLR'
+        ? (form.esTarifa2 ? 0 : Number(form.porcentajeRetencion || 0))
+        : null,
+      aplicaSustraendo: form.tipoOperacion === 'ISLR' ? (!form.esTarifa2 && form.tipoPersona === 'PNR' && Boolean(form.aplicaSustraendo)) : false,
+      factorSustraendoUt: form.tipoOperacion === 'ISLR' ? (Number(form.factorSustraendoUt) || 0) : 0,
+      permiteControlNA: form.tipoOperacion === 'ISLR' ? Boolean(form.permiteControlNA) : false,
+      activo: form.tipoOperacion === 'ISLR' ? Boolean(form.activo) : true,
       aplicaRetencionIslr: form.tipoOperacion === 'GASTO' ? Boolean(form.aplicaRetencionIslr) : false,
       conceptoIslrSugeridoId: form.tipoOperacion === 'GASTO' && form.aplicaRetencionIslr && form.conceptoIslrSugeridoId
         ? Number(form.conceptoIslrSugeridoId)
@@ -420,18 +522,51 @@ export default function ConceptosOperacionales() {
             {sincronizando ? '⏳ Sincronizando…' : '🔄 Sincronizar con Plan de Cuentas'}
           </button>
           {tipoActivo === 'ISLR' && (
-            <button
-              onClick={sembrarCatalogoIslr}
-              disabled={!hayContexto || sembrando}
-              style={{
-                background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '8px',
-                padding: '10px 14px', cursor: hayContexto && !sembrando ? 'pointer' : 'not-allowed',
-                fontWeight: 'bold', opacity: hayContexto && !sembrando ? 1 : 0.5
-              }}
-              title="Precarga el catálogo completo del Decreto 1.808 (códigos SENIAT, tarifas y sustraendo)"
-            >
-              {sembrando ? '⏳ Precargando…' : '📚 Precargar catálogo ISLR'}
-            </button>
+            <>
+              <input
+                ref={inputCsvRef}
+                type="file"
+                accept=".csv,text/csv"
+                onChange={handleArchivoCsv}
+                style={{ display: 'none' }}
+              />
+              <button
+                onClick={descargarPlantillaCsv}
+                disabled={!hayContexto}
+                style={{
+                  background: '#0f766e', color: '#fff', border: 'none', borderRadius: '8px',
+                  padding: '10px 12px', cursor: hayContexto ? 'pointer' : 'not-allowed',
+                  fontWeight: 'bold', opacity: hayContexto ? 1 : 0.5
+                }}
+                title="Descarga la plantilla CSV normalizada del Decreto 1.808"
+              >
+                📤 Plantilla CSV
+              </button>
+              <button
+                onClick={() => inputCsvRef.current?.click()}
+                disabled={!hayContexto || importandoCsv}
+                style={{
+                  background: '#7c3aed', color: '#fff', border: 'none', borderRadius: '8px',
+                  padding: '10px 12px', cursor: hayContexto && !importandoCsv ? 'pointer' : 'not-allowed',
+                  fontWeight: 'bold', opacity: hayContexto && !importandoCsv ? 1 : 0.5
+                }}
+                title="Importa o actualiza conceptos ISLR desde un archivo CSV"
+              >
+                {importandoCsv ? '⏳ Importando…' : '📥 Importar CSV'}
+              </button>
+              <button
+                onClick={sembrarCatalogoIslr}
+                disabled={!hayContexto || sembrando}
+                style={{
+                  background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '8px',
+                  padding: '10px 14px', cursor: hayContexto && !sembrando ? 'pointer' : 'not-allowed',
+                  fontWeight: 'bold', opacity: hayContexto && !sembrando ? 1 : 0.5
+                }}
+                title="Precarga el catálogo completo del Decreto 1.808 (códigos SENIAT, tarifas y sustraendo)"
+              >
+                {sembrando ? '⏳ Precargando…' : '📚 Precargar catálogo ISLR'}
+              </button>
+            </>
           )}
           <button
             onClick={abrirAlta}
@@ -481,12 +616,20 @@ export default function ConceptosOperacionales() {
             ))}
           </div>
 
-          {/* UNIDAD TRIBUTARIA VIGENTE (Gaceta Oficial): rige el sustraendo del
-              Decreto 1.808; al aplicarla se recalculan los conceptos ISLR. */}
+          {/* UNIDAD TRIBUTARIA VIGENTE e HISTÓRICO (Gaceta Oficial) */}
           {tipoActivo === 'ISLR' && (
             <div style={{ background: '#0c2947', border: '1px solid #2563eb', borderRadius: '10px', padding: '14px 16px', marginBottom: '18px' }}>
-              <div style={{ fontSize: '0.85rem', color: '#93c5fd', fontWeight: 'bold', marginBottom: '8px' }}>
-                🧾 Unidad Tributaria vigente (política de estado — Gaceta Oficial)
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+                <div style={{ fontSize: '0.85rem', color: '#93c5fd', fontWeight: 'bold' }}>
+                  🧾 Unidad Tributaria Vigente e Histórico (Gaceta Oficial)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMostrarHistorialUt((v) => !v)}
+                  style={{ background: '#1e3a8a', color: '#dbeafe', border: '1px solid #3b82f6', borderRadius: '6px', padding: '4px 10px', fontSize: '0.75rem', cursor: 'pointer', fontWeight: 'bold' }}
+                >
+                  {mostrarHistorialUt ? '🔼 Ocultar histórico' : `📜 Histórico UT (${utHistorial.length})`}
+                </button>
               </div>
               <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 <div>
@@ -497,7 +640,16 @@ export default function ConceptosOperacionales() {
                     step="0.01"
                     value={utVigente.valor}
                     onChange={(e) => setUtVigente({ ...utVigente, valor: e.target.value })}
-                    style={{ display: 'block', background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '7px 9px', width: '130px', marginTop: '4px' }}
+                    style={{ display: 'block', background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '7px 9px', width: '120px', marginTop: '4px' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Vigencia desde</label>
+                  <input
+                    type="date"
+                    value={utVigente.fechaVigenciaDesde || ''}
+                    onChange={(e) => setUtVigente({ ...utVigente, fechaVigenciaDesde: e.target.value })}
+                    style={{ display: 'block', background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '7px 9px', marginTop: '4px' }}
                   />
                 </div>
                 <div style={{ flex: 1, minWidth: '220px' }}>
@@ -506,7 +658,7 @@ export default function ConceptosOperacionales() {
                     type="text"
                     value={utVigente.gaceta}
                     onChange={(e) => setUtVigente({ ...utVigente, gaceta: e.target.value })}
-                    placeholder="Ej: G.O. N° 6.906 de 30/12/2024"
+                    placeholder="Ej: G.O. N° 6.906 de 30/12/2025"
                     style={{ display: 'block', background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '7px 9px', width: '100%', marginTop: '4px' }}
                   />
                 </div>
@@ -518,15 +670,60 @@ export default function ConceptosOperacionales() {
                     padding: '8px 14px', cursor: guardandoUt ? 'wait' : 'pointer', fontWeight: 'bold',
                     opacity: guardandoUt ? 0.6 : 1
                   }}
-                  title="Actualiza la UT vigente y recalcula el sustraendo de los conceptos ISLR (las retenciones emitidas no cambian)"
+                  title="Registra la UT por fecha de vigencia y recalcula el sustraendo de los conceptos ISLR"
                 >
                   {guardandoUt ? '⏳ Aplicando…' : '💾 Aplicar UT vigente'}
                 </button>
               </div>
+              {mostrarHistorialUt && (
+                <div style={{ marginTop: '12px', background: '#0f172a', border: '1px solid #334155', borderRadius: '8px', padding: '10px', overflowX: 'auto' }}>
+                  {utHistorial.length === 0 ? (
+                    <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>Sin registros históricos aún (usando valor base de configuración).</span>
+                  ) : (
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                      <thead>
+                        <tr style={{ color: '#93c5fd', borderBottom: '1px solid #334155' }}>
+                          <th style={{ textAlign: 'left', padding: '6px' }}>Vigencia Desde</th>
+                          <th style={{ textAlign: 'right', padding: '6px' }}>Valor UT (Bs.)</th>
+                          <th style={{ textAlign: 'left', padding: '6px' }}>Gaceta Oficial</th>
+                          <th style={{ textAlign: 'center', padding: '6px' }}>Estado</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {utHistorial.map((h) => (
+                          <tr key={h.id} style={{ borderTop: '1px solid #1e293b' }}>
+                            <td style={{ padding: '6px' }}>{String(h.fechaVigenciaDesde || '').slice(0, 10)}</td>
+                            <td style={{ padding: '6px', textAlign: 'right', fontWeight: 'bold', color: '#34d399' }}>Bs. {Number(h.valor || 0).toFixed(4)}</td>
+                            <td style={{ padding: '6px' }}>{h.gacetaOficial || '—'}</td>
+                            <td style={{ padding: '6px', textAlign: 'center' }}>{h.activo ? '✅ Activa' : '⏸️ Inactiva'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+              {resultadoCsv && (
+                <div style={{ marginTop: '10px', background: '#0f172a', border: '1px solid #7c3aed', borderRadius: '8px', padding: '10px 12px', fontSize: '0.78rem', color: '#e2e8f0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <b>📥 Resultado importación CSV: {resultadoCsv.creados} creados · {resultadoCsv.actualizados} actualizados</b>
+                    <button type="button" onClick={() => setResultadoCsv(null)} style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer' }}>✖</button>
+                  </div>
+                  {(resultadoCsv.sinCodigoSeniat || []).length > 0 && (
+                    <div style={{ color: '#fbbf24', marginTop: '4px' }}>
+                      ⚠️ Pendientes de asignar Cód. SENIAT XML (3 dígitos): <b>{resultadoCsv.sinCodigoSeniat.join(', ')}</b>
+                    </div>
+                  )}
+                  {(resultadoCsv.advertencias || []).length > 0 && (
+                    <div style={{ color: '#fca5a5', marginTop: '4px' }}>
+                      Advertencias: {resultadoCsv.advertencias.join(' | ')}
+                    </div>
+                  )}
+                </div>
+              )}
               <span style={{ display: 'block', fontSize: '0.72rem', color: '#64748b', marginTop: '8px', lineHeight: '1.5' }}>
-                Sustraendo = 83,3334 × UT × % (sólo personas naturales residentes). Al cambiar la UT se
-                recalcula el sustraendo de todos los conceptos ISLR del sistema; las retenciones ya
-                emitidas conservan su sustraendo congelado (inmutabilidad fiscal).
+                Sustraendo PN-R = UT × 83,3334 × % (factores directos: 0,833334 al 1% y 2,500002 al 3%).
+                Las operaciones consultan la UT vigente a la fecha del hecho generador; retenciones emitidas quedan congeladas.
               </span>
             </div>
           )}
@@ -652,25 +849,44 @@ export default function ConceptosOperacionales() {
                   </select>
                 </div>
 
-                {/* --- CAMPOS FISCALES ISLR (Decreto 1.808) --- */}
+                {/* --- CAMPOS FISCALES ISLR (Matriz 3D Decreto 1.808) --- */}
                 {form.tipoOperacion === 'ISLR' && (
                   <>
                     <div>
-                      <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Cód. SENIAT (3 dígitos)</label>
+                      <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Código Interno (Matriz)</label>
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={form.codigoInterno}
+                        onChange={(e) => setForm({ ...form, codigoInterno: e.target.value.toUpperCase() })}
+                        placeholder="Ej: HON-01"
+                        style={{ ...inputChico, width: '100%' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Cód. SENIAT XML (3 dígitos)</label>
                       <input
                         type="text"
                         maxLength={3}
                         value={form.codigoSeniat}
                         onChange={(e) => setForm({ ...form, codigoSeniat: e.target.value })}
-                        placeholder="Ej: 002"
+                        placeholder="Ej: 002 (o vacío si pendiente)"
                         style={{ ...inputChico, width: '100%' }}
                       />
                     </div>
                     <div>
-                      <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Tipo de persona</label>
+                      <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Tipo de sujeto</label>
                       <select
                         value={form.tipoPersona}
-                        onChange={(e) => setForm({ ...form, tipoPersona: e.target.value })}
+                        onChange={(e) => {
+                          const subj = e.target.value;
+                          setForm((prev) => ({
+                            ...prev,
+                            tipoPersona: subj,
+                            aplicaSustraendo: subj === 'PNR' ? prev.aplicaSustraendo : false,
+                            esTarifa2: subj === 'PJND' ? prev.esTarifa2 : false
+                          }));
+                        }}
                         style={{ ...inputChico, width: '100%' }}
                       >
                         <option value="PNR">PNR — Persona Natural Residente</option>
@@ -680,27 +896,80 @@ export default function ConceptosOperacionales() {
                       </select>
                     </div>
                     <div>
+                      <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>% Base Imponible</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        max="100"
+                        value={form.porcentajeBaseImponible}
+                        onChange={(e) => setForm({ ...form, porcentajeBaseImponible: e.target.value })}
+                        style={{ ...inputChico, width: '100%' }}
+                      />
+                    </div>
+                    <div>
                       <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Tarifa % (Decreto 1.808)</label>
                       <input
                         type="number"
                         step="0.01"
                         min="0"
                         max="100"
-                        value={form.porcentajeRetencion}
+                        disabled={Boolean(form.esTarifa2)}
+                        value={form.esTarifa2 ? '0' : form.porcentajeRetencion}
                         onChange={(e) => setForm({ ...form, porcentajeRetencion: e.target.value })}
                         placeholder="Ej: 3"
-                        style={{ ...inputChico, width: '100%' }}
+                        style={{ ...inputChico, width: '100%', opacity: form.esTarifa2 ? 0.55 : 1 }}
                       />
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: '8px' }}>
-                      <label style={{ fontSize: '0.82rem', color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                    <div>
+                      <label style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Factor UT Sustraendo</label>
+                      <input
+                        type="number"
+                        step="0.000001"
+                        min="0"
+                        disabled={!form.aplicaSustraendo || form.tipoPersona !== 'PNR'}
+                        value={form.factorSustraendoUt}
+                        onChange={(e) => setForm({ ...form, factorSustraendoUt: e.target.value })}
+                        placeholder="0.833334 ó 2.500002"
+                        style={{ ...inputChico, width: '100%', opacity: (!form.aplicaSustraendo || form.tipoPersona !== 'PNR') ? 0.55 : 1 }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', justifyContent: 'center' }}>
+                      <label style={{ fontSize: '0.8rem', color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                         <input
                           type="checkbox"
                           checked={form.aplicaSustraendo}
                           onChange={(e) => setForm({ ...form, aplicaSustraendo: e.target.checked })}
-                          disabled={form.tipoPersona !== 'PNR'}
+                          disabled={form.tipoPersona !== 'PNR' || Boolean(form.esTarifa2)}
                         />
-                        Aplica Sustraendo
+                        Aplica Sustraendo (PNR)
+                      </label>
+                      <label style={{ fontSize: '0.8rem', color: '#c4b5fd', display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={form.esTarifa2}
+                          onChange={(e) => setForm({ ...form, esTarifa2: e.target.checked, tipoPersona: e.target.checked ? 'PJND' : form.tipoPersona, aplicaSustraendo: false })}
+                          disabled={form.tipoPersona !== 'PJND' && !form.esTarifa2}
+                        />
+                        Tarifa N° 2 acumulativa (PJND)
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', justifyContent: 'center' }}>
+                      <label style={{ fontSize: '0.8rem', color: '#e2e8f0', display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={form.permiteControlNA}
+                          onChange={(e) => setForm({ ...form, permiteControlNA: e.target.checked })}
+                        />
+                        Admite N° Control "NA"
+                      </label>
+                      <label style={{ fontSize: '0.8rem', color: '#34d399', display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={form.activo}
+                          onChange={(e) => setForm({ ...form, activo: e.target.checked })}
+                        />
+                        Concepto Activo
                       </label>
                     </div>
                   </>
@@ -863,14 +1132,17 @@ export default function ConceptosOperacionales() {
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
                 <thead>
                   <tr style={{ background: '#1e293b', color: '#93c5fd' }}>
+                    {tipoActivo === 'ISLR' && <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>Cód. Interno</th>}
                     <th style={{ padding: '10px 8px', textAlign: 'left', fontWeight: 'bold' }}>Concepto</th>
                     {tipoActivo === 'ISLR' && <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>Cód. SENIAT</th>}
-                    {tipoActivo === 'ISLR' && <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>Persona / Tarifa</th>}
-                    {tipoActivo === 'ISLR' && <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>Sustraendo (Bs.)</th>}
+                    {tipoActivo === 'ISLR' && <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>Sujeto</th>}
+                    {tipoActivo === 'ISLR' && <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>% Base</th>}
+                    {tipoActivo === 'ISLR' && <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>% Ret. / Tarifa</th>}
+                    {tipoActivo === 'ISLR' && <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>Sustraendo / Factor UT</th>}
                     <th style={{ padding: '10px 8px', textAlign: 'left', fontWeight: 'bold' }}>Tipo</th>
                     <th style={{ padding: '10px 8px', textAlign: 'left', fontWeight: 'bold' }}>Cuenta contable</th>
                     <th style={{ padding: '10px 8px', textAlign: 'left', fontWeight: 'bold' }}>Nombre de la cuenta</th>
-                    <th style={{ padding: '10px 8px', textAlign: 'left', fontWeight: 'bold' }}>Apto para asientos</th>
+                    <th style={{ padding: '10px 8px', textAlign: 'left', fontWeight: 'bold' }}>Estado</th>
                     <th style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>Acciones</th>
                   </tr>
                 </thead>
@@ -885,10 +1157,15 @@ export default function ConceptosOperacionales() {
                     const nombreCuentaReal = c.nombreCuentaContable || cuenta?.nombre || nombreCuentaDe(c.cuentaContable);
                     const etiquetaPrincipal = c.nombreMostrar || c.nombreConcepto;
                     return (
-                      <tr key={c.id} style={{ borderTop: '1px solid #1f2937' }}>
+                      <tr key={c.id} style={{ borderTop: '1px solid #1f2937', opacity: c.activo === false ? 0.55 : 1 }}>
+                        {tipoActivo === 'ISLR' && (
+                          <td style={{ padding: '10px 8px', textAlign: 'center', fontFamily: 'monospace', fontWeight: 'bold', color: '#a5b4fc' }}>
+                            {c.codigoInterno || '—'}
+                          </td>
+                        )}
                         <td style={{ padding: '10px 8px' }}>
                           <b>{etiquetaPrincipal}</b>
-                          {!c.usarNombreCuentaContable && c.tipoOperacion !== 'SISTEMA' && (
+                          {!c.usarNombreCuentaContable && c.tipoOperacion !== 'SISTEMA' && c.tipoOperacion !== 'ISLR' && (
                             <span style={{ marginLeft: '6px', background: '#1e293b', color: '#cbd5e1', border: '1px solid #475569', padding: '1px 6px', borderRadius: '8px', fontSize: '0.68rem' }}>
                               Alias
                             </span>
@@ -904,21 +1181,55 @@ export default function ConceptosOperacionales() {
                         </td>
                         {tipoActivo === 'ISLR' && (
                           <td style={{ padding: '10px 8px', textAlign: 'center' }}>
-                            <span style={{ background: '#1e3a8a', color: '#93c5fd', padding: '2px 6px', borderRadius: '6px', fontFamily: 'monospace' }}>
-                              {c.codigoSeniat || '—'}
-                            </span>
+                            {c.codigoSeniat ? (
+                              <span style={{ background: '#1e3a8a', color: '#93c5fd', padding: '2px 7px', borderRadius: '6px', fontFamily: 'monospace', fontWeight: 'bold' }}>
+                                {c.codigoSeniat}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => abrirEdicion(c)}
+                                style={{ background: '#78350f', color: '#fde68a', border: '1px solid #f59e0b', padding: '2px 7px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: 'bold', cursor: 'pointer' }}
+                                title="Pulse para asignar el Código SENIAT de 3 dígitos"
+                              >
+                                ⚠️ Pendiente
+                              </button>
+                            )}
+                          </td>
+                        )}
+                        {tipoActivo === 'ISLR' && (
+                          <td style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 'bold' }}>
+                            {c.tipoPersona || '—'}
                           </td>
                         )}
                         {tipoActivo === 'ISLR' && (
                           <td style={{ padding: '10px 8px', textAlign: 'center' }}>
-                            <b>{c.tipoPersona || '—'}</b> al <b>{c.porcentajeRetencion ?? '—'}%</b>
+                            {Number(c.porcentajeBaseImponible ?? 100).toFixed(0)}%
                           </td>
                         )}
                         {tipoActivo === 'ISLR' && (
                           <td style={{ padding: '10px 8px', textAlign: 'center' }}>
-                            {c.aplicaSustraendo
-                              ? <span style={{ color: '#34d399' }}>Bs. {Number(c.montoSustraendoBs ?? 0).toFixed(2)}</span>
-                              : <span style={{ color: '#94a3b8' }}>No</span>}
+                            {c.esTarifa2 ? (
+                              <span style={{ background: '#4c1d95', color: '#ddd6fe', padding: '2px 7px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 'bold' }}>
+                                Tarifa 2 (Acum.)
+                              </span>
+                            ) : (
+                              <b>{c.porcentajeRetencion ?? '—'}%</b>
+                            )}
+                          </td>
+                        )}
+                        {tipoActivo === 'ISLR' && (
+                          <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+                            {c.aplicaSustraendo ? (
+                              <div>
+                                <span style={{ color: '#34d399', fontWeight: 'bold' }}>Bs. {Number(c.montoSustraendoBs ?? 0).toFixed(2)}</span>
+                                {Number(c.factorSustraendoUt || 0) > 0 && (
+                                  <div style={{ fontSize: '0.68rem', color: '#94a3b8' }}>({Number(c.factorSustraendoUt).toFixed(6)} UT)</div>
+                                )}
+                              </div>
+                            ) : (
+                              <span style={{ color: '#94a3b8' }}>No</span>
+                            )}
                           </td>
                         )}
                         <td style={{ padding: '10px 8px' }}>

@@ -82,6 +82,10 @@ public class GastoService
             Iva16 = gasto.Iva16,
             Base31 = gasto.Base31,
             Iva31 = gasto.Iva31,
+            CuentaBancariaId = gasto.CuentaBancariaId,
+            ReferenciaPago = gasto.ReferenciaPago,
+            ConceptoIslrId = gasto.ConceptoIslrId,
+            BaseIslrBs = gasto.BaseIslrBs,
             Detalles = gasto.Detalles.Select(d => new CrearGastoFiscalDetalleDto
             {
                 ConceptoOperacionalId = d.ConceptoOperacionalId,
@@ -156,6 +160,9 @@ public class GastoService
             gasto.NumeroControl,
             gasto.TipoTransaccion,
             dto.ConfirmarDuplicadoMaquinaDistinta);
+
+        gasto.AdvertenciaIslr = await CompraService.ValidarYAdvertirNotaSobreIslrAsync(
+            _context, gasto.EmpresaId, gasto.CodigoProv, gasto.NumeroFactura, gasto.TipoTransaccion);
 
         // Concepto operacional (puente con el plan de cuentas): debe ser de la
         // misma empresa y de tipo GASTO. Su CuentaContable define el Debe al
@@ -360,6 +367,44 @@ public class GastoService
                 }
             }
 
+            RetencionIslrEmitida? retIslrGasto = null;
+            if (dto.ConceptoIslrId.HasValue && dto.ConceptoIslrId.Value > 0 && gasto.CodigoProv.HasValue)
+            {
+                var momentoDefecto = await _context.Empresa
+                    .AsNoTracking()
+                    .Where(e => e.Id == gasto.EmpresaId)
+                    .Select(e => e.MomentoRetencionIslrDefecto)
+                    .FirstOrDefaultAsync() ?? "ABONO_EN_CUENTA";
+
+                if (!gasto.EsCredito || string.Equals(momentoDefecto, "ABONO_EN_CUENTA", StringComparison.OrdinalIgnoreCase))
+                {
+                    var retIslrSvc = _retencionIslr ?? (_motor != null
+                        ? new RetencionIslrService(_context, _motor, new ConfigService(_context))
+                        : null);
+                    if (retIslrSvc != null)
+                    {
+                        var baseIslr = dto.BaseIslrBs.HasValue && dto.BaseIslrBs.Value > 0m
+                            ? dto.BaseIslrBs.Value
+                            : gasto.MontoMonedaExt;
+                        var resIslr = await retIslrSvc.EmitirConResultadoAsync(
+                            empresaId: gasto.EmpresaId,
+                            baseImponible: baseIslr,
+                            porcentaje: 0m,
+                            tasaDeCambio: tasa,
+                            gastoId: gasto.Id,
+                            conceptoOperacionalId: dto.ConceptoIslrId.Value,
+                            fechaOperacion: gasto.Fecha,
+                            generarAsientoContable: false);
+                        if (resIslr.Emitida && resIslr.Retencion != null)
+                        {
+                            retIslrGasto = resIslr.Retencion;
+                            gasto.RetencionIslrId = retIslrGasto.Id;
+                            gasto.RetencionIslrNumero = retIslrGasto.NumeroComprobante;
+                        }
+                    }
+                }
+            }
+
             if (gasto.EsCredito)
             {
                 var totalUsd = tasa > 0m
@@ -367,7 +412,9 @@ public class GastoService
                     : gasto.Monto;
                 var retIvaBs = retIvaGasto?.MontoRetenidoBs ?? 0m;
                 var retIvaUsd = tasa > 0m ? Math.Round(retIvaBs / tasa, 2, MidpointRounding.AwayFromZero) : 0m;
-                var netoUsd = Math.Max(0m, Math.Round(totalUsd - retIvaUsd, 2, MidpointRounding.AwayFromZero));
+                var retIslrBs = retIslrGasto?.MontoRetenidoBs ?? 0m;
+                var retIslrUsd = tasa > 0m ? Math.Round(retIslrBs / tasa, 2, MidpointRounding.AwayFromZero) : 0m;
+                var netoUsd = Math.Max(0m, Math.Round(totalUsd - retIvaUsd - retIslrUsd, 2, MidpointRounding.AwayFromZero));
 
                 _context.CuentasPorPagar.Add(new CuentaPorPagar
                 {
@@ -375,7 +422,7 @@ public class GastoService
                     EmpresaId = gasto.EmpresaId,
                     MontoBrutoFacturaUSD = totalUsd,
                     MontoRetencionIvaUSD = retIvaUsd,
-                    MontoRetencionIslrUSD = 0m,
+                    MontoRetencionIslrUSD = retIslrUsd,
                     MontoTotalUSD = netoUsd,
                     SaldoPendienteUSD = netoUsd,
                     FechaRegistro = DateHelper.GetVenezuelaTime(),
@@ -447,10 +494,23 @@ public class GastoService
 
             var retIslrActiva = await _context.RetencionesIslrEmitidas
                 .FirstOrDefaultAsync(r => r.GastoId == gasto.Id && r.EmpresaId == gasto.EmpresaId && r.Estado == "Emitida");
-            if (retIslrActiva != null && _motor != null)
+            if (retIslrActiva != null)
             {
-                var retIslrSvc = _retencionIslr ?? new RetencionIslrService(_context, _motor, new ConfigService(_context));
-                await retIslrSvc.AnularAsync(retIslrActiva, motivo ?? $"Anulación gasto #{gasto.NumeroFactura}", usuarioId);
+                if (string.Equals(retIslrActiva.EstadoDeclaracion, "DECLARADA", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(
+                        $"El período {retIslrActiva.PeriodoEnterado} ya fue declarado y enterado al SENIAT; no se permiten anulaciones ni ajustes retroactivos de ISLR sin reabrir para Declaración Sustitutiva.");
+
+                if (_motor != null)
+                {
+                    var retIslrSvc = _retencionIslr ?? new RetencionIslrService(_context, _motor, new ConfigService(_context));
+                    await retIslrSvc.AnularAsync(retIslrActiva, motivo ?? $"Anulación gasto #{gasto.NumeroFactura}", usuarioId);
+                }
+                else
+                {
+                    retIslrActiva.Estado = "Anulada";
+                    retIslrActiva.FechaAnulacion = DateTime.Now;
+                    retIslrActiva.MotivoAnulacion = motivo ?? $"Anulación gasto #{gasto.NumeroFactura}";
+                }
             }
 
             if (gasto.AsientoContableId.HasValue && _motor != null)

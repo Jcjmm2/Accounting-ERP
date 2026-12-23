@@ -17,6 +17,8 @@ const FORM_INICIAL = {
   telefono: '',
   email: '',
   personaISLR: 'PJD',
+  esExentoIslr: false,
+  esRadioemisora: false,
   condicionIva: 'Ordinario',
   porcentajeRetencionIvaHabitual: '',
   conceptoIslrSugeridoId: '',
@@ -67,6 +69,8 @@ export default function ModalProveedor({
         telefono: proveedor.telefono ?? '',
         email: proveedor.email ?? '',
         personaISLR: proveedor.personaISLR || personaPorPrefijo(proveedor.rif),
+        esExentoIslr: Boolean(proveedor.esExentoIslr),
+        esRadioemisora: Boolean(proveedor.esRadioemisora),
         condicionIva: proveedor.condicionIva || 'Ordinario',
         porcentajeRetencionIvaHabitual:
           proveedor.porcentajeRetencionIvaHabitual === null || proveedor.porcentajeRetencionIvaHabitual === undefined
@@ -160,6 +164,8 @@ export default function ModalProveedor({
       telefono: String(formData.telefono || '').trim() || null,
       email: emailLimpio || null,
       personaISLR: formData.personaISLR || personaPorPrefijo(validDoc.canonico),
+      esExentoIslr: Boolean(formData.esExentoIslr),
+      esRadioemisora: Boolean(formData.esRadioemisora),
       condicionIva: formData.condicionIva || 'Ordinario',
       porcentajeRetencionIvaHabitual:
         formData.porcentajeRetencionIvaHabitual === '' ? null : Number(formData.porcentajeRetencionIvaHabitual),
@@ -351,10 +357,28 @@ export default function ModalProveedor({
                   <option value="">— Sin predeterminar —</option>
                   {conceptosIslr.map((c) => (
                     <option key={c.id} value={c.id}>
-                      [{c.codigoSeniat}] {c.nombreConcepto} ({c.tipoPersona} · {c.porcentajeRetencion}%)
+                      {c.codigoInterno ? `${c.codigoInterno} · ` : ''}[{c.codigoSeniat || 'S/C'}] {c.nombreConcepto} ({c.tipoPersona} · {c.esTarifa2 ? 'Tarifa 2' : `${c.porcentajeRetencion}%`})
                     </option>
                   ))}
                 </select>
+              </div>
+              <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '18px', flexWrap: 'wrap', paddingTop: '6px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.8rem', fontWeight: 700, color: formData.esExentoIslr ? '#fbbf24' : textColor, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formData.esExentoIslr)}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, esExentoIslr: e.target.checked }))}
+                  />
+                  🛡️ Exento de retención ISLR (entes públicos, fundaciones calificadas, bancos locales)
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.8rem', fontWeight: 700, color: formData.esRadioemisora ? '#38bdf8' : textColor, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formData.esRadioemisora)}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, esRadioemisora: e.target.checked }))}
+                  />
+                  📻 Radioemisora (alícuota especial 3% PUB-04 en publicidad)
+                </label>
               </div>
             </div>
           </div>

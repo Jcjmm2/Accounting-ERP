@@ -125,69 +125,244 @@ public static class DeclaracionesSeniatService
     // -------------------------------------------------------------------------
     // XML DE RETENCIONES DE ISLR (MENSUAL) — Manual Técnico SENIAT v2.3, 4.1
     // -------------------------------------------------------------------------
+    public static ResultadoValidacionXmlIslr ValidarXmlIslr(
+        Empresa? empresa,
+        IEnumerable<RetencionIslrEmitida> retenciones,
+        int anio,
+        int mes,
+        bool periodoCerradoEnConfig = false)
+    {
+        var periodo = FormatoPeriodo(anio, mes);
+        var errores = new List<ErrorValidacionXmlIslr>();
+        var advertencias = new List<string>();
+
+        var rifAgente = NormalizarRif(empresa?.RIF ?? string.Empty);
+        if (!Regex.IsMatch(rifAgente, PatronRif))
+        {
+            errores.Add(new ErrorValidacionXmlIslr
+            {
+                NumeroComprobante = "EMPRESA",
+                Origen = "EMPRESA",
+                Campo = "RifAgente",
+                Mensaje = $"El RIF de la empresa («{empresa?.RIF}») no tiene el formato SENIAT (letra V/E/J/P/G + 9 dígitos)."
+            });
+        }
+
+        var activas = (retenciones ?? Enumerable.Empty<RetencionIslrEmitida>())
+            .Where(r => string.Equals(r.Estado, "Emitida", StringComparison.OrdinalIgnoreCase) && r.MontoRetenidoBs > 0m)
+            .ToList();
+
+        int cntCompras = 0, cntGastos = 0, cntMedicos = 0;
+
+        foreach (var r in activas)
+        {
+            var origen = r.LiquidacionMedicoId.HasValue
+                ? "MEDICO"
+                : (r.GastoId.HasValue ? "GASTO" : "COMPRA");
+            var docId = r.LiquidacionMedicoId ?? r.GastoId ?? r.CompraId;
+
+            if (origen == "MEDICO") cntMedicos++;
+            else if (origen == "GASTO") cntGastos++;
+            else cntCompras++;
+
+            if (r.FechaRetencion.Year != anio || r.FechaRetencion.Month != mes)
+            {
+                errores.Add(new ErrorValidacionXmlIslr
+                {
+                    RetencionId = r.Id,
+                    NumeroComprobante = r.NumeroComprobante,
+                    Origen = origen,
+                    DocumentoId = docId,
+                    Campo = "FechaOperacion",
+                    Mensaje = $"Comprobante {r.NumeroComprobante}: la fecha de operación ({r.FechaRetencion:dd/MM/yyyy}) está fuera del período {periodo}."
+                });
+            }
+
+            var (rifRetenido, rawFactura, rawControl, codigoConcepto, controlInvalidado, motivoControl) =
+                ResolverDatosParaXml(r);
+
+            if (!Regex.IsMatch(rifRetenido, PatronRif))
+            {
+                errores.Add(new ErrorValidacionXmlIslr
+                {
+                    RetencionId = r.Id,
+                    NumeroComprobante = r.NumeroComprobante,
+                    Origen = origen,
+                    DocumentoId = docId,
+                    Campo = "RifRetenido",
+                    Mensaje = $"Comprobante {r.NumeroComprobante}: RIF del sujeto retenido inválido o vacío («{rifRetenido}»)."
+                });
+            }
+
+            if (string.IsNullOrWhiteSpace(rawFactura))
+            {
+                errores.Add(new ErrorValidacionXmlIslr
+                {
+                    RetencionId = r.Id,
+                    NumeroComprobante = r.NumeroComprobante,
+                    Origen = origen,
+                    DocumentoId = docId,
+                    Campo = "NumeroFactura",
+                    Mensaje = $"Comprobante {r.NumeroComprobante}: N° de factura/documento vacío."
+                });
+            }
+
+            if (controlInvalidado)
+            {
+                errores.Add(new ErrorValidacionXmlIslr
+                {
+                    RetencionId = r.Id,
+                    NumeroComprobante = r.NumeroComprobante,
+                    Origen = origen,
+                    DocumentoId = docId,
+                    Campo = "NumeroControl",
+                    Mensaje = motivoControl ?? $"Comprobante {r.NumeroComprobante}: N° de control inválido."
+                });
+            }
+
+            if (!Regex.IsMatch(codigoConcepto, PatronCodigo))
+            {
+                errores.Add(new ErrorValidacionXmlIslr
+                {
+                    RetencionId = r.Id,
+                    NumeroComprobante = r.NumeroComprobante,
+                    Origen = origen,
+                    DocumentoId = docId,
+                    Campo = "CodigoConcepto",
+                    Mensaje = $"Comprobante {r.NumeroComprobante}: código de concepto SENIAT ausente o inválido («{codigoConcepto}»). Se requieren 3 dígitos numéricos."
+                });
+            }
+
+            if (r.BaseImponibleBs <= 0m)
+            {
+                errores.Add(new ErrorValidacionXmlIslr
+                {
+                    RetencionId = r.Id,
+                    NumeroComprobante = r.NumeroComprobante,
+                    Origen = origen,
+                    DocumentoId = docId,
+                    Campo = "MontoOperacion",
+                    Mensaje = $"Comprobante {r.NumeroComprobante}: el monto de operación debe ser mayor a cero ({r.BaseImponibleBs:0.00})."
+                });
+            }
+
+            var porcentaje = Math.Round(r.PorcentajeRetencion, 2);
+            if (porcentaje <= 0m || porcentaje > 100m)
+            {
+                errores.Add(new ErrorValidacionXmlIslr
+                {
+                    RetencionId = r.Id,
+                    NumeroComprobante = r.NumeroComprobante,
+                    Origen = origen,
+                    DocumentoId = docId,
+                    Campo = "PorcentajeRetencion",
+                    Mensaje = $"Comprobante {r.NumeroComprobante}: porcentaje de retención inválido ({r.PorcentajeRetencion:0.##}%). Debe ser > 0 y <= 100."
+                });
+            }
+        }
+
+        if (activas.Count == 0)
+            advertencias.Add("No existen retenciones de ISLR vigentes (Estado = Emitida y Monto > 0) en el período seleccionado.");
+
+        string estadoPeriodo;
+        if (activas.Count == 0)
+            estadoPeriodo = periodoCerradoEnConfig ? "DECLARADA" : "SIN_MOVIMIENTO";
+        else if (activas.All(x => string.Equals(x.EstadoDeclaracion, "DECLARADA", StringComparison.OrdinalIgnoreCase)))
+            estadoPeriodo = "DECLARADA";
+        else if (activas.Any(x => string.Equals(x.EstadoDeclaracion, "DECLARADA", StringComparison.OrdinalIgnoreCase)))
+            estadoPeriodo = "PARCIAL";
+        else
+            estadoPeriodo = "PENDIENTE";
+
+        return new ResultadoValidacionXmlIslr
+        {
+            Valido = errores.Count == 0,
+            Periodo = periodo,
+            TotalRegistros = activas.Count,
+            TotalBaseBs = Math.Round(activas.Sum(r => r.BaseImponibleBs), 2, MidpointRounding.AwayFromZero),
+            TotalRetenidoBs = Math.Round(activas.Sum(r => r.MontoRetenidoBs), 2, MidpointRounding.AwayFromZero),
+            EstadoPeriodo = estadoPeriodo,
+            Errores = errores,
+            Advertencias = advertencias,
+            ResumenOrigenes = new ResumenOrigenesXml
+            {
+                Compras = cntCompras,
+                Gastos = cntGastos,
+                Medicos = cntMedicos
+            }
+        };
+    }
+
     public static (byte[] contenido, string nombreArchivo) GenerarXmlIslr(
         Empresa empresa, IEnumerable<RetencionIslrEmitida> retenciones, int anio, int mes)
     {
-        var rifAgente = NormalizarRif(empresa?.RIF);
-        if (!Regex.IsMatch(rifAgente, PatronRif))
-            throw new InvalidOperationException(
-                $"El RIF de la empresa («{empresa?.RIF}») no tiene el formato SENIAT (letra V/E/J/P/G + 9 dígitos).");
+        var activas = (retenciones ?? Enumerable.Empty<RetencionIslrEmitida>())
+            .Where(r => string.Equals(r.Estado, "Emitida", StringComparison.OrdinalIgnoreCase) && r.MontoRetenidoBs > 0m)
+            .ToList();
 
-        var lista = (retenciones ?? Enumerable.Empty<RetencionIslrEmitida>()).ToList();
-        if (lista.Count == 0)
+        if (activas.Count == 0)
+        {
+            var rifCheck = NormalizarRif(empresa?.RIF ?? string.Empty);
+            if (!Regex.IsMatch(rifCheck, PatronRif))
+                throw new InvalidOperationException(
+                    $"El RIF de la empresa («{empresa?.RIF}») no tiene el formato SENIAT (letra V/E/J/P/G + 9 dígitos).");
+
             throw new InvalidOperationException(
                 "No hay retenciones de ISLR emitidas en el periodo seleccionado: no hay archivo XML que generar.");
+        }
 
-        var errores = new List<string>();
+        var validacion = ValidarXmlIslr(empresa, activas, anio, mes);
+        if (!validacion.Valido)
+        {
+            throw new InvalidOperationException(
+                "El XML de ISLR no puede generarse:\n" + UnirErrores(validacion.Errores.Select(e => e.Mensaje).ToList()));
+        }
+
+        var rifAgente = NormalizarRif(empresa?.RIF ?? string.Empty);
+        var incluirFechaOperacion = empresa?.IncluirFechaOperacionXml == true;
         var detalles = new List<XElement>();
 
-        foreach (var r in lista)
+        foreach (var r in activas)
         {
-            var rifRetenido = NormalizarRif(r.ProveedorRif);
-            if (!Regex.IsMatch(rifRetenido, PatronRif))
-                errores.Add($"Comprobante {r.NumeroComprobante}: RIF del proveedor inválido («{r.ProveedorRif}»).");
+            var (rifRetenido, rawFactura, rawControl, codigo, _, _) = ResolverDatosParaXml(r);
 
-            // Máximo 10 caracteres alfanuméricos; sin factura se declara "0".
-            var factura = SanitizarAlfanumerico(IdentificacionFiscalHelper.SanitizarParaSeniat(r.NumeroFactura));
+            var factura = SanitizarAlfanumerico(IdentificacionFiscalHelper.SanitizarParaSeniat(rawFactura));
             if (factura.Length == 0) factura = "0";
             else if (factura.Length > 10) factura = factura[^10..];
 
-            // Sólo el secuencial numérico del control (máx. 8); si no existe: NA.
-            var control = SanitizarAlfanumerico(IdentificacionFiscalHelper.SanitizarParaSeniat(r.NumeroControl));
-            if (control.Length == 0) control = "NA";
-            else if (control.Length > 8) control = control[^8..];
+            string control;
+            if (string.Equals(rawControl?.Trim(), "NA", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(rawControl))
+                control = "NA";
+            else
+            {
+                control = SanitizarAlfanumerico(IdentificacionFiscalHelper.SanitizarParaSeniat(rawControl));
+                if (control.Length == 0) control = "NA";
+                else if (control.Length > 8) control = control[^8..];
+            }
 
-            var codigo = (r.CodigoConcepto ?? string.Empty).Trim();
-            if (!Regex.IsMatch(codigo, PatronCodigo))
-                errores.Add($"Comprobante {r.NumeroComprobante}: código de concepto SENIAT ausente o inválido " +
-                            $"(«{r.CodigoConcepto}»). Corrija el concepto del catálogo y re-emita la retención.");
-
-            if (r.BaseImponibleBs < 0)
-                errores.Add($"Comprobante {r.NumeroComprobante}: la base imponible no puede ser negativa.");
-
-            // El sustraendo lo aplica automáticamente el portal (códigos 002,
-            // 006, 010... del Decreto 1.808): aquí va la base imponible ENTERA.
             var porcentaje = Math.Round(r.PorcentajeRetencion, 2);
-            if (porcentaje < 0 || porcentaje > 100)
-                errores.Add($"Comprobante {r.NumeroComprobante}: porcentaje de retención fuera de rango (0-100): {r.PorcentajeRetencion}.");
+            var porcentajeTexto = r.EsTarifa2 ? FormatearMontoXml(porcentaje) : FormatearDecimal(porcentaje);
 
-            detalles.Add(new XElement("DetalleRetencion",
+            var detalle = new XElement("DetalleRetencion",
                 new XElement("RifRetenido", rifRetenido),
                 new XElement("NumeroFactura", factura),
                 new XElement("NumeroControl", control),
                 new XElement("CodigoConcepto", codigo),
                 new XElement("MontoOperacion", FormatearMontoXml(r.BaseImponibleBs)),
-                new XElement("PorcentajeRetencion", FormatearDecimal(porcentaje))));
+                new XElement("PorcentajeRetencion", porcentajeTexto));
+
+            if (incluirFechaOperacion)
+                detalle.Add(new XElement("FechaOperacion", r.FechaRetencion.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)));
+
+            detalles.Add(detalle);
         }
 
-        if (errores.Count > 0)
-            throw new InvalidOperationException("El XML de ISLR no puede generarse:\n- " + UnirErrores(errores));
-
+        var periodo = FormatoPeriodo(anio, mes);
         var documento = new XDocument(
             new XDeclaration("1.0", "utf-8", null),
             new XElement("RelacionRetencionesISLR",
                 new XAttribute("RifAgente", rifAgente),
-                new XAttribute("Periodo", FormatoPeriodo(anio, mes)),
+                new XAttribute("Periodo", periodo),
                 detalles));
 
         using var memoria = new MemoryStream();
@@ -200,14 +375,105 @@ public static class DeclaracionesSeniatService
             documento.Save(escritor);
         }
 
-        var periodo = FormatoPeriodo(anio, mes);
         return (memoria.ToArray(), $"RetISLR_{rifAgente}_{periodo}.xml");
+    }
+
+    private static (string RifRetenido, string Factura, string Control, string CodigoConcepto, bool ControlInvalidado, string? MotivoControl)
+        ResolverDatosParaXml(RetencionIslrEmitida r)
+    {
+        string rawRif;
+        string rawFactura;
+        string? rawControl;
+
+        if (r.LiquidacionMedicoId.HasValue)
+        {
+            rawRif = !string.IsNullOrWhiteSpace(r.LiquidacionMedico?.Medico?.Rif)
+                ? r.LiquidacionMedico.Medico.Rif
+                : r.ProveedorRif;
+            rawFactura = !string.IsNullOrWhiteSpace(r.LiquidacionMedico?.NumeroFacturaMedico)
+                ? r.LiquidacionMedico.NumeroFacturaMedico!
+                : (!string.IsNullOrWhiteSpace(r.NumeroFactura)
+                    ? r.NumeroFactura
+                    : (r.LiquidacionMedico?.NumeroLiquidacion ?? string.Empty));
+            rawControl = !string.IsNullOrWhiteSpace(r.LiquidacionMedico?.NumeroControlMedico)
+                ? r.LiquidacionMedico.NumeroControlMedico
+                : (!string.IsNullOrWhiteSpace(r.NumeroControl) ? r.NumeroControl : "NA");
+        }
+        else if (r.CompraId.HasValue)
+        {
+            rawRif = !string.IsNullOrWhiteSpace(r.Compra?.Proveedor?.RIF)
+                ? r.Compra.Proveedor.RIF
+                : r.ProveedorRif;
+            rawFactura = !string.IsNullOrWhiteSpace(r.NumeroFactura)
+                ? r.NumeroFactura
+                : (r.Compra?.NumeroFactura ?? string.Empty);
+            rawControl = !string.IsNullOrWhiteSpace(r.NumeroControl)
+                ? r.NumeroControl
+                : r.Compra?.NumeroControl;
+        }
+        else if (r.GastoId.HasValue)
+        {
+            rawRif = !string.IsNullOrWhiteSpace(r.Gasto?.Proveedor?.RIF)
+                ? r.Gasto.Proveedor.RIF
+                : r.ProveedorRif;
+            rawFactura = !string.IsNullOrWhiteSpace(r.NumeroFactura)
+                ? r.NumeroFactura
+                : (r.Gasto?.NumeroFactura ?? string.Empty);
+            rawControl = !string.IsNullOrWhiteSpace(r.NumeroControl)
+                ? r.NumeroControl
+                : r.Gasto?.NumeroControl;
+        }
+        else
+        {
+            rawRif = r.ProveedorRif;
+            rawFactura = r.NumeroFactura;
+            rawControl = r.NumeroControl;
+        }
+
+        var rifLimpio = NormalizarRif(rawRif ?? string.Empty);
+        var codigo = (!string.IsNullOrWhiteSpace(r.CodigoConcepto)
+            ? r.CodigoConcepto
+            : r.ConceptoOperacional?.CodigoSeniat ?? string.Empty).Trim();
+
+        bool permiteControlNA = r.LiquidacionMedicoId.HasValue || (r.ConceptoOperacional?.PermiteControlNA ?? false);
+        bool controlInvalidado = false;
+        string? motivoControl = null;
+        var controlTrim = (rawControl ?? string.Empty).Trim();
+
+        if (!r.LiquidacionMedicoId.HasValue)
+        {
+            if (string.IsNullOrWhiteSpace(controlTrim))
+            {
+                if (permiteControlNA)
+                {
+                    controlTrim = "NA";
+                }
+                else
+                {
+                    controlInvalidado = true;
+                    motivoControl = $"Comprobante {r.NumeroComprobante}: N° de control vacío y el concepto no tiene PermiteControlNA.";
+                }
+            }
+            else if (string.Equals(controlTrim, "NA", StringComparison.OrdinalIgnoreCase)
+                     && r.ConceptoOperacional != null
+                     && !r.ConceptoOperacional.PermiteControlNA)
+            {
+                controlInvalidado = true;
+                motivoControl = $"Comprobante {r.NumeroComprobante}: N° de control «NA» no permitido para el concepto {codigo} (PermiteControlNA = false).";
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(controlTrim))
+        {
+            controlTrim = "NA";
+        }
+
+        return (rifLimpio, (rawFactura ?? string.Empty).Trim(), controlTrim, codigo, controlInvalidado, motivoControl);
     }
 
     // -------------------------------------------------------------------------
     // AUXILIARES
     // -------------------------------------------------------------------------
-    private static string NormalizarRif(string rif)
+    public static string NormalizarRif(string? rif)
     {
         var limpio = new string((rif ?? string.Empty).Trim().ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
         return limpio;
@@ -248,6 +514,38 @@ public static class DeclaracionesSeniatService
             ? $"- {muestra}\n… y {errores.Count - 10} más."
             : $"- {muestra}";
     }
+}
+
+public class ErrorValidacionXmlIslr
+{
+    public int RetencionId { get; set; }
+    public string NumeroComprobante { get; set; } = string.Empty;
+    public string Origen { get; set; } = string.Empty;
+    public int? DocumentoId { get; set; }
+    public string Campo { get; set; } = string.Empty;
+    public string Mensaje { get; set; } = string.Empty;
+}
+
+public class ResumenOrigenesXml
+{
+    public int Compras { get; set; }
+    public int Gastos { get; set; }
+    public int Medicos { get; set; }
+}
+
+public class ResultadoValidacionXmlIslr
+{
+    public bool Valido { get; set; }
+    public string Periodo { get; set; } = string.Empty;
+    public int TotalRegistros { get; set; }
+    public decimal TotalBaseBs { get; set; }
+    public decimal TotalRetenidoBs { get; set; }
+    public string EstadoPeriodo { get; set; } = "PENDIENTE";
+    public DateTime? FechaDeclaracion { get; set; }
+    public string? NumeroPlanillaPago { get; set; }
+    public List<ErrorValidacionXmlIslr> Errores { get; set; } = new();
+    public List<string> Advertencias { get; set; } = new();
+    public ResumenOrigenesXml ResumenOrigenes { get; set; } = new();
 }
 
 
