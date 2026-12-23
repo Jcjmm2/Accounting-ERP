@@ -1,23 +1,52 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useMemo, useRef } from 'react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import * as XLSX from 'xlsx';
 import { ConfigContext } from '../Context/ConfigContext';
+import { imprimirHtmlEnIframe } from '../Utils/impresionClinica';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
-const fmt2 = (v) => num(v).toFixed(2);
+const round2 = (v) => Math.round(num(v) * 100) / 100;
+const round4 = (v) => Math.round(num(v) * 10000) / 10000;
+const fmt2 = (v) => num(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtBs = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmt4 = (v) => num(v).toLocaleString('es-VE', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const fmtFechaDDMMYYYY = (iso) => {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(String(iso))) return '—';
+    const [y, m, d] = String(iso).slice(0, 10).split('-');
+    return `${d}/${m}/${y}`;
+};
+const escHtml = (str) => String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 
 export default function CuentasPorPagar() {
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 1);
+    const hoyISO = new Date().toISOString().split('T')[0];
 
     const [cuentas, setCuentas] = useState([]);
-    const [incluirPagadas, setIncluirPagadas] = useState(false);
+    const [estadoFiltro, setEstadoFiltro] = useState('PENDIENTES'); // 'PENDIENTES' | 'PAGADAS' | 'TODAS'
+    const [busqueda, setBusqueda] = useState('');
     const [cuentasCajaBanco, setCuentasCajaBanco] = useState([]);
     const [cuentasBancarias, setCuentasBancarias] = useState([]);
     const [loading, setLoading] = useState(true);
 
-    // Modal pago
+    // Modal pago (preferencia Bs. + fecha acoplada a BCV)
     const [seleccionada, setSeleccionada] = useState(null);
+    const [monedaPago, setMonedaPago] = useState('VES'); // 'VES' | 'USD'
     const [montoPago, setMontoPago] = useState('');
+    const [montoEditadoManual, setMontoEditadoManual] = useState(false);
+    const [fechaPago, setFechaPago] = useState(hoyISO);
+    const [tasaPago, setTasaPago] = useState(() => (num(tasa) > 0 ? round4(tasa).toFixed(4) : ''));
+    const [infoTasaBcv, setInfoTasaBcv] = useState(null);
+    const [cargandoTasaBcv, setCargandoTasaBcv] = useState(false);
+    const [importandoBcv, setImportandoBcv] = useState(false);
+    const [avisoImportBcv, setAvisoImportBcv] = useState('');
+    const tasaReqSeqRef = useRef(0);
+
     const [cuentaBancariaId, setCuentaBancariaId] = useState('');
     const [cuentaContableId, setCuentaContableId] = useState('');
     const [metodoPago, setMetodoPago] = useState('Transferencia');
@@ -28,6 +57,7 @@ export default function CuentasPorPagar() {
     // Historial abonos
     const [historialCuenta, setHistorialCuenta] = useState(null);
     const [abonos, setAbonos] = useState([]);
+    const [cargandoHistorial, setCargandoHistorial] = useState(false);
 
     const getAuthHeaders = (json = true) => {
         const h = { 'Authorization': `Bearer ${localStorage.getItem('token')}` };
@@ -38,7 +68,7 @@ export default function CuentasPorPagar() {
     const cargarCuentas = async () => {
         try {
             setLoading(true);
-            const res = await fetch(`${API_URL}/Pagos/cxp/pendientes?empresaId=${empresaId}&incluirPagadas=${incluirPagadas}`, {
+            const res = await fetch(`${API_URL}/Pagos/cxp/pendientes?empresaId=${empresaId}&estadoFiltro=${estadoFiltro}`, {
                 headers: getAuthHeaders(false)
             });
             if (res.ok) {
@@ -79,37 +109,203 @@ export default function CuentasPorPagar() {
             cargarCuentas();
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [empresaId, incluirPagadas]);
+    }, [empresaId, estadoFiltro]);
+
+    const consultarTasaBcvPorFecha = async (fechaIso) => {
+        if (!fechaIso || empresaId <= 0) return null;
+        try {
+            const params = new URLSearchParams({ fecha: fechaIso, empresaId: String(empresaId) });
+            const res = await fetch(`${API_URL}/TasaDeCambio/por-fecha?${params.toString()}`, {
+                headers: getAuthHeaders(false)
+            });
+            const d = await res.json().catch(() => null);
+            if (!res.ok) {
+                return {
+                    encontrada: false,
+                    esFechaExacta: false,
+                    fechaConsultada: fechaIso,
+                    valorTasa: 0,
+                    mensaje: d?.message || 'No se pudo consultar la tasa BCV.'
+                };
+            }
+            return d;
+        } catch {
+            return {
+                encontrada: false,
+                esFechaExacta: false,
+                fechaConsultada: fechaIso,
+                valorTasa: 0,
+                mensaje: 'Error de conexión consultando tasa BCV.'
+            };
+        }
+    };
+
+    const sincronizarTasaPagoPorFecha = async (fechaIso, saldoUsdRef = null, forzarActualizarMonto = false) => {
+        if (!fechaIso || empresaId <= 0) return null;
+        const seq = ++tasaReqSeqRef.current;
+        setCargandoTasaBcv(true);
+        setAvisoImportBcv('');
+        const res = await consultarTasaBcvPorFecha(fechaIso);
+        if (seq !== tasaReqSeqRef.current) return null;
+        setCargandoTasaBcv(false);
+        setInfoTasaBcv(res);
+        if (res?.encontrada && num(res.valorTasa) > 0) {
+            const nuevaTasaStr = num(res.valorTasa).toFixed(4);
+            setTasaPago(nuevaTasaStr);
+            if (forzarActualizarMonto && saldoUsdRef != null && monedaPago === 'VES') {
+                setMontoPago(round2(num(saldoUsdRef) * num(res.valorTasa)).toFixed(2));
+            }
+        }
+        return res;
+    };
+
+    const importarBcvDeFechaPago = async (fechaIso) => {
+        if (!fechaIso || empresaId <= 0) return;
+        setImportandoBcv(true);
+        setAvisoImportBcv('');
+        try {
+            const params = new URLSearchParams({
+                desde: fechaIso,
+                hasta: fechaIso,
+                empresaId: String(empresaId)
+            });
+            const res = await fetch(`${API_URL}/TasaDeCambio/importar-historico-bcv?${params.toString()}`, {
+                method: 'POST',
+                headers: getAuthHeaders(true),
+                body: JSON.stringify({ desde: fechaIso, hasta: fechaIso })
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+                setAvisoImportBcv('❌ ' + (data?.message || 'No se pudo importar la tasa BCV.'));
+                return;
+            }
+            const refreshed = await sincronizarTasaPagoPorFecha(
+                fechaIso,
+                seleccionada?.saldoRestanteUSD,
+                !montoEditadoManual && monedaPago === 'VES'
+            );
+            if ((data?.guardadas ?? 0) === 0 && !refreshed?.esFechaExacta) {
+                setAvisoImportBcv('El histórico BCV no publicó tasa nueva para esa fecha (posible feriado o fin de semana).');
+            }
+        } catch {
+            setAvisoImportBcv('❌ Error de conexión al importar tasa BCV.');
+        } finally {
+            setImportandoBcv(false);
+        }
+    };
+
+    const tasaActivaModal = num(tasaPago) > 0 ? num(tasaPago) : (num(tasa) > 0 ? num(tasa) : 1);
+    const tasaTabla = num(tasa) > 0 ? num(tasa) : 1;
+
+    useEffect(() => {
+        if (!seleccionada || !fechaPago) return;
+        sincronizarTasaPagoPorFecha(
+            fechaPago,
+            seleccionada.saldoRestanteUSD,
+            !montoEditadoManual
+        );
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [fechaPago, seleccionada?.id]);
 
     const abrirPago = (c) => {
+        setHistorialCuenta(null);
         setSeleccionada(c);
-        setMontoPago(String(c.saldoRestanteUSD || ''));
+        setMonedaPago('VES');
+        const tasaInit = num(tasaPago) > 0 ? num(tasaPago) : tasaTabla;
+        setMontoPago(round2(num(c.saldoRestanteUSD) * tasaInit).toFixed(2));
+        setMontoEditadoManual(false);
+        setFechaPago(hoyISO);
         setCuentaBancariaId('');
         setCuentaContableId('');
         setMetodoPago('Transferencia');
         setReferencia('');
         setNotas('');
+        setAvisoImportBcv('');
         cargarBancos();
     };
 
     const verHistorial = async (c) => {
+        setSeleccionada(null);
         setHistorialCuenta(c);
+        setCargandoHistorial(true);
         try {
             const res = await fetch(`${API_URL}/Pagos/cxp/abonos/${c.id}?empresaId=${empresaId}`, { headers: getAuthHeaders(false) });
             if (res.ok) {
                 const data = await res.json();
                 setAbonos(Array.isArray(data) ? data : (data?.$values || []));
+            } else {
+                setAbonos([]);
             }
         } catch {
             setAbonos([]);
+        } finally {
+            setCargandoHistorial(false);
+        }
+    };
+
+    const cambiarMonedaPago = (nuevaMoneda) => {
+        if (nuevaMoneda === monedaPago) return;
+        const val = num(montoPago);
+        if (val > 0) {
+            const convertido = nuevaMoneda === 'VES'
+                ? round2(val * tasaActivaModal)
+                : round2(val / tasaActivaModal);
+            setMontoPago(convertido.toFixed(2));
+        }
+        setMonedaPago(nuevaMoneda);
+    };
+
+    const handleBancoSeleccionado = (bId) => {
+        setCuentaBancariaId(bId);
+        const b = cuentasBancarias.find(x => String(x.id) === String(bId));
+        setCuentaContableId(b?.cuentaContableId ? String(b.cuentaContableId) : '');
+        if (b) {
+            const monedaBanco = String(b.moneda || 'VES').toUpperCase() === 'USD' ? 'USD' : 'VES';
+            cambiarMonedaPago(monedaBanco);
+        } else {
+            cambiarMonedaPago('VES');
+        }
+    };
+
+    const handleMetodoChange = (m) => {
+        setMetodoPago(m);
+        const mLow = m.toLowerCase();
+        if (mLow.includes('efectivo')) {
+            setCuentaBancariaId('');
+            setCuentaContableId('');
+            if (mLow.includes('usd')) cambiarMonedaPago('USD');
+            else if (mLow.includes('bs') || mLow.includes('ves')) cambiarMonedaPago('VES');
+        } else if (m === 'Zelle') {
+            cambiarMonedaPago('USD');
+        } else if (m === 'Pago Móvil') {
+            cambiarMonedaPago('VES');
+        }
+    };
+
+    const aplicarSaldoTotal = () => {
+        if (!seleccionada) return;
+        const saldoUsd = num(seleccionada.saldoRestanteUSD);
+        setMontoEditadoManual(false);
+        if (monedaPago === 'VES') {
+            setMontoPago(round2(saldoUsd * tasaActivaModal).toFixed(2));
+        } else {
+            setMontoPago(round2(saldoUsd).toFixed(2));
         }
     };
 
     const esMetodoEfectivo = metodoPago.toLowerCase().includes('efectivo');
+    const montoIngresadoNum = num(montoPago);
+    const pagoEquivUsd = monedaPago === 'VES'
+        ? round2(montoIngresadoNum / tasaActivaModal)
+        : round2(montoIngresadoNum);
+    const pagoEquivBs = monedaPago === 'VES'
+        ? round2(montoIngresadoNum)
+        : round2(montoIngresadoNum * tasaActivaModal);
 
     const registrarPago = async (e) => {
         e.preventDefault();
-        if (num(montoPago) <= 0) { alert('Indique un monto válido.'); return; }
+        if (montoIngresadoNum <= 0) { alert('Indique un monto válido mayor a 0.'); return; }
+        if (tasaActivaModal <= 0) { alert('La tasa BCV debe ser mayor a 0.'); return; }
         if (!esMetodoEfectivo) {
             if (!cuentaBancariaId) { alert('⚠️ Debe seleccionar el Banco Emisor para métodos electrónicos.'); return; }
             if (!referencia.trim()) { alert('⚠️ El N° de Referencia bancaria es obligatorio para conciliación.'); return; }
@@ -118,13 +314,16 @@ export default function CuentasPorPagar() {
         try {
             const dto = {
                 idCuenta: seleccionada.id,
-                montoAbonadoMonedaBase: num(montoPago),
+                monedaPago: monedaPago,
+                montoAbonadoBs: pagoEquivBs,
+                montoAbonadoMonedaBase: pagoEquivUsd,
+                fechaPago: `${fechaPago}T12:00:00`,
                 metodoPago,
                 referencia: referencia.trim() || null,
                 notas: notas.trim() || `Pago Fact. ${seleccionada.numeroFactura}`,
                 cuentaContableId: esMetodoEfectivo ? (cuentaContableId ? Number(cuentaContableId) : null) : null,
                 cuentaBancariaId: esMetodoEfectivo ? null : Number(cuentaBancariaId),
-                tasaDeCambio: num(tasa) > 0 ? num(tasa) : null
+                tasaDeCambio: round4(tasaActivaModal)
             };
             const res = await fetch(`${API_URL}/Pagos/cxp/abono?empresaId=${empresaId}`, {
                 method: 'POST',
@@ -133,7 +332,7 @@ export default function CuentasPorPagar() {
             });
             const data = await res.json().catch(() => null);
             if (res.ok) {
-                alert('✅ Pago a proveedor registrado y contabilizado.');
+                alert(`✅ Pago registrado: ${fmtBs(data?.montoPagadoBs ?? pagoEquivBs)} Bs. (equiv. $${fmt2(data?.montoPagadoUSD ?? pagoEquivUsd)} USD)`);
                 setSeleccionada(null);
                 cargarCuentas();
             } else {
@@ -146,217 +345,653 @@ export default function CuentasPorPagar() {
         }
     };
 
-    const totalPendienteUSD = cuentas.filter(c => c.estado === 'Pendiente').reduce((a, c) => a + num(c.saldoRestanteUSD), 0);
+    const cuentasFiltradas = useMemo(() => {
+        const q = busqueda.trim().toUpperCase();
+        if (!q) return cuentas;
+        return cuentas.filter((c) => [
+            c.proveedor?.razonsocial,
+            c.proveedor?.rif,
+            c.numeroFactura,
+            c.numeroControl
+        ].some(val => String(val || '').toUpperCase().includes(q)));
+    }, [cuentas, busqueda]);
+
+    const resumenTabla = useMemo(() => {
+        return cuentasFiltradas.reduce((acc, c) => {
+            const origUsd = num(c.totalOriginalUSD);
+            const saldoUsd = num(c.saldoRestanteUSD);
+            const abonadoUsd = num(c.totalAbonadoUSD ?? Math.max(0, origUsd - saldoUsd));
+            const origBs = num(c.totalOriginalBs) > 0 ? num(c.totalOriginalBs) : round2(origUsd * tasaTabla);
+            const saldoBs = round2(saldoUsd * tasaTabla);
+            const abonadoBs = num(c.totalAbonadoBs) > 0 ? num(c.totalAbonadoBs) : round2(abonadoUsd * tasaTabla);
+            const vencida = c.estado === 'Pendiente' && new Date(c.fechaVencimiento) < new Date();
+            acc.cantidad += 1;
+            if (vencida) acc.vencidas += 1;
+            acc.totalOriginalUSD += origUsd;
+            acc.totalOriginalBs += origBs;
+            acc.saldoPendienteUSD += saldoUsd;
+            acc.saldoPendienteBs += saldoBs;
+            acc.totalAbonadoUSD += abonadoUsd;
+            acc.totalAbonadoBs += abonadoBs;
+            return acc;
+        }, {
+            cantidad: 0, vencidas: 0,
+            totalOriginalUSD: 0, totalOriginalBs: 0,
+            saldoPendienteUSD: 0, saldoPendienteBs: 0,
+            totalAbonadoUSD: 0, totalAbonadoBs: 0
+        });
+    }, [cuentasFiltradas, tasaTabla]);
+
+    const tituloReporte = estadoFiltro === 'PAGADAS'
+        ? 'REPORTE DE CUENTAS POR PAGAR PAGADAS (PROVEEDORES)'
+        : estadoFiltro === 'TODAS'
+            ? 'REPORTE GENERAL DE CUENTAS POR PAGAR (PENDIENTES Y PAGADAS)'
+            : 'REPORTE DE CUENTAS POR PAGAR PENDIENTES (PROVEEDORES)';
+
+    const exportarExcel = () => {
+        if (!cuentasFiltradas.length) { alert('No hay cuentas en el filtro actual para exportar.'); return; }
+        const filas = cuentasFiltradas.map((c) => {
+            const origUsd = num(c.totalOriginalUSD);
+            const saldoUsd = num(c.saldoRestanteUSD);
+            const origBs = num(c.totalOriginalBs) > 0 ? num(c.totalOriginalBs) : round2(origUsd * tasaTabla);
+            const saldoBs = round2(saldoUsd * tasaTabla);
+            const abonadoUsd = num(c.totalAbonadoUSD ?? Math.max(0, origUsd - saldoUsd));
+            const abonadoBs = num(c.totalAbonadoBs) > 0 ? num(c.totalAbonadoBs) : round2(abonadoUsd * tasaTabla);
+            return {
+                Proveedor: c.proveedor?.razonsocial || 'Proveedor',
+                RIF: c.proveedor?.rif || '',
+                Factura: c.numeroFactura || `#${c.compraId || c.id}`,
+                Control: c.numeroControl || '',
+                FechaCompra: c.fechaCompra ? new Date(c.fechaCompra).toLocaleDateString('es-VE') : '',
+                Vencimiento: c.fechaVencimiento ? new Date(c.fechaVencimiento).toLocaleDateString('es-VE') : '',
+                Estado: c.estado,
+                TotalBs: Number(origBs.toFixed(2)),
+                TotalUSD: Number(origUsd.toFixed(2)),
+                AbonadoBs: Number(abonadoBs.toFixed(2)),
+                AbonadoUSD: Number(abonadoUsd.toFixed(2)),
+                SaldoBs: Number(saldoBs.toFixed(2)),
+                SaldoUSD: Number(saldoUsd.toFixed(2)),
+                CantidadPagos: Number(c.cantidadAbonos || 0)
+            };
+        });
+        const resumen = [
+            { Concepto: 'Empresa', Valor: empresaActiva?.razonSocial || empresaActiva?.nombre || '' },
+            { Concepto: 'RIF', Valor: empresaActiva?.rif || '' },
+            { Concepto: 'Reporte', Valor: tituloReporte },
+            { Concepto: 'Tasa BCV Referencia', Valor: tasaTabla },
+            { Concepto: 'Cuentas', Valor: resumenTabla.cantidad },
+            { Concepto: 'Total Facturado (Bs.)', Valor: round2(resumenTabla.totalOriginalBs) },
+            { Concepto: 'Total Facturado ($)', Valor: round2(resumenTabla.totalOriginalUSD) },
+            { Concepto: 'Total Abonado (Bs.)', Valor: round2(resumenTabla.totalAbonadoBs) },
+            { Concepto: 'Total Abonado ($)', Valor: round2(resumenTabla.totalAbonadoUSD) },
+            { Concepto: 'Saldo por Pagar (Bs.)', Valor: round2(resumenTabla.saldoPendienteBs) },
+            { Concepto: 'Saldo por Pagar ($)', Valor: round2(resumenTabla.saldoPendienteUSD) }
+        ];
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas), 'Cuentas_Por_Pagar');
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumen), 'Resumen');
+        XLSX.writeFile(wb, `CxP_${estadoFiltro}_${hoyISO}.xlsx`);
+    };
+
+    const exportarPdf = () => {
+        if (!cuentasFiltradas.length) { alert('No hay cuentas en el filtro actual para exportar.'); return; }
+        const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'letter' });
+        doc.setFontSize(13);
+        doc.setFont('helvetica', 'bold');
+        doc.text(`${empresaActiva?.razonSocial || empresaActiva?.nombre || 'Empresa'} (${empresaActiva?.rif || ''})`, 36, 34);
+        doc.setFontSize(10.5);
+        doc.text(tituloReporte, 36, 52);
+        doc.setFontSize(8.5);
+        doc.setFont('helvetica', 'normal');
+        doc.text(`Emitido: ${new Date().toLocaleString('es-VE')}  |  Tasa Ref: ${fmt4(tasaTabla)} Bs./$  |  Cuentas: ${resumenTabla.cantidad}`, 36, 67);
+
+        autoTable(doc, {
+            startY: 78,
+            head: [['Proveedor / RIF', 'Factura / Ctrl', 'Vencimiento', 'Estado', 'Total (Bs.)', 'Total ($)', 'Abonado (Bs.)', 'Saldo (Bs.)', 'Saldo ($)']],
+            body: cuentasFiltradas.map((c) => {
+                const origUsd = num(c.totalOriginalUSD);
+                const saldoUsd = num(c.saldoRestanteUSD);
+                const origBs = num(c.totalOriginalBs) > 0 ? num(c.totalOriginalBs) : round2(origUsd * tasaTabla);
+                const saldoBs = round2(saldoUsd * tasaTabla);
+                const abonadoUsd = num(c.totalAbonadoUSD ?? Math.max(0, origUsd - saldoUsd));
+                const abonadoBs = num(c.totalAbonadoBs) > 0 ? num(c.totalAbonadoBs) : round2(abonadoUsd * tasaTabla);
+                return [
+                    `${c.proveedor?.razonsocial || 'Proveedor'}\n${c.proveedor?.rif || ''}`,
+                    `${c.numeroFactura || `#${c.compraId || c.id}`}\nCtrl: ${c.numeroControl || 'N/A'}`,
+                    new Date(c.fechaVencimiento).toLocaleDateString('es-VE'),
+                    c.estado,
+                    `${fmtBs(origBs)} Bs.`,
+                    `$${fmt2(origUsd)}`,
+                    `${fmtBs(abonadoBs)} Bs.`,
+                    `${fmtBs(saldoBs)} Bs.`,
+                    `$${fmt2(saldoUsd)}`
+                ];
+            }),
+            foot: [[
+                'TOTALES', '', '', `${resumenTabla.cantidad} reg.`,
+                `${fmtBs(resumenTabla.totalOriginalBs)} Bs.`,
+                `$${fmt2(resumenTabla.totalOriginalUSD)}`,
+                `${fmtBs(resumenTabla.totalAbonadoBs)} Bs.`,
+                `${fmtBs(resumenTabla.saldoPendienteBs)} Bs.`,
+                `$${fmt2(resumenTabla.saldoPendienteUSD)}`
+            ]],
+            styles: { fontSize: 7.5, cellPadding: 3 },
+            headStyles: { fillColor: [30, 41, 59] },
+            footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
+        });
+        doc.save(`CxP_${estadoFiltro}_${hoyISO}.pdf`);
+    };
+
+    const imprimirReporte = () => {
+        if (!cuentasFiltradas.length) { alert('No hay cuentas en el filtro actual para imprimir.'); return; }
+        const rowsHtml = cuentasFiltradas.map((c) => {
+            const origUsd = num(c.totalOriginalUSD);
+            const saldoUsd = num(c.saldoRestanteUSD);
+            const origBs = num(c.totalOriginalBs) > 0 ? num(c.totalOriginalBs) : round2(origUsd * tasaTabla);
+            const saldoBs = round2(saldoUsd * tasaTabla);
+            const abonadoUsd = num(c.totalAbonadoUSD ?? Math.max(0, origUsd - saldoUsd));
+            const abonadoBs = num(c.totalAbonadoBs) > 0 ? num(c.totalAbonadoBs) : round2(abonadoUsd * tasaTabla);
+            return `<tr>
+                <td><b>${escHtml(c.proveedor?.razonsocial || 'Proveedor')}</b><br><small>${escHtml(c.proveedor?.rif || '')}</small></td>
+                <td>${escHtml(c.numeroFactura || `#${c.compraId || c.id}`)}<br><small>Ctrl: ${escHtml(c.numeroControl || 'N/A')}</small></td>
+                <td>${new Date(c.fechaVencimiento).toLocaleDateString('es-VE')}</td>
+                <td>${escHtml(c.estado)}</td>
+                <td style="text-align:right">${fmtBs(origBs)} Bs.<br><small>$${fmt2(origUsd)}</small></td>
+                <td style="text-align:right;color:#15803d">${fmtBs(abonadoBs)} Bs.<br><small>$${fmt2(abonadoUsd)}</small></td>
+                <td style="text-align:right;font-weight:bold;color:${saldoUsd > 0.005 ? '#b91c1c' : '#15803d'}">${fmtBs(saldoBs)} Bs.<br><small>$${fmt2(saldoUsd)}</small></td>
+            </tr>`;
+        }).join('');
+
+        const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escHtml(tituloReporte)}</title>
+        <style>
+            @page { size: letter landscape; margin: 10mm; }
+            body { font-family: Arial, sans-serif; font-size: 10.5px; color: #0f172a; margin: 0; }
+            .hdr { border-bottom: 2px solid #1e293b; padding-bottom: 6px; margin-bottom: 10px; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid #cbd5e1; padding: 5px 6px; vertical-align: top; }
+            th { background: #1e293b; color: #fff; text-align: left; }
+            tfoot td { background: #f1f5f9; font-weight: bold; }
+        </style></head><body>
+            <div class="hdr">
+                <div style="font-weight:bold;">${escHtml(empresaActiva?.razonSocial || empresaActiva?.nombre || '')} · RIF: ${escHtml(empresaActiva?.rif || '')}</div>
+                <h2 style="margin:4px 0;">${escHtml(tituloReporte)}</h2>
+                <div>Impreso: ${new Date().toLocaleString('es-VE')} · Tasa Ref: ${fmt4(tasaTabla)} Bs./$ · Cuentas: ${resumenTabla.cantidad}</div>
+            </div>
+            <table>
+                <thead><tr><th>Proveedor</th><th>Documento</th><th>Vencimiento</th><th>Estado</th><th style="text-align:right">Total (Bs. / $)</th><th style="text-align:right">Abonado (Bs. / $)</th><th style="text-align:right">Saldo (Bs. / $)</th></tr></thead>
+                <tbody>${rowsHtml}</tbody>
+                <tfoot><tr>
+                    <td colspan="4">TOTALES (${resumenTabla.cantidad} cuentas)</td>
+                    <td style="text-align:right">${fmtBs(resumenTabla.totalOriginalBs)} Bs. ($${fmt2(resumenTabla.totalOriginalUSD)})</td>
+                    <td style="text-align:right">${fmtBs(resumenTabla.totalAbonadoBs)} Bs. ($${fmt2(resumenTabla.totalAbonadoUSD)})</td>
+                    <td style="text-align:right">${fmtBs(resumenTabla.saldoPendienteBs)} Bs. ($${fmt2(resumenTabla.saldoPendienteUSD)})</td>
+                </tr></tfoot>
+            </table>
+        </body></html>`;
+        imprimirHtmlEnIframe(html);
+    };
+
+    const imprimirHistorialPagos = () => {
+        if (!historialCuenta) return;
+        const rowsHtml = (abonos || []).map((a) => `<tr>
+            <td>${new Date(a.fechaAbono).toLocaleDateString('es-VE')}</td>
+            <td>${escHtml(a.metodoPago)}${a.bancoNombre ? ` · ${escHtml(a.bancoNombre)}` : ''}</td>
+            <td>${escHtml(a.referencia || '—')}</td>
+            <td style="text-align:right;font-weight:bold">${fmtBs(a.montoAbonadoBs)} Bs.</td>
+            <td style="text-align:right">$${fmt2(a.montoAbonadoMonedaBase)}</td>
+            <td style="text-align:right">${num(a.tasaDeCambio) > 0 ? fmt4(a.tasaDeCambio) : '—'}</td>
+            <td>${a.asientoContableId ? `#${a.asientoContableId}` : '—'}</td>
+        </tr>`).join('');
+        const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Pagos Fact. ${escHtml(historialCuenta.numeroFactura)}</title>
+        <style>
+            @page { size: letter portrait; margin: 12mm; }
+            body { font-family: Arial, sans-serif; font-size: 11px; color: #0f172a; }
+            table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+            th, td { border: 1px solid #cbd5e1; padding: 5px 6px; }
+            th { background: #1e293b; color: #fff; text-align: left; }
+        </style></head><body>
+            <h3>HISTORIAL DE PAGOS A PROVEEDOR — FACT. ${escHtml(historialCuenta.numeroFactura || `#${historialCuenta.id}`)}</h3>
+            <div><b>Proveedor:</b> ${escHtml(historialCuenta.proveedor?.razonsocial || '')} (${escHtml(historialCuenta.proveedor?.rif || '')})</div>
+            <div><b>Saldo pendiente:</b> ${fmtBs(num(historialCuenta.saldoRestanteUSD) * tasaTabla)} Bs. ($${fmt2(historialCuenta.saldoRestanteUSD)} USD) · <b>Impreso:</b> ${new Date().toLocaleString('es-VE')}</div>
+            <table>
+                <thead><tr><th>Fecha</th><th>Método / Banco</th><th>Referencia</th><th style="text-align:right">Monto (Bs.)</th><th style="text-align:right">Equiv. ($)</th><th style="text-align:right">Tasa BCV</th><th>Asiento</th></tr></thead>
+                <tbody>${rowsHtml || '<tr><td colspan="7" style="text-align:center">Sin pagos registrados.</td></tr>'}</tbody>
+            </table>
+        </body></html>`;
+        imprimirHtmlEnIframe(html);
+    };
 
     return (
         <div className="modulo-container">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
+            {/* Encabezado */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
                 <div>
                     <h2 style={{ margin: 0 }}>💳 Cuentas por Pagar (Proveedores)</h2>
                     <small style={{ color: '#64748b' }}>
-                        {empresaActiva?.razonSocial || ''} · Total por pagar: <strong style={{ color: '#dc2626' }}>${fmt2(totalPendienteUSD)} USD</strong> ({fmtBs(totalPendienteUSD * num(tasa))} Bs.)
+                        {empresaActiva?.razonSocial || empresaActiva?.nombre || ''} · Tasa BCV ref.: <strong>{fmt4(tasaTabla)} Bs./$</strong>
                     </small>
                 </div>
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                    <label style={{ fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                        <input type="checkbox" checked={incluirPagadas} onChange={(e) => setIncluirPagadas(e.target.checked)} />
-                        Mostrar pagadas
-                    </label>
-                    <button onClick={cargarCuentas} className="btn-primary" style={{ background: '#475569' }}>🔄 Actualizar</button>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {[
+                        ['PENDIENTES', '⏳ Pendientes'],
+                        ['PAGADAS', '✅ Pagadas'],
+                        ['TODAS', '📋 Todas']
+                    ].map(([val, lbl]) => (
+                        <button
+                            key={val}
+                            type="button"
+                            onClick={() => setEstadoFiltro(val)}
+                            className={estadoFiltro === val ? 'btn-primary' : 'btn-secondary'}
+                            style={{ padding: '6px 12px', fontSize: '0.82rem' }}
+                        >
+                            {lbl}
+                        </button>
+                    ))}
+                    <button onClick={cargarCuentas} className="btn-primary" style={{ background: '#475569', padding: '6px 12px', fontSize: '0.82rem' }}>🔄 Actualizar</button>
+                </div>
+            </div>
+
+            {/* Tarjetas KPI con preferencia en Bolívares */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px', marginBottom: '14px' }}>
+                <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '10px', padding: '12px 14px' }}>
+                    <div style={{ fontSize: '0.76rem', color: '#991b1b', fontWeight: 700 }}>SALDO PENDIENTE POR PAGAR</div>
+                    <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#b91c1c', marginTop: '2px' }}>
+                        {fmtBs(resumenTabla.saldoPendienteBs)} Bs.
+                    </div>
+                    <div style={{ fontSize: '0.8rem', color: '#475569' }}>
+                        Equiv.: <strong>${fmt2(resumenTabla.saldoPendienteUSD)} USD</strong>
+                    </div>
+                </div>
+                <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '10px', padding: '12px 14px' }}>
+                    <div style={{ fontSize: '0.76rem', color: '#166534', fontWeight: 700 }}>TOTAL ABONADO / PAGADO</div>
+                    <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#15803d', marginTop: '2px' }}>
+                        {fmtBs(resumenTabla.totalAbonadoBs)} Bs.
+                    </div>
+                    <div style={{ fontSize: '0.8rem', color: '#475569' }}>
+                        Equiv.: <strong>${fmt2(resumenTabla.totalAbonadoUSD)} USD</strong>
+                    </div>
+                </div>
+                <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '12px 14px' }}>
+                    <div style={{ fontSize: '0.76rem', color: '#475569', fontWeight: 700 }}>FACTURAS EN CONSULTA</div>
+                    <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', marginTop: '2px' }}>
+                        {resumenTabla.cantidad} {resumenTabla.cantidad === 1 ? 'documento' : 'documentos'}
+                    </div>
+                    <div style={{ fontSize: '0.8rem', color: resumenTabla.vencidas > 0 ? '#dc2626' : '#16a34a', fontWeight: 600 }}>
+                        {resumenTabla.vencidas > 0 ? `⚠️ ${resumenTabla.vencidas} vencida(s)` : '✓ Al día por vencimiento'}
+                    </div>
+                </div>
+            </div>
+
+            {/* Buscador + Botones de Reporte (Imprimir / PDF / Excel) */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', padding: '10px 12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', marginBottom: '12px' }}>
+                <input
+                    type="text"
+                    value={busqueda}
+                    onChange={(e) => setBusqueda(e.target.value)}
+                    placeholder="🔍 Buscar por Proveedor, RIF, N° Factura o N° Control..."
+                    style={{ flex: '1 1 260px', maxWidth: '420px', padding: '7px 11px', borderRadius: '6px', border: '1px solid #94a3b8' }}
+                />
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    <button type="button" onClick={imprimirReporte} style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 12px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}>
+                        🖨️ Imprimir
+                    </button>
+                    <button type="button" onClick={exportarPdf} style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 12px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}>
+                        📄 PDF
+                    </button>
+                    <button type="button" onClick={exportarExcel} style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 12px', fontSize: '0.8rem', fontWeight: 700, cursor: 'pointer' }}>
+                        📊 Excel
+                    </button>
                 </div>
             </div>
 
             {loading ? <p>Cargando cuentas por pagar...</p> : (
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Proveedor</th>
-                            <th>Factura / Control</th>
-                            <th>Vencimiento</th>
-                            <th style={{ textAlign: 'right' }}>Total ($)</th>
-                            <th style={{ textAlign: 'right' }}>Saldo ($)</th>
-                            <th style={{ textAlign: 'right' }}>Equiv. Bs</th>
-                            <th>Estado</th>
-                            <th>Acciones</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {cuentas.length === 0 ? (
-                            <tr><td colSpan="8" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>No hay cuentas por pagar pendientes.</td></tr>
-                        ) : cuentas.map((c) => {
-                            const vencida = c.estado === 'Pendiente' && new Date(c.fechaVencimiento) < new Date();
-                            return (
-                                <tr key={c.id}>
-                                    <td>
-                                        <strong>{c.proveedor?.razonsocial || 'Proveedor'}</strong><br />
-                                        <small style={{ color: '#64748b' }}>{c.proveedor?.rif || ''}</small>
-                                    </td>
-                                    <td>
-                                        {c.numeroFactura || `#${c.compraId}`}<br />
-                                        <small style={{ color: '#64748b' }}>Ctrl: {c.numeroControl || 'N/A'}</small>
-                                    </td>
-                                    <td style={{ color: vencida ? '#dc2626' : undefined, fontWeight: vencida ? 'bold' : undefined }}>
-                                        {new Date(c.fechaVencimiento).toLocaleDateString('es-VE')}
-                                    </td>
-                                    <td style={{ textAlign: 'right' }}>${fmt2(c.totalOriginalUSD)}</td>
-                                    <td style={{ textAlign: 'right', fontWeight: 'bold', color: c.saldoRestanteUSD > 0 ? '#dc2626' : '#16a34a' }}>
-                                        ${fmt2(c.saldoRestanteUSD)}
-                                    </td>
-                                    <td style={{ textAlign: 'right', color: '#2563eb' }}>
-                                        {fmtBs(num(c.saldoRestanteUSD) * num(tasa))} Bs
-                                    </td>
-                                    <td>
-                                        <span style={{
-                                            padding: '2px 8px', borderRadius: '4px', fontSize: '0.78rem', fontWeight: 'bold',
-                                            background: c.estado === 'Pagada' ? '#dcfce7' : '#fef3c7',
-                                            color: c.estado === 'Pagada' ? '#166534' : '#92400e'
-                                        }}>
-                                            {c.estado}
-                                        </span>
-                                    </td>
-                                    <td style={{ display: 'flex', gap: '6px' }}>
-                                        {c.estado === 'Pendiente' && (
-                                            <button onClick={() => abrirPago(c)} className="btn-primary" style={{ padding: '4px 10px', fontSize: '0.8rem' }}>
-                                                💸 Pagar
-                                            </button>
-                                        )}
-                                        <button onClick={() => verHistorial(c)} className="btn-secondary" style={{ padding: '4px 8px', fontSize: '0.8rem' }}>
-                                            📜
-                                        </button>
-                                    </td>
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
+                <div style={{ overflowX: 'auto' }}>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Proveedor</th>
+                                <th>Factura / Control</th>
+                                <th>Vencimiento</th>
+                                <th style={{ textAlign: 'right' }}>Total (Bs. / $)</th>
+                                <th style={{ textAlign: 'right' }}>Saldo por Pagar (Bs.)</th>
+                                <th style={{ textAlign: 'right' }}>Equiv. ($)</th>
+                                <th>Estado</th>
+                                <th>Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {cuentasFiltradas.length === 0 ? (
+                                <tr><td colSpan="8" style={{ textAlign: 'center', padding: '20px', color: '#64748b' }}>No hay cuentas por pagar para este filtro.</td></tr>
+                            ) : cuentasFiltradas.map((c) => {
+                                const vencida = c.estado === 'Pendiente' && new Date(c.fechaVencimiento) < new Date();
+                                const origBs = num(c.totalOriginalBs) > 0 ? num(c.totalOriginalBs) : round2(num(c.totalOriginalUSD) * tasaTabla);
+                                const saldoBs = round2(num(c.saldoRestanteUSD) * tasaTabla);
+                                return (
+                                    <tr key={c.id}>
+                                        <td>
+                                            <strong>{c.proveedor?.razonsocial || 'Proveedor'}</strong><br />
+                                            <small style={{ color: '#64748b', fontFamily: 'monospace' }}>{c.proveedor?.rif || ''}</small>
+                                        </td>
+                                        <td>
+                                            <strong>{c.numeroFactura || `#${c.compraId}`}</strong><br />
+                                            <small style={{ color: '#64748b', fontFamily: 'monospace' }}>Ctrl: {c.numeroControl || 'N/A'}</small>
+                                        </td>
+                                        <td style={{ color: vencida ? '#dc2626' : undefined, fontWeight: vencida ? 'bold' : undefined }}>
+                                            {new Date(c.fechaVencimiento).toLocaleDateString('es-VE')}
+                                            {vencida && <div style={{ fontSize: '0.7rem', color: '#dc2626' }}>Vencida</div>}
+                                        </td>
+                                        <td style={{ textAlign: 'right' }}>
+                                            <span style={{ fontWeight: 600 }}>{fmtBs(origBs)} Bs.</span>
+                                            <div style={{ fontSize: '0.75rem', color: '#64748b' }}>${fmt2(c.totalOriginalUSD)} USD</div>
+                                        </td>
+                                        <td style={{ textAlign: 'right', fontWeight: 'bold', color: c.saldoRestanteUSD > 0.005 ? '#dc2626' : '#16a34a' }}>
+                                            {fmtBs(saldoBs)} Bs.
+                                            {num(c.totalAbonadoBs) > 0.005 && (
+                                                <div style={{ fontSize: '0.72rem', color: '#15803d', fontWeight: 600 }}>Abonado: {fmtBs(c.totalAbonadoBs)} Bs.</div>
+                                            )}
+                                        </td>
+                                        <td style={{ textAlign: 'right', color: '#0f766e', fontWeight: 600 }}>
+                                            ${fmt2(c.saldoRestanteUSD)}
+                                        </td>
+                                        <td>
+                                            <span style={{
+                                                padding: '2px 8px', borderRadius: '4px', fontSize: '0.76rem', fontWeight: 'bold',
+                                                background: c.estado === 'Pagada' ? '#dcfce7' : '#fef3c7',
+                                                color: c.estado === 'Pagada' ? '#166534' : '#92400e'
+                                            }}>
+                                                {c.estado}
+                                            </span>
+                                        </td>
+                                        <td style={{ whiteSpace: 'nowrap' }}>
+                                            <div style={{ display: 'flex', gap: '6px' }}>
+                                                {c.saldoRestanteUSD > 0.005 && (
+                                                    <button onClick={() => abrirPago(c)} className="btn-primary" style={{ padding: '5px 10px', fontSize: '0.78rem' }}>
+                                                        💸 Pagar
+                                                    </button>
+                                                )}
+                                                <button onClick={() => verHistorial(c)} className="btn-secondary" style={{ padding: '5px 8px', fontSize: '0.78rem' }} title="Ver historial de pagos">
+                                                    📜 ({c.cantidadAbonos || 0})
+                                                </button>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
             )}
 
+            {/* Modal Registrar Pago a Proveedor (Preferencia Bs. + Tasa BCV por Fecha) */}
             {seleccionada && (
-                <div className="modal-overlay">
-                    <div className="modulo-container" style={{ width: '440px' }}>
-                        <h3>💸 Registrar Pago a Proveedor</h3>
-                        <p style={{ margin: '4px 0' }}><strong>{seleccionada.proveedor?.razonsocial}</strong> · Fact. {seleccionada.numeroFactura}</p>
-                        <p style={{ margin: '4px 0 12px 0' }}>Saldo pendiente: <strong style={{ color: '#dc2626' }}>${fmt2(seleccionada.saldoRestanteUSD)} USD</strong></p>
-
-                        <form onSubmit={registrarPago} style={{ display: 'grid', gap: '10px' }}>
-                            <div>
-                                <label>Monto a Pagar (USD $)</label>
-                                <input type="number" step="0.01" min="0.01" max={seleccionada.saldoRestanteUSD} value={montoPago} onChange={(e) => setMontoPago(e.target.value)} required style={{ width: '100%' }} />
-                                <small style={{ color: '#2563eb' }}>Equivalente BCV: {fmtBs(num(montoPago) * num(tasa))} Bs.</small>
-                            </div>
-
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                                <div>
-                                    <label>Método de Pago</label>
-                                    <select
-                                        value={metodoPago}
-                                        onChange={(e) => {
-                                            const m = e.target.value;
-                                            setMetodoPago(m);
-                                            if (m.toLowerCase().includes('efectivo')) {
-                                                setCuentaBancariaId('');
-                                                setCuentaContableId('');
-                                            }
-                                        }}
-                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                                    >
-                                        <option value="Transferencia">Transferencia</option>
-                                        <option value="Zelle">Zelle</option>
-                                        <option value="Pago Móvil">Pago Móvil</option>
-                                        <option value="Efectivo USD">Efectivo USD</option>
-                                        <option value="Efectivo Bs">Efectivo Bs</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label>{esMetodoEfectivo ? 'N° Referencia (opcional)' : 'N° Referencia *'}</label>
-                                    <input type="text" required={!esMetodoEfectivo} value={referencia} onChange={(e) => setReferencia(e.target.value)} placeholder="Ej: 883920" style={{ width: '100%' }} />
-                                </div>
-                            </div>
-
-                            {!esMetodoEfectivo ? (
-                                <div>
-                                    <label>Banco Emisor (Conciliación Bancaria) *</label>
-                                    <select
-                                        required
-                                        value={cuentaBancariaId}
-                                        onChange={(e) => {
-                                            const bId = e.target.value;
-                                            setCuentaBancariaId(bId);
-                                            const b = cuentasBancarias.find(x => String(x.id) === String(bId));
-                                            setCuentaContableId(b?.cuentaContableId ? String(b.cuentaContableId) : '');
-                                        }}
-                                        style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                                    >
-                                        <option value="">— Seleccione banco obligatorio —</option>
-                                        {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
-                                    </select>
-                                    {cuentaBancariaId && (() => {
-                                        const bSel = cuentasBancarias.find(x => String(x.id) === String(cuentaBancariaId));
-                                        return bSel ? (
-                                            <small style={{ color: '#0f766e', display: 'block', marginTop: '4px' }}>
-                                                Contabilidad vinculada: {bSel.codigoCuenta} · {bSel.nombreCuenta}
-                                            </small>
-                                        ) : null;
-                                    })()}
-                                </div>
-                            ) : (
-                                <div>
-                                    <label>Cuenta de Caja (1.1.1.1.*)</label>
-                                    <select value={cuentaContableId} onChange={(e) => setCuentaContableId(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-                                        <option value="">Caja predefinida (1.1.1.1.01)</option>
-                                        {cuentasCajaBanco.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
-                                    </select>
-                                    <small style={{ color: '#2563eb', display: 'block', marginTop: '4px' }}>
-                                        Registrará un egreso trazable en Caja.
-                                    </small>
-                                </div>
-                            )}
-
-                            <div>
-                                <label>Observaciones</label>
-                                <input type="text" value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Notas del pago" style={{ width: '100%' }} />
-                            </div>
-
-                            <div style={{ display: 'flex', gap: '10px', marginTop: '8px' }}>
-                                <button type="submit" disabled={procesando} className="btn-primary" style={{ flex: 1 }}>
-                                    {procesando ? 'Procesando...' : 'Confirmar Pago'}
+                <div className="modal-overlay" style={{ padding: '16px', zIndex: 1000 }}>
+                    <div className="modulo-container" style={{ width: '540px', maxWidth: '96vw', maxHeight: '92vh', overflowY: 'auto', padding: 0, borderRadius: '14px' }}>
+                        <div style={{ background: '#0f172a', color: '#fff', padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <h3 style={{ margin: 0, fontSize: '1.02rem' }}>💸 Registrar Pago a Proveedor</h3>
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => verHistorial(seleccionada)}
+                                    style={{ background: '#334155', color: '#e2e8f0', border: '1px solid #475569', borderRadius: '6px', padding: '4px 9px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                                >
+                                    📜 Ver Pagos ({seleccionada.cantidadAbonos || 0})
                                 </button>
-                                <button type="button" onClick={() => setSeleccionada(null)} className="btn-secondary" style={{ flex: 1 }}>Cancelar</button>
+                                <button type="button" onClick={() => setSeleccionada(null)} style={{ background: 'transparent', border: 'none', color: '#cbd5e1', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}>✕</button>
                             </div>
-                        </form>
+                        </div>
+
+                        <div style={{ padding: '16px 18px' }}>
+                            <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px 12px', marginBottom: '12px' }}>
+                                <div style={{ fontWeight: 700, color: '#0f172a' }}>{seleccionada.proveedor?.razonsocial} · Fact. {seleccionada.numeroFactura}</div>
+                                <div style={{ fontSize: '0.84rem', marginTop: '4px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                                    <span>Saldo pendiente en Bs.: <strong style={{ color: '#dc2626', fontSize: '0.96rem' }}>{fmtBs(num(seleccionada.saldoRestanteUSD) * tasaActivaModal)} Bs.</strong></span>
+                                    <span style={{ color: '#0f766e' }}>Equiv.: <strong>${fmt2(seleccionada.saldoRestanteUSD)} USD</strong></span>
+                                </div>
+                            </div>
+
+                            <form onSubmit={registrarPago} style={{ display: 'grid', gap: '12px' }}>
+                                {/* Fecha de Pago + Tasa BCV acoplada */}
+                                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '10px' }}>
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                                        <div>
+                                            <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#1e3a8a', display: 'block', marginBottom: '4px' }}>Fecha de Pago *</label>
+                                            <input
+                                                type="date"
+                                                value={fechaPago}
+                                                max={hoyISO}
+                                                onChange={(e) => setFechaPago(e.target.value)}
+                                                required
+                                                style={{ width: '100%', padding: '7px', borderRadius: '6px', border: '1px solid #93c5fd', boxSizing: 'border-box' }}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#1e3a8a', display: 'block', marginBottom: '4px' }}>
+                                                Tasa BCV ({fmtFechaDDMMYYYY(fechaPago)})
+                                            </label>
+                                            <input
+                                                type="number"
+                                                step="0.0001"
+                                                min="0.0001"
+                                                value={tasaPago}
+                                                onChange={(e) => setTasaPago(e.target.value)}
+                                                required
+                                                style={{ width: '100%', padding: '7px', borderRadius: '6px', border: '2px solid #2563eb', fontWeight: 700, boxSizing: 'border-box' }}
+                                            />
+                                        </div>
+                                    </div>
+                                    <div style={{ marginTop: '6px', fontSize: '0.75rem' }}>
+                                        {cargandoTasaBcv ? (
+                                            <span style={{ color: '#475569', fontWeight: 600 }}>⏳ Consultando BCV del {fmtFechaDDMMYYYY(fechaPago)}…</span>
+                                        ) : infoTasaBcv?.encontrada && infoTasaBcv?.esFechaExacta ? (
+                                            <div style={{ background: '#dcfce7', color: '#166534', padding: '4px 8px', borderRadius: '5px', fontWeight: 700 }}>
+                                                ✅ BCV oficial del {fmtFechaDDMMYYYY(fechaPago)}: {fmt4(infoTasaBcv.valorTasa)} Bs./$
+                                            </div>
+                                        ) : infoTasaBcv?.encontrada && !infoTasaBcv?.esFechaExacta ? (
+                                            <div style={{ background: '#fef3c7', color: '#92400e', padding: '5px 8px', borderRadius: '5px' }}>
+                                                <div style={{ fontWeight: 700 }}>
+                                                    ⚠️ Usando BCV previa ({fmtFechaDDMMYYYY(infoTasaBcv.fechaTasaAplicada)}: {fmt4(infoTasaBcv.valorTasa)} Bs./$)
+                                                </div>
+                                                <button type="button" disabled={importandoBcv} onClick={() => importarBcvDeFechaPago(fechaPago)} style={{ marginTop: '4px', padding: '3px 8px', fontSize: '0.72rem', fontWeight: 700, background: '#d97706', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
+                                                    {importandoBcv ? '⏳ Importando...' : '📥 Importar BCV de esta fecha'}
+                                                </button>
+                                            </div>
+                                        ) : infoTasaBcv ? (
+                                            <div style={{ background: '#fee2e2', color: '#991b1b', padding: '5px 8px', borderRadius: '5px' }}>
+                                                <div style={{ fontWeight: 700 }}>❌ Sin tasa BCV para {fmtFechaDDMMYYYY(fechaPago)}</div>
+                                                <button type="button" disabled={importandoBcv} onClick={() => importarBcvDeFechaPago(fechaPago)} style={{ marginTop: '4px', padding: '3px 8px', fontSize: '0.72rem', fontWeight: 700, background: '#dc2626', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
+                                                    {importandoBcv ? '⏳ Importando...' : '📥 Importar BCV de esta fecha'}
+                                                </button>
+                                            </div>
+                                        ) : null}
+                                        {avisoImportBcv && <div style={{ marginTop: '4px', color: '#334155', fontWeight: 600 }}>{avisoImportBcv}</div>}
+                                    </div>
+                                </div>
+
+                                {/* Selector de Moneda de Pago (preferencia Bs.) */}
+                                <div>
+                                    <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: '4px' }}>Moneda del Pago</label>
+                                    <div style={{ display: 'flex', gap: '8px' }}>
+                                        {[
+                                            { id: 'VES', lbl: '🇻🇪 Bolívares (Bs.)' },
+                                            { id: 'USD', lbl: '🇺🇸 Dólares (USD)' }
+                                        ].map(m => (
+                                            <button
+                                                key={m.id}
+                                                type="button"
+                                                onClick={() => cambiarMonedaPago(m.id)}
+                                                style={{
+                                                    flex: 1, padding: '8px', borderRadius: '6px', cursor: 'pointer', fontWeight: 700, fontSize: '0.82rem',
+                                                    border: monedaPago === m.id ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                                                    background: monedaPago === m.id ? '#2563eb' : '#fff',
+                                                    color: monedaPago === m.id ? '#fff' : '#334155'
+                                                }}
+                                            >
+                                                {m.lbl}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                {/* Monto a Pagar + Equivalente en Contramoneda */}
+                                <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                                        <label style={{ fontWeight: 700, fontSize: '0.82rem' }}>
+                                            {monedaPago === 'VES' ? 'Monto a Pagar (Bs.) *' : 'Monto a Pagar (USD $) *'}
+                                        </label>
+                                        <button type="button" onClick={aplicarSaldoTotal} style={{ background: '#e0f2fe', color: '#0369a1', border: '1px solid #7dd3fc', borderRadius: '4px', padding: '2px 8px', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            Saldo Total
+                                        </button>
+                                    </div>
+                                    <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        value={montoPago}
+                                        onChange={(e) => { setMontoEditadoManual(true); setMontoPago(e.target.value); }}
+                                        required
+                                        style={{ width: '100%', padding: '9px', fontWeight: 800, fontSize: '1.02rem', border: '2px solid #2563eb', borderRadius: '6px', boxSizing: 'border-box' }}
+                                    />
+                                    <div style={{ marginTop: '6px', padding: '7px 10px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px', fontSize: '0.82rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                                        {monedaPago === 'VES' ? (
+                                            <>
+                                                <span>💵 Representa en divisas: <strong style={{ color: '#15803d' }}>${fmt2(pagoEquivUsd)} USD</strong></span>
+                                                <span style={{ color: '#475569' }}>@ {fmt4(tasaActivaModal)} Bs./$</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <span>🇻🇪 Representa en Bolívares: <strong style={{ color: '#15803d' }}>{fmtBs(pagoEquivBs)} Bs.</strong></span>
+                                                <span style={{ color: '#475569' }}>@ {fmt4(tasaActivaModal)} Bs./$</span>
+                                            </>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                                    <div>
+                                        <label style={{ fontSize: '0.8rem', fontWeight: 700 }}>Método de Pago</label>
+                                        <select
+                                            value={metodoPago}
+                                            onChange={(e) => handleMetodoChange(e.target.value)}
+                                            style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                        >
+                                            <option value="Transferencia">Transferencia</option>
+                                            <option value="Pago Móvil">Pago Móvil</option>
+                                            <option value="Zelle">Zelle</option>
+                                            <option value="Efectivo Bs">Efectivo Bs</option>
+                                            <option value="Efectivo USD">Efectivo USD</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label style={{ fontSize: '0.8rem', fontWeight: 700 }}>{esMetodoEfectivo ? 'N° Referencia (opcional)' : 'N° Referencia *'}</label>
+                                        <input type="text" required={!esMetodoEfectivo} value={referencia} onChange={(e) => setReferencia(e.target.value)} placeholder="Ej: 883920" style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }} />
+                                    </div>
+                                </div>
+
+                                {!esMetodoEfectivo ? (
+                                    <div>
+                                        <label style={{ fontSize: '0.8rem', fontWeight: 700 }}>Banco Emisor (Conciliación Bancaria) *</label>
+                                        <select
+                                            required
+                                            value={cuentaBancariaId}
+                                            onChange={(e) => handleBancoSeleccionado(e.target.value)}
+                                            style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                                        >
+                                            <option value="">— Seleccione banco obligatorio —</option>
+                                            {cuentasBancarias.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta} ({b.moneda})</option>)}
+                                        </select>
+                                        {cuentaBancariaId && (() => {
+                                            const bSel = cuentasBancarias.find(x => String(x.id) === String(cuentaBancariaId));
+                                            return bSel ? (
+                                                <small style={{ color: '#0f766e', display: 'block', marginTop: '4px' }}>
+                                                    Contabilidad vinculada: {bSel.codigoCuenta} · {bSel.nombreCuenta} ({bSel.moneda})
+                                                </small>
+                                            ) : null;
+                                        })()}
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <label style={{ fontSize: '0.8rem', fontWeight: 700 }}>Cuenta de Caja (1.1.1.1.*)</label>
+                                        <select value={cuentaContableId} onChange={(e) => setCuentaContableId(e.target.value)} style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                                            <option value="">Caja predefinida (1.1.1.1.01)</option>
+                                            {cuentasCajaBanco.map(c => <option key={c.id} value={c.id}>{c.codigoCuenta} · {c.nombreCuenta}</option>)}
+                                        </select>
+                                        <small style={{ color: '#2563eb', display: 'block', marginTop: '4px' }}>
+                                            Registrará un egreso trazable en Caja.
+                                        </small>
+                                    </div>
+                                )}
+
+                                <div>
+                                    <label style={{ fontSize: '0.8rem', fontWeight: 700 }}>Observaciones</label>
+                                    <input type="text" value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Notas del pago" style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }} />
+                                </div>
+
+                                <div style={{ display: 'flex', gap: '10px', marginTop: '4px' }}>
+                                    <button type="submit" disabled={procesando} className="btn-primary" style={{ flex: 1 }}>
+                                        {procesando ? 'Procesando...' : `Confirmar Pago (${monedaPago === 'VES' ? `${fmtBs(pagoEquivBs)} Bs.` : `$${fmt2(pagoEquivUsd)} USD`})`}
+                                    </button>
+                                    <button type="button" onClick={() => setSeleccionada(null)} className="btn-secondary" style={{ flex: 1 }}>Cancelar</button>
+                                </div>
+                            </form>
+                        </div>
                     </div>
                 </div>
             )}
 
+            {/* Modal Historial de Pagos */}
             {historialCuenta && (
-                <div className="modal-overlay">
-                    <div className="modulo-container" style={{ width: '560px' }}>
-                        <h3>📜 Historial de Pagos — Fact. {historialCuenta.numeroFactura}</h3>
-                        <table>
-                            <thead>
-                                <tr>
-                                    <th>Fecha</th>
-                                    <th>Método</th>
-                                    <th>Ref.</th>
-                                    <th style={{ textAlign: 'right' }}>USD</th>
-                                    <th style={{ textAlign: 'right' }}>Bs.</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {abonos.length === 0 ? (
-                                    <tr><td colSpan="5" style={{ textAlign: 'center', padding: '14px' }}>Sin pagos registrados aún.</td></tr>
-                                ) : abonos.map(a => (
-                                    <tr key={a.id}>
-                                        <td>{new Date(a.fechaAbono).toLocaleDateString('es-VE')}</td>
-                                        <td>{a.metodoPago}</td>
-                                        <td>{a.referencia || '—'}</td>
-                                        <td style={{ textAlign: 'right' }}>${fmt2(a.montoAbonadoMonedaBase)}</td>
-                                        <td style={{ textAlign: 'right' }}>{fmtBs(a.montoAbonadoBs)}</td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                        <button onClick={() => setHistorialCuenta(null)} className="btn-secondary" style={{ marginTop: '12px', width: '100%' }}>Cerrar</button>
+                <div className="modal-overlay" style={{ padding: '16px', zIndex: 1000 }}>
+                    <div className="modulo-container" style={{ width: '740px', maxWidth: '96vw', maxHeight: '88vh', overflowY: 'auto', padding: 0, borderRadius: '14px' }}>
+                        <div style={{ background: '#0f172a', color: '#fff', padding: '14px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <h3 style={{ margin: 0, fontSize: '1.02rem' }}>📜 Historial de Pagos — Fact. {historialCuenta.numeroFactura}</h3>
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                {historialCuenta.saldoRestanteUSD > 0.005 && (
+                                    <button type="button" onClick={() => abrirPago(historialCuenta)} className="btn-primary" style={{ padding: '5px 10px', fontSize: '0.76rem' }}>
+                                        💸 Registrar Pago
+                                    </button>
+                                )}
+                                <button type="button" onClick={imprimirHistorialPagos} style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '6px', padding: '5px 9px', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}>
+                                    🖨️ Imprimir
+                                </button>
+                                <button type="button" onClick={() => setHistorialCuenta(null)} style={{ background: 'transparent', border: 'none', color: '#cbd5e1', fontSize: '1.1rem', cursor: 'pointer', fontWeight: 700 }}>✕</button>
+                            </div>
+                        </div>
+
+                        <div style={{ padding: '16px' }}>
+                            <p style={{ margin: '0 0 10px 0', fontSize: '0.85rem', color: '#475569' }}>
+                                Proveedor: <b>{historialCuenta.proveedor?.razonsocial}</b> · Saldo: <b style={{ color: historialCuenta.saldoRestanteUSD > 0.005 ? '#dc2626' : '#16a34a' }}>{fmtBs(num(historialCuenta.saldoRestanteUSD) * tasaTabla)} Bs.</b> (${fmt2(historialCuenta.saldoRestanteUSD)} USD)
+                            </p>
+                            {cargandoHistorial ? <p>Cargando historial...</p> : (
+                                <table style={{ marginTop: 0, fontSize: '0.83rem' }}>
+                                    <thead>
+                                        <tr>
+                                            <th>Fecha</th>
+                                            <th>Método / Banco</th>
+                                            <th>Referencia</th>
+                                            <th style={{ textAlign: 'right' }}>Monto (Bs.)</th>
+                                            <th style={{ textAlign: 'right' }}>Equiv. ($)</th>
+                                            <th style={{ textAlign: 'right' }}>Tasa BCV</th>
+                                            <th>Asiento</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {abonos.length === 0 ? (
+                                            <tr><td colSpan="7" style={{ textAlign: 'center', padding: '16px' }}>Sin pagos registrados aún.</td></tr>
+                                        ) : abonos.map(a => (
+                                            <tr key={a.id}>
+                                                <td>{new Date(a.fechaAbono).toLocaleDateString('es-VE')}</td>
+                                                <td>{a.metodoPago}{a.bancoNombre ? ` · ${a.bancoNombre}` : ''}</td>
+                                                <td style={{ fontFamily: 'monospace' }}>{a.referencia || '—'}</td>
+                                                <td style={{ textAlign: 'right', fontWeight: 700 }}>{fmtBs(a.montoAbonadoBs)} Bs.</td>
+                                                <td style={{ textAlign: 'right', color: '#0f766e' }}>${fmt2(a.montoAbonadoMonedaBase)}</td>
+                                                <td style={{ textAlign: 'right' }}>{num(a.tasaDeCambio) > 0 ? fmt4(a.tasaDeCambio) : '—'}</td>
+                                                <td>{a.asientoContableId ? `#${a.asientoContableId}` : '—'}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                        </div>
                     </div>
                 </div>
             )}
