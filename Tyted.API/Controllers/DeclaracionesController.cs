@@ -53,6 +53,7 @@ public class DeclaracionesController : ControllerBase
         var retenciones = await _context.RetencionesIvaEmitidas
             .AsNoTracking()
             .Include(r => r.Compra)
+            .Include(r => r.Gasto)
             .Where(r => r.EmpresaId == empresaId
                 && r.Estado == "Emitida"
                 && r.FechaRetencion >= fechaInicio

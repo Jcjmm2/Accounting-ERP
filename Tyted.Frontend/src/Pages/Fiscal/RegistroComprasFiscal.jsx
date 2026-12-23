@@ -16,6 +16,7 @@ import ModalRetencionIslr from './ModalRetencionIslr';
 import ModalRelacionRetencionesIslr from './ModalRelacionRetencionesIslr';
 import ModalConsultaEdicionDocFiscal from './ModalConsultaEdicionDocFiscal';
 import InputIdentificacionFiscal from '../../components/Common/InputIdentificacionFiscal';
+import { descargarComprobanteRetencionIvaPdf, imprimirComprobanteRetencionIva } from '../../Utils/comprobanteRetencionIva';
 import {
   normalizarMayusculas,
   descomponerDocumento,
@@ -23,7 +24,7 @@ import {
 } from '../../Utils/identificacionFiscal';
 import { controlFiscal, labelFiscal } from '../../components/Fiscal/fiscalFormStyles';
 
-export default function RegistroComprasFiscal() {
+export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrirFormularioAlEntrar = false } = {}) {
   const { empresaActiva, periodoActivo, tasa, periodos } = useContext(ConfigContext);
 
   // --- DATOS DEL LIBRO ---
@@ -57,7 +58,7 @@ export default function RegistroComprasFiscal() {
 
   // --- EXCLUSIVIDAD DE PANELES ---
   const [mostrarForm, setMostrarForm] = useState(false);
-  const [tipoAlta, setTipoAlta] = useState('FACTURA');
+  const [tipoAlta, setTipoAlta] = useState(modoInicialAlta || 'GASTO');
   const [mostrarConsultas, setMostrarConsultas] = useState(false);
   const [mostrarReporte, setMostrarReporte] = useState(false);
   const [mostrarRelacionIslr, setMostrarRelacionIslr] = useState(false);
@@ -240,10 +241,12 @@ export default function RegistroComprasFiscal() {
     }
   };
 
-  const emitirRetencion = async (c) => {
-    if (c.isAnulada || libro.retencionPorCompra.has(Number(c.id))) return;
+  const emitirRetencion = async (doc, esGasto = false) => {
+    const mapa = esGasto ? libro.retencionPorGasto : libro.retencionPorCompra;
+    if (doc.isAnulada || mapa.has(Number(doc.id))) return;
 
-    const respuesta = window.prompt('Porcentaje de retención de IVA sobre el IVA de la factura (75 o 100):', '75');
+    const defPct = String(Number(empresaActiva?.tasaRetencionIvaDefecto) || 75);
+    const respuesta = window.prompt('Porcentaje de retención de IVA sobre el IVA del documento (75 o 100):', defPct === '100' ? '100' : '75');
     if (respuesta === null) return;
     const porcentaje = Number(respuesta);
     if (porcentaje !== 75 && porcentaje !== 100) {
@@ -252,33 +255,46 @@ export default function RegistroComprasFiscal() {
     }
 
     const confirmado = window.confirm(
-      `Emitir el comprobante de retención de IVA (${porcentaje}%) sobre la factura ${c.numeroFactura || '(s/n)'}?\n\n` +
-      'Se generará el número correlativo oficial SENIAT (AAAAMM + 8 dígitos). Una sola retención vigente por factura.'
+      `Emitir el comprobante de retención de IVA (${porcentaje}%) sobre ${esGasto ? 'el gasto' : 'la factura'} ${doc.numeroFactura || '(s/n)'}?\n\n` +
+      'Se generará el número correlativo oficial SENIAT (AAAAMM + 8 dígitos). Una sola retención vigente por documento.'
     );
     if (!confirmado) return;
 
     try {
-      const r = await fiscalApi.emitirRetencionIva({ compraId: c.id, empresaId, porcentaje });
+      const yaContabCredito = Boolean(doc.esCredito && doc.asientoContableId);
+      const r = await fiscalApi.emitirRetencionIva({
+        compraId: esGasto ? null : doc.id,
+        gastoId: esGasto ? doc.id : null,
+        empresaId,
+        porcentaje,
+        contabilizarCausacion: yaContabCredito,
+        actualizarCxp: true
+      });
       alert(
         `✅ Comprobante de retención ${r.numeroComprobante} emitido.\n` +
         `IVA (Bs.): ${fmt(r.ivaCalculadoBs ?? r.ivaCalculado)} · Retenido (${r.porcentajeRetencion}%): ${fmt(r.montoRetenidoBs ?? r.montoRetenido)} Bs.`
       );
 
-      if (c.esCredito) {
-        alert('ℹ️ Factura a CRÉDITO: el comprobante contable de la retención de IVA se generará al registrar el PAGO (💵) de la factura.');
-      } else if (!c.asientoContableId) {
-        alert('⚠️ Retención emitida. La factura aún NO tiene comprobante contable: contabilícela primero (🧾 de la factura) y después contabilice la retención.');
+      if (yaContabCredito) {
+        alert('✅ Retención contabilizada en causación y descontada de la Cuenta por Pagar.');
+      } else if (doc.esCredito) {
+        alert('ℹ️ Documento a CRÉDITO sin asiento previo: contabilice el documento o liquide desde Cuentas por Pagar.');
+      } else if (!doc.asientoContableId) {
+        alert('⚠️ Retención emitida. El documento aún NO tiene comprobante contable: contabilícelo primero (🧾) y después contabilice la retención.');
       } else {
         try {
           const asiento = await fiscalApi.contabilizarRetencionIva(r.id);
           if (asiento.generada) {
-            alert(`✅ Comprobante contable ${asiento.numeroComprobante} de la retención de IVA generado (compra de contado).\nDebe/Haber: ${fmt(asiento.totalDebe)} Bs.`);
+            alert(`✅ Comprobante contable ${asiento.numeroComprobante} de la retención de IVA generado.\nDebe/Haber: ${fmt(asiento.totalDebe)} Bs.`);
           } else {
             alert(`⚠️ Retención emitida SIN comprobante contable:\n${asiento.advertencia || asiento.mensaje || ''}`);
           }
         } catch (errorC) {
-          alert(`⚠️ Retención emitida; el comprobante contable falló:\n${mensajeErrorApi(errorC)}\n\nUse el botón 🧾 de la retención para reintentar.`);
+          alert(`⚠️ Retención emitida; el comprobante contable falló:\n${mensajeErrorApi(errorC)}\n\nUse el botón 🧾IVA para reintentar.`);
         }
+      }
+      if (window.confirm('¿Desea descargar en PDF el Comprobante de Retención de IVA?')) {
+        descargarComprobanteRetencionIvaPdf(r, empresaActiva, doc);
       }
       await libro.cargarCompras();
     } catch (error) {
@@ -286,13 +302,14 @@ export default function RegistroComprasFiscal() {
       alert(`❌ No se pudo emitir la retención:\n${mensajeErrorApi(error)}`);
     }
   };
-  const contabilizarRetencionIvaAccion = async (c) => {
-    const ret = libro.retencionPorCompra.get(Number(c.id));
+  const contabilizarRetencionIvaAccion = async (doc, esGasto = false) => {
+    const mapa = esGasto ? libro.retencionPorGasto : libro.retencionPorCompra;
+    const ret = mapa.get(Number(doc.id));
     if (!ret || ret.asientoContableId) return;
 
     const confirmado = window.confirm(
-      `Generar el comprobante contable de la retención de IVA ${ret.numeroComprobante} (${ret.porcentajeRetencion}%) sobre la factura ${c.numeroFactura || '(s/n)'}?\n\n` +
-      'Partida doble: Debe Caja | Haber IVA Retenido por Entregar. Idempotente: no se duplicará.'
+      `Generar el comprobante contable de la retención de IVA ${ret.numeroComprobante} (${ret.porcentajeRetencion}%) sobre ${doc.numeroFactura || '(s/n)'}?\n\n` +
+      'Partida doble: Debe Caja/Banco | Haber IVA Retenido por Entregar. Idempotente: no se duplicará.'
     );
     if (!confirmado) return;
 
@@ -349,14 +366,25 @@ export default function RegistroComprasFiscal() {
     totales: libro.totales,
     compras: libro.compras,
     gastos: libro.gastos,
-    retencionPorCompra: libro.retencionPorCompra
+    retencionPorCompra: libro.retencionPorCompra,
+    retencionPorGasto: libro.retencionPorGasto
   });
 
   const hayContexto = Boolean(empresaId && fechaInicio && fechaFin);
 
+  useEffect(() => {
+    if (abrirFormularioAlEntrar && hayContexto) {
+      abrirFormUnico(modoInicialAlta || 'GASTO');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [abrirFormularioAlEntrar, modoInicialAlta, hayContexto, empresaId]);
+
   const docActual = docConsultaEdicion?.dato || docConsultaEdicion;
-  const retIvaModal = docActual && !docConsultaEdicion?.esGasto
-    ? libro.retencionPorCompra.get(Number(docActual.id))
+  const esContribuyenteEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+  const retIvaModal = docActual
+    ? (docConsultaEdicion?.esGasto
+        ? libro.retencionPorGasto.get(Number(docActual.id))
+        : libro.retencionPorCompra.get(Number(docActual.id)))
     : null;
   const retIslrModal = docActual
     ? (docConsultaEdicion?.esGasto
@@ -376,7 +404,7 @@ export default function RegistroComprasFiscal() {
         mostrarRelacionIslr={mostrarRelacionIslr}
         cargando={libro.cargando}
         hayContexto={hayContexto}
-        onNuevoDocumento={() => abrirFormUnico('FACTURA')}
+        onNuevoDocumento={() => abrirFormUnico('GASTO')}
         onAlternarConsultas={alternarConsultas}
         onAlternarReporte={alternarReporte}
         onAlternarRelacionIslr={alternarRelacionIslr}
@@ -401,30 +429,70 @@ export default function RegistroComprasFiscal() {
         <>
           {mostrarForm && (
             <div className="fiscal-form-panel" style={{ border: `1px solid ${tipoAlta === 'FACTURA' ? '#16a34a' : '#f59e0b'}` }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '10px' }}>
                 <h3 style={{ margin: 0, color: tipoAlta === 'FACTURA' ? '#34d399' : '#fbbf24', fontSize: '1.05rem' }}>➕ Nuevo documento fiscal</h3>
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  {[{ id: 'FACTURA', etiqueta: '🧾 Factura de compra' }, { id: 'GASTO', etiqueta: '💸 Gasto' }].map((t) => (
-                    <button
-                      key={t.id}
-                      onClick={() => abrirFormUnico(t.id)}
-                      style={{
-                        background: tipoAlta === t.id ? (t.id === 'FACTURA' ? '#34d399' : '#f59e0b') : '#0f172a',
-                        color: tipoAlta === t.id ? '#052e16' : '#94a3b8',
-                        border: '1px solid #334155', borderRadius: '8px',
-                        padding: '7px 14px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.82rem'
-                      }}
-                    >
-                      {t.etiqueta}
-                    </button>
-                  ))}
+                <div style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(2, minmax(160px, 1fr))',
+                  gap: '6px',
+                  background: '#0f172a',
+                  padding: '4px',
+                  borderRadius: '10px',
+                  border: '1px solid #334155'
+                }}>
+                  {[
+                    { id: 'GASTO', etiqueta: '💸 Gasto', bg: '#f59e0b', fg: '#0f172a' },
+                    { id: 'FACTURA', etiqueta: '🧾 Factura de compra', bg: '#34d399', fg: '#052e16' }
+                  ].map((t) => {
+                    const activo = tipoAlta === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => abrirFormUnico(t.id)}
+                        style={{
+                          height: '40px',
+                          width: '100%',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px',
+                          background: activo ? t.bg : 'transparent',
+                          color: activo ? t.fg : '#e2e8f0',
+                          border: activo ? `1px solid ${t.bg}` : '1px solid transparent',
+                          borderRadius: '8px',
+                          padding: '0 14px',
+                          cursor: 'pointer',
+                          fontWeight: 'bold',
+                          fontSize: '0.84rem',
+                          whiteSpace: 'nowrap',
+                          transition: 'all 0.15s ease'
+                        }}
+                      >
+                        {t.etiqueta}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              <p style={{ margin: '0 0 14px 0', color: '#94a3b8', fontSize: '0.8rem' }}>
+              <p style={{ margin: '0 0 12px 0', color: '#94a3b8', fontSize: '0.8rem' }}>
                 {tipoAlta === 'FACTURA'
                   ? 'Documento declarativo: NO afecta el inventario (sin aumento de stock, sin costos, sin kardex).'
                   : 'Documento propio del módulo fiscal: NO toca inventario ni compras. Requiere periodo contable ABIERTO.'}
               </p>
+              {tipoAlta === 'FACTURA' && empresaActiva?.tipoPerfil !== 'CONTABLE' && (
+                <div style={{
+                  background: '#451a03',
+                  border: '1px solid #f59e0b',
+                  color: '#fde68a',
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  fontSize: '0.78rem',
+                  marginBottom: '12px'
+                }}>
+                  ⚠️ Esta pantalla registra facturas solo en Libro Fiscal y Contabilidad (sin cargar inventario). Para insumos o mercancía de almacén use <b>Compras → Compras / Notas</b>.
+                </div>
+              )}
 
               {tipoAlta === 'FACTURA' ? (
                 <FormularioCompraFiscal
@@ -480,8 +548,11 @@ export default function RegistroComprasFiscal() {
                 <TablaDocumentosCombinados
                   documentosCombinados={libro.documentosCombinados}
                   retencionPorCompra={libro.retencionPorCompra}
+                  retencionPorGasto={libro.retencionPorGasto}
                   retencionIslrPorCompra={libro.retencionIslrPorCompra}
                   retencionIslrPorGasto={libro.retencionIslrPorGasto}
+                  empresaActiva={empresaActiva}
+                  esContribuyenteEspecial={esContribuyenteEspecial}
                   procesandoId={procesandoId}
                   abrirConsultaEdicion={abrirConsultaEdicion}
                   contabilizar={contabilizar}
@@ -491,6 +562,8 @@ export default function RegistroComprasFiscal() {
                   registrarPagoCompraAccion={registrarPagoCompraAccion}
                   abrirModalIslr={isl.abrirModalIslr}
                   contabilizarRetencionIslrAccion={isl.contabilizarRetencionIslrAccion}
+                  onDescargarPdfRetIva={descargarComprobanteRetencionIvaPdf}
+                  onImprimirRetIva={imprimirComprobanteRetencionIva}
                 />
               )}
             </>

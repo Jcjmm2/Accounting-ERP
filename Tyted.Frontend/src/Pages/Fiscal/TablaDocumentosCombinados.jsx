@@ -26,8 +26,11 @@ const formatearFechaCorta = (fecha) => {
 export default function TablaDocumentosCombinados({
   documentosCombinados = [],
   retencionPorCompra,
+  retencionPorGasto,
   retencionIslrPorCompra,
   retencionIslrPorGasto,
+  empresaActiva,
+  esContribuyenteEspecial = false,
   procesandoId,
   abrirConsultaEdicion,
   contabilizar,
@@ -36,7 +39,9 @@ export default function TablaDocumentosCombinados({
   contabilizarRetencionIvaAccion,
   registrarPagoCompraAccion,
   abrirModalIslr,
-  contabilizarRetencionIslrAccion
+  contabilizarRetencionIslrAccion,
+  onDescargarPdfRetIva,
+  onImprimirRetIva
 }) {
   return (
     <div style={{ background: '#111827', borderRadius: '12px', overflowX: 'auto', border: '1px solid #334155', position: 'relative' }}>
@@ -81,7 +86,9 @@ export default function TablaDocumentosCombinados({
             const iva = Number(doc.iva ?? doc.ivaMonedaExt ?? 0);
             const total = Number(doc.total ?? doc.totalMonedaExt ?? (exento + baseTotal + iva));
 
-            const retIva = !esGasto ? retencionPorCompra?.get(Number(doc.id)) : null;
+            const retIva = esGasto
+              ? retencionPorGasto?.get(Number(doc.id))
+              : retencionPorCompra?.get(Number(doc.id));
             const retIslr = esGasto
               ? retencionIslrPorGasto?.get(Number(doc.id))
               : retencionIslrPorCompra?.get(Number(doc.id));
@@ -224,10 +231,10 @@ export default function TablaDocumentosCombinados({
                       </button>
                     )}
 
-                    {!esGasto && !doc.isAnulada && iva > 0 && !retIva && (
+                    {esContribuyenteEspecial && !doc.isAnulada && iva > 0 && !retIva && (
                       <button
                         type="button"
-                        onClick={() => emitirRetencion(doc)}
+                        onClick={() => emitirRetencion(doc, esGasto)}
                         title="Emitir comprobante de retención de IVA (75% o 100%)"
                         style={{
                           background: '#be185d', color: '#fff', border: 'none', borderRadius: '6px',
@@ -238,10 +245,38 @@ export default function TablaDocumentosCombinados({
                       </button>
                     )}
 
-                    {!esGasto && retIva && !retIva.asientoContableId && !doc.esCredito && (
+                    {retIva && !doc.isAnulada && onDescargarPdfRetIva && (
                       <button
                         type="button"
-                        onClick={() => contabilizarRetencionIvaAccion(doc)}
+                        onClick={() => onDescargarPdfRetIva(retIva, empresaActiva, doc)}
+                        title={`Descargar PDF Comprobante Retención IVA ${retIva.numeroComprobante}`}
+                        style={{
+                          background: '#831843', color: '#fff', border: 'none', borderRadius: '6px',
+                          padding: '5px 7px', cursor: 'pointer', fontSize: '0.7rem', fontWeight: 'bold'
+                        }}
+                      >
+                        📄Ret
+                      </button>
+                    )}
+
+                    {retIva && !doc.isAnulada && onImprimirRetIva && (
+                      <button
+                        type="button"
+                        onClick={() => onImprimirRetIva(retIva, empresaActiva, doc)}
+                        title={`Imprimir Comprobante Retención IVA ${retIva.numeroComprobante}`}
+                        style={{
+                          background: '#500724', color: '#fff', border: 'none', borderRadius: '6px',
+                          padding: '5px 7px', cursor: 'pointer', fontSize: '0.7rem', fontWeight: 'bold'
+                        }}
+                      >
+                        🖨️Ret
+                      </button>
+                    )}
+
+                    {retIva && !retIva.asientoContableId && !doc.esCredito && (
+                      <button
+                        type="button"
+                        onClick={() => contabilizarRetencionIvaAccion(doc, esGasto)}
                         title="Contabilizar retención de IVA"
                         style={{
                           background: '#9d174d', color: '#fff', border: 'none', borderRadius: '6px',

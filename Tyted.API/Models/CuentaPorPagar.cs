@@ -7,11 +7,23 @@ namespace Tyted.API.Models
     {
         [Key]
         public int Id { get; set; }
-        public int CompraId { get; set; }
+        public int? CompraId { get; set; }
         [ForeignKey("CompraId")]
-        public Compra Compra { get; set; }
+        public Compra? Compra { get; set; }
 
-        // Cambiamos a los nombres que buscan tus servicios:
+        public int? GastoId { get; set; }
+        [ForeignKey("GastoId")]
+        public Gasto? Gasto { get; set; }
+
+        // Desglose bruto / retenciones / neto pagable en USD:
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoBrutoFacturaUSD { get; set; }
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoRetencionIvaUSD { get; set; }
+        [Column(TypeName = "decimal(18, 4)")]
+        public decimal MontoRetencionIslrUSD { get; set; }
+
+        // Neto pagable y saldo restante:
         public decimal MontoTotalUSD { get; set; }
         public decimal SaldoPendienteUSD { get; set; }
 

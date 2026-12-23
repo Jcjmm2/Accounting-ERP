@@ -19,19 +19,22 @@ namespace Tyted.API.Controllers
         private readonly MotorAsientosAutomaticos _motor;
         private readonly EmpresaAccessService _access;
         private readonly ValidadorDuplicadoFiscalCompraService _validadorDuplicado;
+        private readonly PagosProveedorService? _pagosProveedor;
 
         public ComprasController(
             TytedContext context,
             CompraService compraService,
             MotorAsientosAutomaticos motor,
             EmpresaAccessService access,
-            ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null)
+            ValidadorDuplicadoFiscalCompraService? validadorDuplicado = null,
+            PagosProveedorService? pagosProveedor = null)
         {
             _context = context;
             _compraService = compraService;
             _motor = motor;
             _access = access;
             _validadorDuplicado = validadorDuplicado ?? new ValidadorDuplicadoFiscalCompraService(context);
+            _pagosProveedor = pagosProveedor;
         }
 
         // GET: api/Compras
@@ -200,8 +203,9 @@ namespace Tyted.API.Controllers
 
             try
             {
-                await _compraService.AnularCompraAsync(id);
-                return Ok(new { message = "Compra anulada exitosamente. El stock y costos han sido revertidos." });
+                var usuarioId = await ObtenerUsuarioIdAsync();
+                await _compraService.AnularCompraAsync(id, usuarioId);
+                return Ok(new { message = "Compra, retenciones asociadas y asiento contable anulados exitosamente." });
             }
             catch (Exception ex)
             {
@@ -398,6 +402,35 @@ namespace Tyted.API.Controllers
             try
             {
                 var usuarioId = await ObtenerUsuarioIdAsync();
+                var cxpPendiente = await _context.CuentasPorPagar
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.CompraId == id && c.EmpresaId == compra.EmpresaId && c.Estado != "Anulada" && c.SaldoPendienteUSD > 0.005m);
+                if (cxpPendiente != null && _pagosProveedor != null)
+                {
+                    var usuarioNombre = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? "SISTEMA";
+                    var metodo = request?.CuentaBancariaId > 0 ? "Transferencia" : "Efectivo Bs.";
+                    var resUnificado = await _pagosProveedor.AbonarCxpAsync(new DTOs.RegistrarAbonoDto
+                    {
+                        IdCuenta = cxpPendiente.Id,
+                        MontoAbonadoMonedaBase = cxpPendiente.SaldoPendienteUSD,
+                        FechaPago = fecha,
+                        MetodoPago = metodo,
+                        CuentaBancariaId = request?.CuentaBancariaId,
+                        CuentaContableId = request?.CuentaCajaBancoId,
+                        Referencia = request?.Referencia ?? compra.NumeroFactura,
+                        Notas = $"Pago total Fact. {compra.NumeroFactura}"
+                    }, compra.EmpresaId, usuarioId, usuarioNombre);
+                    return Ok(new MotorAsientosResponse
+                    {
+                        Generada = true,
+                        AsientoId = resUnificado.AsientoId,
+                        NumeroComprobante = resUnificado.NumeroComprobante,
+                        TotalDebe = resUnificado.MontoPagadoBs,
+                        TotalHaber = resUnificado.MontoPagadoBs,
+                        Mensaje = "Pago total de factura y cuenta por pagar contabilizados."
+                    });
+                }
+
                 var respuesta = await _motor.GenerarAsientoPagoCompraAsync(compra, fecha, usuarioId);
                 if (!respuesta.Generada)
                     return BadRequest(new { message = respuesta.Mensaje, advertencia = respuesta.Advertencia });
@@ -507,5 +540,8 @@ namespace Tyted.API.Controllers
     {
         /// <summary>Fecha del pago (default = hoy); debe caer en un periodo contable abierto.</summary>
         public DateTime? Fecha { get; set; }
+        public int? CuentaBancariaId { get; set; }
+        public int? CuentaCajaBancoId { get; set; }
+        public string? Referencia { get; set; }
     }
 }

@@ -4,6 +4,7 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { ConfigContext } from '../Context/ConfigContext';
 import { imprimirHtmlEnIframe } from '../Utils/impresionClinica';
+import { descargarComprobanteRetencionIvaPdf, imprimirComprobanteRetencionIva } from '../Utils/comprobanteRetencionIva';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -25,6 +26,7 @@ const escHtml = (str) => String(str ?? '')
 export default function CuentasPorPagar() {
     const { API_URL, tasa, empresaActiva } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 1);
+    const esContribuyenteEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
     const hoyISO = new Date().toISOString().split('T')[0];
 
     const [cuentas, setCuentas] = useState([]);
@@ -53,6 +55,13 @@ export default function CuentasPorPagar() {
     const [referencia, setReferencia] = useState('');
     const [notas, setNotas] = useState('');
     const [procesando, setProcesando] = useState(false);
+
+    // Retenciones al pagar (IVA tardío para SPE si 0% + ISLR universal para toda empresa)
+    const [emitirRetIvaPct, setEmitirRetIvaPct] = useState(0);
+    const [aplicarIslrEnPago, setAplicarIslrEnPago] = useState(false);
+    const [conceptosIslr, setConceptosIslr] = useState([]);
+    const [islrConceptoId, setIslrConceptoId] = useState('');
+    const [islrBaseBs, setIslrBaseBs] = useState('');
 
     // Historial abonos
     const [historialCuenta, setHistorialCuenta] = useState(null);
@@ -197,17 +206,44 @@ export default function CuentasPorPagar() {
     const tasaActivaModal = num(tasaPago) > 0 ? num(tasaPago) : (num(tasa) > 0 ? num(tasa) : 1);
     const tasaTabla = num(tasa) > 0 ? num(tasa) : 1;
 
+    const ivaDocBsModal = num(seleccionada?.ivaBs);
+    const retIvaNuevaBs = (!seleccionada?.retencionIva && esContribuyenteEspecial && ivaDocBsModal > 0 && num(emitirRetIvaPct) > 0)
+        ? round2(ivaDocBsModal * (num(emitirRetIvaPct) / 100))
+        : 0;
+    const tasaDocModal = num(seleccionada?.tasaCompra) > 0 ? num(seleccionada.tasaCompra) : tasaActivaModal;
+    const retIvaNuevaUsd = retIvaNuevaBs > 0 && tasaDocModal > 0 ? round2(retIvaNuevaBs / tasaDocModal) : 0;
+
+    const conceptoIslrSel = conceptosIslr.find(x => String(x.id) === String(islrConceptoId));
+    const pctIslrNueva = (aplicarIslrEnPago && conceptoIslrSel) ? num(conceptoIslrSel.porcentajeRetencion) : 0;
+    const baseIslrNum = num(islrBaseBs);
+    const sustrIslrNueva = (aplicarIslrEnPago && conceptoIslrSel?.aplicaSustraendo) ? num(conceptoIslrSel.montoSustraendoBs) : 0;
+    const retIslrNuevaBs = (!seleccionada?.retencionIslr && aplicarIslrEnPago && conceptoIslrSel && baseIslrNum > 0)
+        ? Math.max(0, round2((baseIslrNum * pctIslrNueva / 100) - sustrIslrNueva))
+        : 0;
+    const retIslrNuevaUsd = retIslrNuevaBs > 0 && tasaDocModal > 0 ? round2(retIslrNuevaBs / tasaDocModal) : 0;
+    const saldoNetoCalculadoUsd = Math.max(0, round2(num(seleccionada?.saldoRestanteUSD) - retIvaNuevaUsd - retIslrNuevaUsd));
+
     useEffect(() => {
         if (!seleccionada || !fechaPago) return;
         sincronizarTasaPagoPorFecha(
             fechaPago,
-            seleccionada.saldoRestanteUSD,
+            saldoNetoCalculadoUsd,
             !montoEditadoManual
         );
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [fechaPago, seleccionada?.id]);
 
-    const abrirPago = (c) => {
+    useEffect(() => {
+        if (!seleccionada || montoEditadoManual) return;
+        if (monedaPago === 'VES') {
+            setMontoPago(round2(saldoNetoCalculadoUsd * tasaActivaModal).toFixed(2));
+        } else {
+            setMontoPago(round2(saldoNetoCalculadoUsd).toFixed(2));
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [saldoNetoCalculadoUsd, tasaActivaModal, monedaPago]);
+
+    const abrirPago = async (c) => {
         setHistorialCuenta(null);
         setSeleccionada(c);
         setMonedaPago('VES');
@@ -221,7 +257,22 @@ export default function CuentasPorPagar() {
         setReferencia('');
         setNotas('');
         setAvisoImportBcv('');
+        setEmitirRetIvaPct(0);
+        setAplicarIslrEnPago(false);
+        setIslrConceptoId('');
+        setIslrBaseBs(num(c.baseImponibleBs) > 0 ? round2(num(c.baseImponibleBs)).toFixed(2) : '');
         cargarBancos();
+        if (!c.retencionIslr) {
+            try {
+                const resIslr = await fetch(`${API_URL}/conceptos-operacionales?empresaId=${empresaId}&tipo=ISLR`, { headers: getAuthHeaders(false) });
+                if (resIslr.ok) {
+                    const dataI = await resIslr.json();
+                    setConceptosIslr(Array.isArray(dataI) ? dataI : (dataI?.$values || []));
+                }
+            } catch {
+                setConceptosIslr([]);
+            }
+        }
     };
 
     const verHistorial = async (c) => {
@@ -284,12 +335,11 @@ export default function CuentasPorPagar() {
 
     const aplicarSaldoTotal = () => {
         if (!seleccionada) return;
-        const saldoUsd = num(seleccionada.saldoRestanteUSD);
         setMontoEditadoManual(false);
         if (monedaPago === 'VES') {
-            setMontoPago(round2(saldoUsd * tasaActivaModal).toFixed(2));
+            setMontoPago(round2(saldoNetoCalculadoUsd * tasaActivaModal).toFixed(2));
         } else {
-            setMontoPago(round2(saldoUsd).toFixed(2));
+            setMontoPago(round2(saldoNetoCalculadoUsd).toFixed(2));
         }
     };
 
@@ -304,11 +354,19 @@ export default function CuentasPorPagar() {
 
     const registrarPago = async (e) => {
         e.preventDefault();
-        if (montoIngresadoNum <= 0) { alert('Indique un monto válido mayor a 0.'); return; }
+        const hayRetencionEnPago = retIvaNuevaBs > 0 || retIslrNuevaBs > 0;
+        if (montoIngresadoNum <= 0 && !(hayRetencionEnPago && saldoNetoCalculadoUsd <= 0.005)) {
+            alert('Indique un monto válido mayor a 0.');
+            return;
+        }
         if (tasaActivaModal <= 0) { alert('La tasa BCV debe ser mayor a 0.'); return; }
-        if (!esMetodoEfectivo) {
+        if (montoIngresadoNum > 0 && !esMetodoEfectivo) {
             if (!cuentaBancariaId) { alert('⚠️ Debe seleccionar el Banco Emisor para métodos electrónicos.'); return; }
             if (!referencia.trim()) { alert('⚠️ El N° de Referencia bancaria es obligatorio para conciliación.'); return; }
+        }
+        if (!seleccionada?.retencionIslr && aplicarIslrEnPago && (!islrConceptoId || baseIslrNum <= 0)) {
+            alert('⚠️ Seleccione el concepto de ISLR e indique una base imponible en Bs. mayor a cero.');
+            return;
         }
         setProcesando(true);
         try {
@@ -318,12 +376,16 @@ export default function CuentasPorPagar() {
                 montoAbonadoBs: pagoEquivBs,
                 montoAbonadoMonedaBase: pagoEquivUsd,
                 fechaPago: `${fechaPago}T12:00:00`,
-                metodoPago,
+                metodoPago: montoIngresadoNum > 0 ? metodoPago : 'Retención Fiscal',
                 referencia: referencia.trim() || null,
                 notas: notas.trim() || `Pago Fact. ${seleccionada.numeroFactura}`,
-                cuentaContableId: esMetodoEfectivo ? (cuentaContableId ? Number(cuentaContableId) : null) : null,
-                cuentaBancariaId: esMetodoEfectivo ? null : Number(cuentaBancariaId),
-                tasaDeCambio: round4(tasaActivaModal)
+                cuentaContableId: (montoIngresadoNum > 0 && esMetodoEfectivo) ? (cuentaContableId ? Number(cuentaContableId) : null) : null,
+                cuentaBancariaId: (montoIngresadoNum > 0 && !esMetodoEfectivo) ? Number(cuentaBancariaId) : null,
+                tasaDeCambio: round4(tasaActivaModal),
+                emitirRetencionIvaPorcentaje: (num(emitirRetIvaPct) > 0 && !seleccionada?.retencionIva) ? num(emitirRetIvaPct) : null,
+                emitirRetencionIslrConceptoId: (aplicarIslrEnPago && islrConceptoId && !seleccionada?.retencionIslr) ? Number(islrConceptoId) : null,
+                emitirRetencionIslrBaseBs: (aplicarIslrEnPago && baseIslrNum > 0 && !seleccionada?.retencionIslr) ? baseIslrNum : null,
+                emitirRetencionIslrPorcentaje: (aplicarIslrEnPago && pctIslrNueva > 0 && !seleccionada?.retencionIslr) ? pctIslrNueva : null
             };
             const res = await fetch(`${API_URL}/Pagos/cxp/abono?empresaId=${empresaId}`, {
                 method: 'POST',
@@ -332,7 +394,11 @@ export default function CuentasPorPagar() {
             });
             const data = await res.json().catch(() => null);
             if (res.ok) {
-                alert(`✅ Pago registrado: ${fmtBs(data?.montoPagadoBs ?? pagoEquivBs)} Bs. (equiv. $${fmt2(data?.montoPagadoUSD ?? pagoEquivUsd)} USD)`);
+                alert(
+                    `✅ Pago registrado: ${fmtBs(data?.montoPagadoBs ?? pagoEquivBs)} Bs. (equiv. $${fmt2(data?.montoPagadoUSD ?? pagoEquivUsd)} USD)` +
+                    (data?.retencionIvaNumero ? `\n🧾 Retención IVA emitida: ${data.retencionIvaNumero}` : '') +
+                    (data?.retencionIslrNumero ? `\n📑 Retención ISLR emitida: ${data.retencionIslrNumero}` : '')
+                );
                 setSeleccionada(null);
                 cargarCuentas();
             } else {
@@ -673,8 +739,31 @@ export default function CuentasPorPagar() {
                                             <small style={{ color: '#64748b', fontFamily: 'monospace' }}>{c.proveedor?.rif || ''}</small>
                                         </td>
                                         <td>
-                                            <strong>{c.numeroFactura || `#${c.compraId}`}</strong><br />
+                                            <span style={{
+                                                fontSize: '0.68rem', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', marginRight: '5px',
+                                                background: c.origenDocumento === 'GASTO' ? '#fef3c7' : '#dcfce7',
+                                                color: c.origenDocumento === 'GASTO' ? '#92400e' : '#166534'
+                                            }}>
+                                                {c.origenDocumento === 'GASTO' ? 'GASTO' : 'FACTURA'}
+                                            </span>
+                                            <strong>{c.numeroFactura || `#${c.compraId || c.gastoId}`}</strong><br />
                                             <small style={{ color: '#64748b', fontFamily: 'monospace' }}>Ctrl: {c.numeroControl || 'N/A'}</small>
+                                            {c.retencionIva && (
+                                                <div style={{ marginTop: '3px', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                                                    <span style={{ background: '#fdf2f8', color: '#be185d', border: '1px solid #fbcfe8', borderRadius: '4px', padding: '1px 5px', fontSize: '0.7rem', fontWeight: 700 }}>
+                                                        Ret. IVA {c.retencionIva.porcentajeRetencion}% ({fmtBs(c.retencionIva.montoRetenidoBs)} Bs.)
+                                                    </span>
+                                                    <button type="button" onClick={() => descargarComprobanteRetencionIvaPdf(c.retencionIva, empresaActiva, { proveedor: c.proveedor, fechaCompra: c.fechaCompra, numeroFactura: c.numeroFactura, numeroControl: c.numeroControl })} title="Descargar PDF Ret. IVA" style={{ background: '#be185d', color: '#fff', border: 'none', borderRadius: '4px', padding: '1px 5px', fontSize: '0.68rem', cursor: 'pointer', fontWeight: 700 }}>📄</button>
+                                                    <button type="button" onClick={() => imprimirComprobanteRetencionIva(c.retencionIva, empresaActiva, { proveedor: c.proveedor, fechaCompra: c.fechaCompra, numeroFactura: c.numeroFactura, numeroControl: c.numeroControl })} title="Imprimir Ret. IVA" style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', padding: '1px 5px', fontSize: '0.68rem', cursor: 'pointer' }}>🖨️</button>
+                                                </div>
+                                            )}
+                                            {c.retencionIslr && (
+                                                <div style={{ marginTop: '2px' }}>
+                                                    <span style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: '4px', padding: '1px 5px', fontSize: '0.7rem', fontWeight: 700 }}>
+                                                        Ret. ISLR {c.retencionIslr.numeroComprobante} ({fmtBs(c.retencionIslr.montoRetenidoBs)} Bs.)
+                                                    </span>
+                                                </div>
+                                            )}
                                         </td>
                                         <td style={{ color: vencida ? '#dc2626' : undefined, fontWeight: vencida ? 'bold' : undefined }}>
                                             {new Date(c.fechaVencimiento).toLocaleDateString('es-VE')}
@@ -742,11 +831,76 @@ export default function CuentasPorPagar() {
 
                         <div style={{ padding: '16px 18px' }}>
                             <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px 12px', marginBottom: '12px' }}>
-                                <div style={{ fontWeight: 700, color: '#0f172a' }}>{seleccionada.proveedor?.razonsocial} · Fact. {seleccionada.numeroFactura}</div>
+                                <div style={{ fontWeight: 700, color: '#0f172a' }}>{seleccionada.proveedor?.razonsocial} · {seleccionada.origenDocumento === 'GASTO' ? 'Gasto' : 'Fact.'} {seleccionada.numeroFactura}</div>
                                 <div style={{ fontSize: '0.84rem', marginTop: '4px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
-                                    <span>Saldo pendiente en Bs.: <strong style={{ color: '#dc2626', fontSize: '0.96rem' }}>{fmtBs(num(seleccionada.saldoRestanteUSD) * tasaActivaModal)} Bs.</strong></span>
-                                    <span style={{ color: '#0f766e' }}>Equiv.: <strong>${fmt2(seleccionada.saldoRestanteUSD)} USD</strong></span>
+                                    <span>Saldo neto pendiente en Bs.: <strong style={{ color: '#dc2626', fontSize: '0.96rem' }}>{fmtBs(saldoNetoCalculadoUsd * tasaActivaModal)} Bs.</strong></span>
+                                    <span style={{ color: '#0f766e' }}>Equiv.: <strong>${fmt2(saldoNetoCalculadoUsd)} USD</strong></span>
                                 </div>
+                            </div>
+
+                            {/* Estado de Retenciones IVA (SPE) & ISLR (Universal) */}
+                            <div style={{ display: 'grid', gap: '8px', marginBottom: '12px' }}>
+                                {seleccionada.retencionIva ? (
+                                    <div style={{ background: '#fdf2f8', border: '1px solid #f472b6', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem', color: '#831843', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                                        <div>
+                                            🔒 <strong>Retención IVA ya emitida ({seleccionada.retencionIva.porcentajeRetencion}%):</strong> Nº {seleccionada.retencionIva.numeroComprobante} · <strong>{fmtBs(seleccionada.retencionIva.montoRetenidoBs)} Bs.</strong> (no retener dos veces)
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '4px' }}>
+                                            <button type="button" onClick={() => descargarComprobanteRetencionIvaPdf(seleccionada.retencionIva, empresaActiva, { proveedor: seleccionada.proveedor, fechaCompra: seleccionada.fechaCompra, numeroFactura: seleccionada.numeroFactura, numeroControl: seleccionada.numeroControl })} style={{ background: '#be185d', color: '#fff', border: 'none', borderRadius: '4px', padding: '3px 7px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>📄 PDF</button>
+                                            <button type="button" onClick={() => imprimirComprobanteRetencionIva(seleccionada.retencionIva, empresaActiva, { proveedor: seleccionada.proveedor, fechaCompra: seleccionada.fechaCompra, numeroFactura: seleccionada.numeroFactura, numeroControl: seleccionada.numeroControl })} style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', padding: '3px 7px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>🖨️</button>
+                                        </div>
+                                    </div>
+                                ) : esContribuyenteEspecial && ivaDocBsModal > 0 ? (
+                                    <div style={{ background: '#fff1f2', border: '1px solid #fda4af', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                            <label style={{ fontWeight: 700, color: '#9f1239' }}>Aplicar Retención IVA (IVA Doc: {fmtBs(ivaDocBsModal)} Bs.):</label>
+                                            <select value={emitirRetIvaPct} onChange={(e) => { setMontoEditadoManual(false); setEmitirRetIvaPct(Number(e.target.value)); }} style={{ padding: '4px 8px', borderRadius: '5px', border: '1px solid #fb7185', fontWeight: 700 }}>
+                                                <option value={0}>0% — No retener ahora</option>
+                                                <option value={75}>75% — Emitir y descontar</option>
+                                                <option value={100}>100% — Emitir y descontar</option>
+                                            </select>
+                                        </div>
+                                        {retIvaNuevaBs > 0 && (
+                                            <div style={{ marginTop: '4px', color: '#9f1239', fontWeight: 700 }}>
+                                                Descuento Ret. IVA: -{fmtBs(retIvaNuevaBs)} Bs. (-${fmt2(retIvaNuevaUsd)} USD)
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : null}
+
+                                {seleccionada.retencionIslr ? (
+                                    <div style={{ background: '#eff6ff', border: '1px solid #60a5fa', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem', color: '#1e3a8a' }}>
+                                        🔒 <strong>Retención ISLR emitida:</strong> Nº {seleccionada.retencionIslr.numeroComprobante} (Cód. {seleccionada.retencionIslr.codigoConcepto || '—'} · {num(seleccionada.retencionIslr.porcentajeRetencion)}%) = <strong>{fmtBs(seleccionada.retencionIslr.montoRetenidoBs)} Bs.</strong>
+                                    </div>
+                                ) : (
+                                    <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem' }}>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontWeight: 700, color: '#1e40af' }}>
+                                            <input type="checkbox" checked={aplicarIslrEnPago} onChange={(e) => { setMontoEditadoManual(false); setAplicarIslrEnPago(e.target.checked); }} />
+                                            📑 Aplicar Retención de ISLR en este pago (Decreto 1.808 — todas las empresas)
+                                        </label>
+                                        {aplicarIslrEnPago && (
+                                            <div style={{ display: 'grid', gap: '6px', marginTop: '8px' }}>
+                                                <select value={islrConceptoId} onChange={(e) => { setMontoEditadoManual(false); setIslrConceptoId(e.target.value); }} style={{ padding: '5px 8px', borderRadius: '5px', border: '1px solid #93c5fd', fontSize: '0.78rem' }}>
+                                                    <option value="">Seleccione concepto ISLR…</option>
+                                                    {conceptosIslr.map(ci => (
+                                                        <option key={ci.id} value={ci.id}>
+                                                            [{ci.codigoSeniat}] {ci.nombreConcepto} ({ci.porcentajeRetencion}%{ci.aplicaSustraendo ? ` · Sustr. ${fmtBs(ci.montoSustraendoBs)}` : ''})
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', alignItems: 'center' }}>
+                                                    <div>
+                                                        <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#475569' }}>Base imponible (Bs.):</label>
+                                                        <input type="number" step="0.01" min="0.01" value={islrBaseBs} onChange={(e) => { setMontoEditadoManual(false); setIslrBaseBs(e.target.value); }} style={{ width: '100%', padding: '5px', borderRadius: '5px', border: '1px solid #93c5fd', boxSizing: 'border-box' }} />
+                                                    </div>
+                                                    <div style={{ color: '#1e3a8a', fontWeight: 700, paddingTop: '12px' }}>
+                                                        ISLR a retener: -{fmtBs(retIslrNuevaBs)} Bs. (-${fmt2(retIslrNuevaUsd)})
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                             </div>
 
                             <form onSubmit={registrarPago} style={{ display: 'grid', gap: '12px' }}>
@@ -845,10 +999,10 @@ export default function CuentasPorPagar() {
                                     <input
                                         type="number"
                                         step="0.01"
-                                        min="0.01"
+                                        min="0"
                                         value={montoPago}
                                         onChange={(e) => { setMontoEditadoManual(true); setMontoPago(e.target.value); }}
-                                        required
+                                        required={!(retIvaNuevaBs > 0 || retIslrNuevaBs > 0)}
                                         style={{ width: '100%', padding: '9px', fontWeight: 800, fontSize: '1.02rem', border: '2px solid #2563eb', borderRadius: '6px', boxSizing: 'border-box' }}
                                     />
                                     <div style={{ marginTop: '6px', padding: '7px 10px', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px', fontSize: '0.82rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>

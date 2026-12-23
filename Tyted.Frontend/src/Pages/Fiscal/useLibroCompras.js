@@ -66,10 +66,12 @@ export function useLibroCompras() {
     }
   }, [empresaId, fechaInicio, fechaFin]);
 
-  // Retención vigente por factura (una sola por compra) y total retenido.
+  // Retención vigente por documento (compra o gasto fiscal) y total retenido.
   // Monto en Bolívares (Bs.) congelado por el backend (montoRetenidoBs).
-  const retencionPorCompra = new Map(retenciones.map((r) => [Number(r.compraId), r]));
-  const totalRetenido = retenciones.reduce((s, r) => s + Number(r.montoRetenidoBs ?? r.montoRetenido ?? 0), 0);
+  const retencionesIvaVigentes = retenciones.filter((r) => (r.estado || 'Emitida') === 'Emitida');
+  const retencionPorCompra = new Map(retencionesIvaVigentes.filter((r) => r.compraId).map((r) => [Number(r.compraId), r]));
+  const retencionPorGasto = new Map(retencionesIvaVigentes.filter((r) => r.gastoId).map((r) => [Number(r.gastoId), r]));
+  const totalRetenido = retencionesIvaVigentes.reduce((s, r) => s + Number(r.montoRetenidoBs ?? r.montoRetenido ?? 0), 0);
 
   // Retención de ISLR VIGENTE por compra y por gasto (una sola por documento).
   // Sólo cuentan las retenciones con Estado = Emitida: las anuladas quedan en
@@ -202,7 +204,7 @@ export function useLibroCompras() {
     empresaId, fechaInicio, fechaFin,
     compras, gastos, retenciones, retencionesIslr, cargando,
     cargarCompras,
-    retencionPorCompra, totalRetenido,
+    retencionPorCompra, retencionPorGasto, totalRetenido,
     retencionIslrPorCompra, retencionIslrPorGasto, totalIslrRetenido,
     totales, documentosCombinados
   };

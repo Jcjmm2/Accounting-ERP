@@ -464,7 +464,7 @@ export const desgloseGasto = (g) => {
 // fusionan en UNA sola lista ordenada por fecha, y el resumen de Créditos
 // Fiscales (Forma 30) incluye el IVA de facturas Y gastos.
 // ---------------------------------------------------------------------------
-export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gastos = [], retencionPorCompra }) => {
+export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gastos = [], retencionPorCompra, retencionPorGasto }) => {
   const columnas = [
     'N° Op', 'Fecha Doc.', 'Nº R.I.F.', 'Proveedor', 'Tipo', 'Comp Ret', 'Fecha Ret',
     'N° Factura', 'N° Control', 'N° N/D', 'N° N/C', 'Trans.', 'Afectada',
@@ -571,11 +571,17 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
     // fiscal del período (su cuenta contable se usa en el asiento, no en el
     // libro de la ley del IVA).
     const d = desgloseGasto(g);
+    const retencion = typeof retencionPorGasto?.get === 'function'
+      ? retencionPorGasto.get(Number(g.id))
+      : null;
+    const montoRet = retencion ? Number(retencion.montoRetenidoBs ?? retencion.montoRetenido ?? 0) : 0;
+
     sumTotal += d.total;
     sumExento += d.exento;
     sumB16 += d.base16; sumI16 += d.iva16;
     sumB31 += d.base31; sumI31 += d.iva31;
     sumB8 += d.base8; sumI8 += d.iva8;
+    sumRet += montoRet;
 
     filasRaw.push({
       fecha: g.fecha,
@@ -583,7 +589,9 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
         formatearFechaLibro(g.fecha),
         g.proveedor?.rif || 'S/RIF',
         `${g.proveedor?.razonsocial || '— CAJA —'}${g.isAnulada ? ' (ANULADA)' : ''}`,
-        '01', '', '',
+        '01',
+        retencion ? retencion.numeroComprobante : '',
+        retencion?.fechaRetencion ? formatearFechaLibro(retencion.fechaRetencion) : '',
         // Datos fiscales del documento soporte del gasto (obligatorios desde
         // el alta; fallback al concepto/S— para gastos antiguos sin captura).
         g.numeroFactura || g.concepto || 'GASTO',
@@ -592,7 +600,7 @@ export const estructuraLibroCompras = ({ empresa, periodo, totales, compras, gas
         fmtMoneda(d.total), fmtMoneda(d.exento),
         fmtMoneda(d.base16 + d.base31), d.base31 > 0 ? (d.base16 > 0 ? '16% / 31%' : '31%') : '16%', fmtMoneda(d.iva16 + d.iva31),
         fmtMoneda(d.base8), '8%', fmtMoneda(d.iva8),
-        fmtMoneda(0)
+        fmtMoneda(montoRet)
       ]
     });
   });

@@ -62,6 +62,7 @@ const GRUPOS_MENU = [
     titulo: 'COMPRAS',
     items: [
       { id: 'compras', icono: '🧾', label: 'Compras / Notas' },
+      { id: 'gastos-servicios', icono: '💸', label: 'Gastos y Servicios' },
       { id: 'cxp', icono: '💳', label: 'Cuentas por Pagar' },
       { id: 'proveedores', icono: '🤝', label: 'Proveedores' },
     ],
@@ -113,7 +114,7 @@ const MODULOS_POR_PERFIL = {
   ERP_CLINICA: [
     'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'cashea', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
     'productos', 'categorias', 'inventario',
-    'compras', 'cxp', 'proveedores',
+    'compras', 'gastos-servicios', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
@@ -121,7 +122,7 @@ const MODULOS_POR_PERFIL = {
   ERP_COMERCIAL: [
     'dashboard', 'pos', 'cashea', 'cxc', 'clientes', 'pedidos',
     'productos', 'categorias', 'inventario',
-    'compras', 'cxp', 'proveedores',
+    'compras', 'gastos-servicios', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
@@ -138,7 +139,7 @@ const VISTAS_POR_ROL = {
   // Contador externo o interno: auditoría contable-fiscal; en ERP_CLINICA sólo
   // lectura sobre operativos (dashboard, cxc, inventario, compras).
   Contador: [
-    'dashboard', 'cxc', 'honorarios-medicos', 'cashea', 'clientes', 'inventario', 'compras', 'cxp', 'proveedores',
+    'dashboard', 'cxc', 'honorarios-medicos', 'cashea', 'clientes', 'inventario', 'compras', 'gastos-servicios', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa'
@@ -148,7 +149,7 @@ const VISTAS_POR_ROL = {
   AdminEmpresa: [
     'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'cashea', 'pos', 'cxc', 'clientes',
     'productos', 'categorias', 'inventario',
-    'compras', 'cxp', 'proveedores',
+    'compras', 'gastos-servicios', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
     'reportes', 'tasa', 'usuarios', 'config'
@@ -343,7 +344,8 @@ function App() {
       case 'config': return <ConfiguracionEmpresa />;
       case 'clientes': return <Clientes />;
       case 'ventas-fiscal': return <RegistroVentasFiscal />;
-      case 'compras-fiscal': return <RegistroComprasFiscal />;
+      case 'compras-fiscal': return <RegistroComprasFiscal key="compras-fiscal" modoInicialAlta="GASTO" />;
+      case 'gastos-servicios': return <RegistroComprasFiscal key="gastos-servicios" modoInicialAlta="GASTO" abrirFormularioAlEntrar={true} />;
       case 'forma30': return <ReporteForma30 />;
       case 'conceptos-fiscal': return <ConceptosOperacionales />;
       case 'declaraciones-seniat': return <DeclaracionesSeniat />;

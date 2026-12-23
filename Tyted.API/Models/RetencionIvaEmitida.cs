@@ -18,11 +18,17 @@ namespace Tyted.API.Models
         /// <summary>Empresa (contribuyente) emisora de la retención.</summary>
         public int EmpresaId { get; set; } = 1;
 
-        /// <summary>Factura de compra a la que se aplica la retención.</summary>
+        /// <summary>Factura de compra a la que se aplica la retención (exclusivo con GastoId).</summary>
         public int? CompraId { get; set; }
 
         [ForeignKey(nameof(CompraId))]
         public Compra? Compra { get; set; }
+
+        /// <summary>Gasto fiscal al que se aplica la retención (exclusivo con CompraId).</summary>
+        public int? GastoId { get; set; }
+
+        [ForeignKey(nameof(GastoId))]
+        public Gasto? Gasto { get; set; }
 
         public DateTime FechaRetencion { get; set; }
 
@@ -92,5 +98,13 @@ namespace Tyted.API.Models
         /// <summary>Emitida | Anulada.</summary>
         [Required, StringLength(20)]
         public string Estado { get; set; } = "Emitida";
+
+        /// <summary>Comprobante de REVERSO generado al anular la retención/documento (auditoría contable).</summary>
+        public int? AsientoReversoId { get; set; }
+
+        public DateTime? FechaAnulacion { get; set; }
+
+        [StringLength(300)]
+        public string? MotivoAnulacion { get; set; }
     }
 }

@@ -25,5 +25,11 @@ namespace Tyted.API.DTOs
         public string? MonedaPago { get; set; }
         public decimal? MontoAbonadoBs { get; set; }
         public DateTime? FechaPago { get; set; }
+
+        // --- Emisión opcional en el acto del pago en CxP ---
+        public int? EmitirRetencionIvaPorcentaje { get; set; }
+        public int? EmitirRetencionIslrConceptoId { get; set; }
+        public decimal? EmitirRetencionIslrBaseBs { get; set; }
+        public decimal? EmitirRetencionIslrPorcentaje { get; set; }
     }
 }

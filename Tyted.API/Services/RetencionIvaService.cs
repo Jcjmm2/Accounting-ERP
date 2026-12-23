@@ -23,14 +23,28 @@ public class RetencionIvaService
         _motor = motor;
     }
 
-    /// <summary>Retención por Id con seguimiento (para contabilizar).</summary>
+    public static bool EsContribuyenteEspecial(string? tipoContribuyente) =>
+        !string.IsNullOrWhiteSpace(tipoContribuyente)
+        && tipoContribuyente.Contains("Especial", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Retención por Id con seguimiento.</summary>
     public async Task<RetencionIvaEmitida?> GetPorIdAsync(int id)
-        => await _context.RetencionesIvaEmitidas.FirstOrDefaultAsync(r => r.Id == id);
+        => await _context.RetencionesIvaEmitidas
+            .Include(r => r.Compra)
+            .Include(r => r.Gasto)
+            .FirstOrDefaultAsync(r => r.Id == id);
 
     /// <summary>Listado filtrado por empresa y rango del periodo contable activo.</summary>
-    public async Task<List<RetencionIvaEmitida>> GetListAsync(int? empresaId = null, DateTime? fechaInicio = null, DateTime? fechaFin = null)
+    public async Task<List<RetencionIvaEmitida>> GetListAsync(int? empresaId = null, DateTime? fechaInicio = null, DateTime? fechaFin = null, bool incluirAnuladas = false)
     {
-        var query = _context.RetencionesIvaEmitidas.AsNoTracking().AsQueryable();
+        var query = _context.RetencionesIvaEmitidas
+            .AsNoTracking()
+            .Include(r => r.Compra)
+            .Include(r => r.Gasto)
+            .AsQueryable();
+
+        if (!incluirAnuladas)
+            query = query.Where(r => r.Estado != "Anulada");
 
         if (empresaId.HasValue)
             query = query.Where(r => r.EmpresaId == empresaId.Value);
@@ -49,82 +63,155 @@ public class RetencionIvaService
     }
 
     /// <summary>
-    /// Emite el comprobante de retención del IVA de una factura de compra.
-    /// Valida: empresa activa, compra no anulada, porcentaje 75/100, IVA &gt; 0
-    /// y que la factura no tenga ya una retención vigente.
+    /// Emite el comprobante de retención del IVA de una factura de compra (compatibilidad).
     /// </summary>
-    public async Task<RetencionIvaEmitida> EmitirAsync(int compraId, int empresaId, int porcentaje)
+    public Task<RetencionIvaEmitida> EmitirAsync(int compraId, int empresaId, int porcentaje)
+        => EmitirSobreDocumentoAsync(empresaId, porcentaje, compraId: compraId, gastoId: null,
+            contabilizarCausacion: false, actualizarCxpSiPendiente: false);
+
+    /// <summary>
+    /// Emite el comprobante de retención del IVA sobre Compra o Gasto fiscal (excluyentes).
+    /// Valida Contribuyente Especial, IVA > 0, período abierto y unicidad por documento.
+    /// Si contabilizarCausacion = true (p. ej. emisión posterior sobre documento ya contabilizado),
+    /// genera el asiento contable y descuenta la CxP pendiente si corresponde.
+    /// </summary>
+    public async Task<RetencionIvaEmitida> EmitirSobreDocumentoAsync(
+        int empresaId,
+        int porcentaje,
+        int? compraId = null,
+        int? gastoId = null,
+        bool contabilizarCausacion = false,
+        int usuarioId = 1,
+        bool actualizarCxpSiPendiente = true)
     {
         if (porcentaje != 75 && porcentaje != 100)
             throw new InvalidOperationException("El porcentaje de retención de IVA debe ser 75 o 100.");
+        if (compraId.HasValue && gastoId.HasValue)
+            throw new InvalidOperationException("La retención de IVA no puede asociarse simultáneamente a una compra y un gasto.");
+        if (!compraId.HasValue && !gastoId.HasValue)
+            throw new InvalidOperationException("Indique compraId o gastoId para emitir la retención de IVA.");
 
-        var compra = await _context.Compras
+        var empresa = await _context.Empresa
             .AsNoTracking()
-            .Include(c => c.Proveedor)
-            .FirstOrDefaultAsync(c => c.Id == compraId)
-            ?? throw new InvalidOperationException("La compra no existe.");
+            .FirstOrDefaultAsync(e => e.Id == empresaId);
+        if (empresa != null && !EsContribuyenteEspecial(empresa.TipoContribuyente))
+            throw new InvalidOperationException(
+                "Solo las empresas configuradas como Contribuyente Especial pueden emitir comprobantes de retención de IVA.");
 
-        if (compra.EmpresaId != empresaId)
-            throw new InvalidOperationException("La compra no pertenece a la empresa activa.");
+        Compra? compra = null;
+        Gasto? gasto = null;
+        decimal ivaBase = 0m, ivaBs = 0m, montoFacturaBase = 0m, baseImponibleBase = 0m, montoFacturaBs = 0m, baseImponibleBs = 0m, tasaDoc = 1m;
+        DateTime fecha;
+        string rifProv, nombreProv, numFactura;
+        string? numControl;
+        bool esCredito = false;
+        int? cuentaCajaBancoId = null;
+        int? periodoFiscalId = null;
+        bool docContabilizado = false;
 
-        if (compra.IsAnulada)
-            throw new InvalidOperationException("No se emiten comprobantes de retención sobre compras anuladas.");
+        if (compraId.HasValue)
+        {
+            compra = await _context.Compras
+                .AsNoTracking()
+                .Include(c => c.Proveedor)
+                .FirstOrDefaultAsync(c => c.Id == compraId.Value)
+                ?? throw new InvalidOperationException("La compra no existe.");
+            if (compra.EmpresaId != empresaId)
+                throw new InvalidOperationException("La compra no pertenece a la empresa activa.");
+            if (compra.IsAnulada)
+                throw new InvalidOperationException("No se emiten comprobantes de retención sobre compras anuladas.");
 
-        var yaExiste = await _context.RetencionesIvaEmitidas
-            .AnyAsync(r => r.CompraId == compraId && r.Estado == "Emitida");
-        if (yaExiste)
-            throw new InvalidOperationException("La compra ya tiene un comprobante de retención de IVA emitido (una sola retención vigente por factura).");
+            var yaExiste = await _context.RetencionesIvaEmitidas
+                .AnyAsync(r => r.CompraId == compraId.Value && r.Estado == "Emitida");
+            if (yaExiste)
+                throw new InvalidOperationException("La compra ya tiene un comprobante de retención de IVA emitido (una sola retención vigente por factura).");
 
-        var iva = compra.IvaMonedaBase;
+            tasaDoc = compra.TasaDeCambio > 0 ? compra.TasaDeCambio : 1m;
+            ivaBase = compra.IvaMonedaBase;
+            ivaBs = compra.IvaMonedaExt > 0m ? compra.IvaMonedaExt : Math.Round(ivaBase * tasaDoc, 4, MidpointRounding.AwayFromZero);
+            montoFacturaBase = compra.TotalMonedaBase;
+            baseImponibleBase = compra.SubtotalMonedaBase;
+            montoFacturaBs = compra.TotalMonedaExt > 0m ? compra.TotalMonedaExt : Math.Round(compra.TotalMonedaBase * tasaDoc, 4, MidpointRounding.AwayFromZero);
+            baseImponibleBs = compra.SubtotalMonedaExt > 0m ? compra.SubtotalMonedaExt : Math.Round(compra.SubtotalMonedaBase * tasaDoc, 4, MidpointRounding.AwayFromZero);
+            fecha = compra.FechaCompra == default ? DateTime.Now : compra.FechaCompra;
+            rifProv = compra.Proveedor?.RIF ?? string.Empty;
+            nombreProv = compra.Proveedor?.Razonsocial ?? string.Empty;
+            numFactura = compra.NumeroFactura ?? string.Empty;
+            numControl = compra.NumeroControl;
+            esCredito = compra.EsCredito;
+            cuentaCajaBancoId = compra.CuentaCajaBancoId;
+            periodoFiscalId = compra.PeriodoFiscalId;
+            docContabilizado = compra.AsientoContableId.HasValue;
+        }
+        else
+        {
+            gasto = await _context.Gastos
+                .AsNoTracking()
+                .Include(g => g.Proveedor)
+                .FirstOrDefaultAsync(g => g.Id == gastoId!.Value)
+                ?? throw new InvalidOperationException("El gasto no existe.");
+            if (gasto.EmpresaId != empresaId)
+                throw new InvalidOperationException("El gasto no pertenece a la empresa activa.");
+            if (gasto.IsAnulada)
+                throw new InvalidOperationException("No se emiten comprobantes de retención sobre gastos anulados.");
+            if (string.IsNullOrWhiteSpace(gasto.Proveedor?.RIF))
+                throw new InvalidOperationException("El gasto requiere un proveedor con RIF para emitir retención de IVA.");
 
-        // INMUTABILIDAD FISCAL: el monto retenido se deriva SIEMPRE del IVA en
-        // Bolívares congelado de la factura (IvaMonedaExt), nunca del IVA en USD
-        // multiplicado por la tasa del día. Fallback para compras antiguas sin
-        // backfill (IvaMonedaExt = 0): reconstruye Bs. con la tasa de la factura.
-        var tasaFactura = compra.TasaDeCambio > 0 ? compra.TasaDeCambio : 1m;
-        var ivaBs = compra.IvaMonedaExt > 0m
-            ? compra.IvaMonedaExt
-            : Math.Round(iva * tasaFactura, 4, MidpointRounding.AwayFromZero);
+            var yaExiste = await _context.RetencionesIvaEmitidas
+                .AnyAsync(r => r.GastoId == gastoId!.Value && r.Estado == "Emitida");
+            if (yaExiste)
+                throw new InvalidOperationException("El gasto ya tiene un comprobante de retención de IVA emitido (una sola retención vigente por documento).");
 
-        if (iva <= 0m && ivaBs <= 0m)
+            tasaDoc = gasto.TasaDeCambio > 0 ? gasto.TasaDeCambio : 1m;
+            ivaBs = gasto.IvaMonedaExt;
+            ivaBase = tasaDoc > 0 ? Math.Round(ivaBs / tasaDoc, 4, MidpointRounding.AwayFromZero) : ivaBs;
+            baseImponibleBs = gasto.MontoMonedaExt > 0m ? gasto.MontoMonedaExt : Math.Round(gasto.Monto * tasaDoc, 4, MidpointRounding.AwayFromZero);
+            montoFacturaBs = gasto.TotalMonedaExt > 0m ? gasto.TotalMonedaExt : Math.Round(baseImponibleBs + ivaBs, 2, MidpointRounding.AwayFromZero);
+            baseImponibleBase = gasto.Monto > 0m ? gasto.Monto : Math.Round(baseImponibleBs / tasaDoc, 2, MidpointRounding.AwayFromZero);
+            montoFacturaBase = Math.Round(montoFacturaBs / tasaDoc, 2, MidpointRounding.AwayFromZero);
+            fecha = gasto.Fecha == default ? DateTime.Now : gasto.Fecha;
+            rifProv = gasto.Proveedor.RIF;
+            nombreProv = gasto.Proveedor.Razonsocial;
+            numFactura = gasto.NumeroFactura ?? string.Empty;
+            numControl = gasto.NumeroControl;
+            esCredito = gasto.EsCredito;
+            cuentaCajaBancoId = gasto.CuentaCajaBancoId;
+            periodoFiscalId = gasto.PeriodoFiscalId;
+            docContabilizado = gasto.AsientoContableId.HasValue;
+        }
+
+        if (ivaBase <= 0m && ivaBs <= 0m)
             throw new InvalidOperationException("La factura no tiene IVA: no hay retención que emitir.");
 
         var montoRetenidoBs = Math.Round(ivaBs * porcentaje / 100m, 2, MidpointRounding.AwayFromZero);
+        var montoRetenidoUsd = (ivaBase > 0m && Math.Abs(tasaDoc - 1m) <= 0.0001m)
+            ? Math.Round(ivaBase * porcentaje / 100m, 2, MidpointRounding.AwayFromZero)
+            : (tasaDoc > 0m ? Math.Round(montoRetenidoBs / tasaDoc, 2, MidpointRounding.AwayFromZero) : 0m);
 
-        // FECHA DE LA RETENCIÓN = FECHA DE LA FACTURA ORIGEN (regla «fecha ∈
-        // periodo»): el comprobante SENIAT AAAAMM y su asiento (contado) o el
-        // filtro de la relación de retenciones afectan al periodo del documento,
-        // no al día de la emisión.
-        var fecha = compra.FechaCompra;
-        if (fecha == default) fecha = DateTime.Now;
-
-        // Integridad contable: la retención sólo puede nacer dentro de un
-        // periodo ABIERTO de la empresa que contenga la fecha de la factura.
-        await _context.ValidarPeriodoAbiertoParaDocumentoAsync(empresaId, fecha, "la retención de IVA");
+        // Integridad contable: la retención sólo puede nacer dentro de un periodo ABIERTO.
+        if (periodoFiscalId.HasValue)
+            await _context.ResolverPeriodoImputacionAsync(empresaId, periodoFiscalId, fecha, "la retención de IVA");
+        else
+            await _context.ValidarPeriodoAbiertoParaDocumentoAsync(empresaId, fecha, "la retención de IVA");
 
         var retencion = new RetencionIvaEmitida
         {
             EmpresaId = empresaId,
-            CompraId = compra.Id,
+            CompraId = compra?.Id,
+            GastoId = gasto?.Id,
             FechaRetencion = fecha,
             NumeroComprobante = await GenerarNumeroComprobanteAsync(empresaId, fecha),
-            ProveedorRif = compra.Proveedor?.RIF ?? string.Empty,
-            ProveedorNombre = compra.Proveedor?.Razonsocial ?? string.Empty,
-            NumeroFactura = compra.NumeroFactura ?? string.Empty,
-            NumeroControl = compra.NumeroControl,
-            // Montos en moneda base (USD) — referencia histórica
-            MontoFactura = compra.TotalMonedaBase,
-            BaseImponible = compra.SubtotalMonedaBase,
-            IvaCalculado = iva,
+            ProveedorRif = rifProv,
+            ProveedorNombre = nombreProv,
+            NumeroFactura = numFactura,
+            NumeroControl = numControl,
+            MontoFactura = montoFacturaBase,
+            BaseImponible = baseImponibleBase,
+            IvaCalculado = ivaBase,
             PorcentajeRetencion = porcentaje,
-            MontoRetenido = Math.Round(iva * porcentaje / 100m, 2),
-            // Montos congelados en Bolívares (Bs.) — valor legal SENIAT
-            MontoFacturaBs = compra.TotalMonedaExt > 0m
-                ? compra.TotalMonedaExt
-                : Math.Round(compra.TotalMonedaBase * tasaFactura, 4, MidpointRounding.AwayFromZero),
-            BaseImponibleBs = compra.SubtotalMonedaExt > 0m
-                ? compra.SubtotalMonedaExt
-                : Math.Round(compra.SubtotalMonedaBase * tasaFactura, 4, MidpointRounding.AwayFromZero),
+            MontoRetenido = montoRetenidoUsd,
+            MontoFacturaBs = montoFacturaBs,
+            BaseImponibleBs = baseImponibleBs,
             IvaCalculadoBs = ivaBs,
             MontoRetenidoBs = montoRetenidoBs,
             Estado = "Emitida"
@@ -132,15 +219,42 @@ public class RetencionIvaService
 
         _context.RetencionesIvaEmitidas.Add(retencion);
         await _context.SaveChangesAsync();
+
+        if (contabilizarCausacion && docContabilizado)
+        {
+            var rAsiento = await _motor.GenerarAsientoRetencionIvaCausacionAsync(
+                retencion, esCredito, cuentaCajaBancoId, periodoFiscalId, usuarioId);
+            if (!rAsiento.Generada)
+                throw new InvalidOperationException(rAsiento.Advertencia ?? rAsiento.Mensaje);
+
+            if (esCredito && actualizarCxpSiPendiente)
+            {
+                var cxp = await _context.CuentasPorPagar
+                    .FirstOrDefaultAsync(c => c.EmpresaId == empresaId
+                        && c.Estado != "Anulada"
+                        && ((compra != null && c.CompraId == compra.Id) || (gasto != null && c.GastoId == gasto.Id)));
+                if (cxp != null && cxp.SaldoPendienteUSD > 0.005m)
+                {
+                    if (cxp.MontoBrutoFacturaUSD <= 0m)
+                        cxp.MontoBrutoFacturaUSD = cxp.MontoTotalUSD;
+                    cxp.MontoRetencionIvaUSD = Math.Round(cxp.MontoRetencionIvaUSD + montoRetenidoUsd, 4, MidpointRounding.AwayFromZero);
+                    cxp.SaldoPendienteUSD = Math.Max(0m, Math.Round(cxp.SaldoPendienteUSD - montoRetenidoUsd, 2, MidpointRounding.AwayFromZero));
+                    cxp.MontoTotalUSD = Math.Max(0m, Math.Round(cxp.MontoTotalUSD - montoRetenidoUsd, 2, MidpointRounding.AwayFromZero));
+                    if (cxp.SaldoPendienteUSD <= 0.005m)
+                    {
+                        cxp.SaldoPendienteUSD = 0m;
+                        cxp.Estado = "Pagada";
+                    }
+                    await _context.SaveChangesAsync();
+                }
+            }
+        }
+
         return retencion;
     }
 
     /// <summary>
-    /// Contabiliza la retención de IVA emitida sobre una factura de CONTADO
-    /// (Debe Caja | Haber IVA Retenido por Entregar) con el motor de asientos
-    /// automáticos. En compras a CRÉDITO el asiento se genera al registrar el
-    /// PAGO (endpoint Compras/{id}/registrar-pago); aquí se rechaza con
-    /// mensaje claro. Idempotente: si ya tiene comprobante no se duplica.
+    /// Contabiliza la retención de IVA emitida sobre un documento de CONTADO.
     /// </summary>
     public async Task<MotorAsientosResponse> ContabilizarAsync(int retencionId, int usuarioId = 1)
     {
@@ -151,18 +265,80 @@ public class RetencionIvaService
         if (retencion.Estado == "Anulada")
             throw new InvalidOperationException("La retención de IVA está anulada: no se contabiliza.");
 
-        if (!retencion.CompraId.HasValue)
-            throw new InvalidOperationException("La retención de IVA no tiene factura de compra origen.");
+        if (retencion.CompraId.HasValue)
+        {
+            var compra = await _context.Compras
+                .FirstOrDefaultAsync(c => c.Id == retencion.CompraId.Value)
+                ?? throw new InvalidOperationException("La factura de compra origen de la retención no existe.");
 
-        var compra = await _context.Compras
-            .FirstOrDefaultAsync(c => c.Id == retencion.CompraId.Value)
-            ?? throw new InvalidOperationException("La factura de compra origen de la retención no existe.");
+            if (compra.EsCredito)
+                throw new InvalidOperationException(
+                    "La factura es a CRÉDITO: el asiento de la retención de IVA se genera al registrar el PAGO (💵 Registrar pago en el Libro de Compras).");
 
-        if (compra.EsCredito)
-            throw new InvalidOperationException(
-                "La factura es a CRÉDITO: el asiento de la retención de IVA se genera al registrar el PAGO (💵 Registrar pago en el Libro de Compras).");
+            return await _motor.GenerarAsientoRetencionIvaContadoAsync(compra, retencion, usuarioId);
+        }
 
-        return await _motor.GenerarAsientoRetencionIvaContadoAsync(compra, retencion, usuarioId);
+        if (retencion.GastoId.HasValue)
+        {
+            var gasto = await _context.Gastos
+                .FirstOrDefaultAsync(g => g.Id == retencion.GastoId.Value)
+                ?? throw new InvalidOperationException("El gasto origen de la retención no existe.");
+
+            if (gasto.EsCredito)
+                throw new InvalidOperationException("El gasto es a CRÉDITO: contabilice la retención como causación o al registrar el pago en CxP.");
+            if (!gasto.AsientoContableId.HasValue)
+                throw new InvalidOperationException("El gasto aún no tiene comprobante contable.");
+
+            return await _motor.GenerarAsientoRetencionIvaCausacionAsync(
+                retencion, esCredito: false, gasto.CuentaCajaBancoId, gasto.PeriodoFiscalId, usuarioId);
+        }
+
+        throw new InvalidOperationException("La retención de IVA no tiene factura de compra ni gasto origen.");
+    }
+
+    /// <summary>
+    /// Anula de forma coordinada la retención de IVA vigente (bloquea si el período contable está cerrado)
+    /// y genera su asiento de reverso si ya estaba contabilizada de manera independiente.
+    /// </summary>
+    public async Task<RetencionIvaEmitida?> AnularPorDocumentoAsync(
+        int empresaId,
+        int? compraId,
+        int? gastoId,
+        string? motivo,
+        int usuarioId = 1,
+        bool generarReversoSiContabilizada = true)
+    {
+        var retencion = await _context.RetencionesIvaEmitidas
+            .FirstOrDefaultAsync(r => r.EmpresaId == empresaId
+                && r.Estado == "Emitida"
+                && ((compraId.HasValue && r.CompraId == compraId.Value)
+                    || (gastoId.HasValue && r.GastoId == gastoId.Value)));
+
+        if (retencion == null) return null;
+
+        await _context.ValidarPeriodoAbiertoParaDocumentoAsync(empresaId, retencion.FechaRetencion, "anular la retención de IVA");
+
+        if (generarReversoSiContabilizada && retencion.AsientoContableId.HasValue && !retencion.AsientoReversoId.HasValue)
+        {
+            var rRev = await _motor.GenerarAsientoReversoEstrictoAsync(
+                empresaId,
+                retencion.AsientoContableId.Value,
+                retencion.FechaRetencion,
+                $"REVERSO RETENCIÓN IVA {retencion.NumeroComprobante} doc {retencion.NumeroFactura}",
+                usuarioId);
+            if (!rRev.Generada)
+                throw new InvalidOperationException($"No se pudo reversar la retención de IVA: {rRev.Advertencia ?? rRev.Mensaje}");
+            retencion.AsientoReversoId = rRev.AsientoId;
+        }
+
+        retencion.Estado = "Anulada";
+        retencion.FechaAnulacion = DateTime.Now;
+        retencion.MotivoAnulacion = string.IsNullOrWhiteSpace(motivo)
+            ? "Anulación coordinada del documento origen."
+            : (motivo.Trim().Length > 300 ? motivo.Trim()[..300] : motivo.Trim());
+
+        await _context.SaveChangesAsync();
+        return retencion;
     }
 
     /// <summary>

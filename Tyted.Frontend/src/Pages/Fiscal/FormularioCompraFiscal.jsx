@@ -2,6 +2,7 @@ import { useContext } from 'react';
 import { ConfigContext } from '../../Context/ConfigContext';
 import { fmt, TIPOS_TRANSACCION } from './libroComprasHelpers';
 import SelectorPeriodoDoc from './SelectorPeriodoDoc';
+import SelectorTasaYRetencionFiscal from './SelectorTasaYRetencionFiscal';
 import { diaIso } from './periodoDocHelper';
 import AlertaDuplicadoFiscal from './AlertaDuplicadoFiscal';
 import { normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
@@ -29,7 +30,7 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
     totalesFormCompra, contabilizarAuto, setContabilizarAuto,
     guardandoCompra, guardarCompraFiscal,
     cambiarFechaCompra, cambiarPeriodoCompra, avisoPeriodo,
-    avisoEmision, esEmisionAnterior, duplicado
+    avisoEmision, esEmisionAnterior, duplicado, tasaHook
   } = alta;
 
   const manejarBlurFiscal = (campo, valor) => {
@@ -51,7 +52,7 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
             style={controlFiscal}
           />
         </div>
-        <div className="fiscal-span-4">
+        <div className="fiscal-span-5">
           <SelectorPeriodoDoc
             label="Período Imputación (Libro / F.30)"
             periodos={periodos}
@@ -59,7 +60,7 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
             onChange={cambiarPeriodoCompra}
           />
         </div>
-        <div className="fiscal-span-6">
+        <div className="fiscal-span-5">
           <label style={labelFiscal}>Proveedor</label>
           <div style={{ display: 'flex', gap: '6px' }}>
             <select value={formCompra.codigoProv} onChange={(e) => setFormCompra({ ...formCompra, codigoProv: e.target.value })} style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}>
@@ -122,6 +123,18 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
           <input type="text" value="Bs. (VES)" readOnly title="La factura de compra fiscal se registra en bolívares" style={{ ...controlFiscal, color: '#94a3b8' }} />
         </div>
       </div>
+
+      <SelectorTasaYRetencionFiscal
+        fechaEmision={formCompra.fecha}
+        tasaHook={tasaHook}
+        porcentajeRetencionIva={formCompra.porcentajeRetencionIva}
+        onChangePorcentajeRetencionIva={(val) => setFormCompra((prev) => ({ ...prev, porcentajeRetencionIva: val }))}
+        ivaTotalBs={totalesFormCompra.iva}
+        esCredito={Boolean(formCompra.esCredito)}
+        onChangeEsCredito={(val) => setFormCompra((prev) => ({ ...prev, esCredito: Boolean(val) }))}
+        fechaVencimiento={formCompra.fechaVencimiento || ''}
+        onChangeFechaVencimiento={(val) => setFormCompra((prev) => ({ ...prev, fechaVencimiento: val }))}
+      />
 
       <AlertaDuplicadoFiscal
         verificando={duplicado?.verificandoDuplicado}
@@ -209,25 +222,26 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
         </table>
       )}
 
-      <div style={barraPieFormulario}>
-        <div style={{ fontSize: '0.85rem', lineHeight: '1.7' }}>
-          <div>
-            <b style={{ color: '#94a3b8' }}>Exento:</b> Bs. {fmt(totalesFormCompra.exento)}
-            {' · '}<b style={{ color: '#a78bfa' }}>Base 8%:</b> Bs. {fmt(totalesFormCompra.base8)}
-            {' + '}<b style={{ color: '#a78bfa' }}>IVA 8%:</b> Bs. {fmt(totalesFormCompra.iva8)}
-            {' · '}<b style={{ color: '#34d399' }}>Base 16%:</b> Bs. {fmt(totalesFormCompra.base16)}
-            {' + '}<b style={{ color: '#34d399' }}>IVA 16%:</b> Bs. {fmt(totalesFormCompra.iva16)}
-          </div>
-          <div>
-            <b>Base:</b> Bs. {fmt(totalesFormCompra.subtotal)} · <b>IVA:</b> Bs. {fmt(totalesFormCompra.iva)} ·{' '}
-            <b style={{ color: '#34d399', fontSize: '1.05rem' }}>Total: Bs. {fmt(totalesFormCompra.total)}</b>
-          </div>
+      <div style={{ borderTop: '1px solid #334155', paddingTop: '12px', marginTop: '14px', fontSize: '0.85rem', lineHeight: '1.7' }}>
+        <div>
+          <b style={{ color: '#94a3b8' }}>Exento:</b> Bs. {fmt(totalesFormCompra.exento)}
+          {' · '}<b style={{ color: '#a78bfa' }}>Base 8%:</b> Bs. {fmt(totalesFormCompra.base8)}
+          {' + '}<b style={{ color: '#a78bfa' }}>IVA 8%:</b> Bs. {fmt(totalesFormCompra.iva8)}
+          {' · '}<b style={{ color: '#34d399' }}>Base 16%:</b> Bs. {fmt(totalesFormCompra.base16)}
+          {' + '}<b style={{ color: '#34d399' }}>IVA 16%:</b> Bs. {fmt(totalesFormCompra.iva16)}
         </div>
+        <div>
+          <b>Base:</b> Bs. {fmt(totalesFormCompra.subtotal)} · <b>IVA:</b> Bs. {fmt(totalesFormCompra.iva)} ·{' '}
+          <b style={{ color: '#34d399', fontSize: '1.05rem' }}>Total: Bs. {fmt(totalesFormCompra.total)}</b>
+        </div>
+      </div>
+
+      <div style={{ ...barraPieFormulario, marginTop: '10px', paddingTop: '12px' }}>
+        <label style={{ fontSize: '0.82rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center', cursor: 'pointer' }}>
+          <input type="checkbox" checked={contabilizarAuto} onChange={(e) => setContabilizarAuto(e.target.checked)} />
+          🧾 Contabilizar automáticamente
+        </label>
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'flex', gap: '6px', alignItems: 'center' }}>
-            <input type="checkbox" checked={contabilizarAuto} onChange={(e) => setContabilizarAuto(e.target.checked)} />
-            🧾 Contabilizar automáticamente
-          </label>
           <button onClick={onCancelar} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
           <button
             onClick={guardarCompraFiscal}

@@ -155,6 +155,8 @@ builder.Services.AddScoped<RetencionIvaRecibidaService>();
 builder.Services.AddScoped<LibroVentasService>();
 // Fiscal: retenciones de ISLR emitidas (monto retenido congelado en Bs.)
 builder.Services.AddScoped<RetencionIslrService>();
+// Motor unificado de pagos a proveedores (CxP + Compras + Gastos + Bancos + Retenciones)
+builder.Services.AddScoped<PagosProveedorService>();
 // Multi-empresa (multi-tenant): autorización central por empresa (AdministradorSistema ve todas)
 builder.Services.AddScoped<EmpresaAccessService>();
 // Fiscal: gastos declarativos (sin inventario) con contabilización automática

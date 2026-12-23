@@ -3,6 +3,7 @@ import { ConfigContext } from '../../Context/ConfigContext';
 import { fiscalApi, mensajeErrorApi } from '../../Services/Fiscal/FiscalApi';
 import { guiaCuentasBase } from './libroComprasHelpers';
 import { useVerificacionDuplicadoFiscal, normalizarDocTexto } from './useVerificacionDuplicadoFiscal';
+import { useTasaBcvPorFecha } from './useTasaBcvPorFecha';
 import {
   fechaHoy,
   periodoSeleccionadoParaAlta,
@@ -21,8 +22,15 @@ import {
 // preselecciona la casilla de emisión (siempre desmarcable). La emisión de la
 // retención es SIEMPRE explícita por documento, nunca automática.
 // ---------------------------------------------------------------------------
-const formGastoInicial = (periodos = [], periodoActivo = null) => {
+const esContribuyenteEspecial = (empresaActiva) =>
+  String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+
+const retencionPorDefectoEmpresa = (empresaActiva) =>
+  (esContribuyenteEspecial(empresaActiva) ? (Number(empresaActiva?.tasaRetencionIvaDefecto) || 75) : 0);
+
+const formGastoInicial = (periodos = [], periodoActivo = null, empresaActiva = null) => {
   const periodoIni = periodoSeleccionadoParaAlta(periodos, periodoActivo);
+  const dVenc = new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0];
   return {
     fecha: fechaAjustadaAlPeriodo(periodoIni, fechaHoy()),
     periodoId: periodoIni?.id ?? '',
@@ -34,6 +42,9 @@ const formGastoInicial = (periodos = [], periodoActivo = null) => {
     numeroFactura: '',
     numeroControl: '',
     tipoTransaccion: '01',
+    porcentajeRetencionIva: retencionPorDefectoEmpresa(empresaActiva),
+    esCredito: false,
+    fechaVencimiento: dVenc,
     lineasGasto: [{ id: `${Date.now()}-${Math.random()}`, descripcion: '', monto: '', tasaIVA: '16' }]
   };
 };
@@ -41,7 +52,9 @@ const formGastoInicial = (periodos = [], periodoActivo = null) => {
 const redondear2 = (valor) => Number((Number(valor) || 0).toFixed(2));
 
 export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModalIslr }) {
-  const { tasa, periodos, periodoActivo } = useContext(ConfigContext);
+  const { tasa, periodos, periodoActivo, empresaActiva } = useContext(ConfigContext);
+  const tipoContribuyenteEmp = empresaActiva?.tipoContribuyente;
+  const tasaRetDefectoEmp = empresaActiva?.tasaRetencionIvaDefecto;
 
   const [guardandoGasto, setGuardandoGasto] = useState(false);
   const enviandoRef = useRef(false);
@@ -52,9 +65,24 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
   useEffect(() => {
     setConceptosGasto([]);
   }, [empresaId]);
-  const [formGasto, setFormGasto] = useState(() => formGastoInicial(periodos, periodoActivo));
+  const [formGasto, setFormGasto] = useState(() => formGastoInicial(periodos, periodoActivo, empresaActiva));
   // Modo híbrido ISLR: preselección de la casilla de emisión (desmarcable).
   const [islrEnGasto, setIslrEnGasto] = useState(false);
+
+  const tasaHook = useTasaBcvPorFecha({
+    empresaId,
+    fechaIso: formGasto.fecha,
+    tasaFallback: tasa
+  });
+
+  useEffect(() => {
+    setFormGasto((prev) => ({
+      ...prev,
+      porcentajeRetencionIva: esContribuyenteEspecial({ tipoContribuyente: tipoContribuyenteEmp })
+        ? (Number(tasaRetDefectoEmp) || 75)
+        : 0
+    }));
+  }, [empresaId, tipoContribuyenteEmp, tasaRetDefectoEmp]);
 
   const duplicado = useVerificacionDuplicadoFiscal({
     empresaId,
@@ -77,7 +105,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
 
   // Limpia el modo GASTO al abrirlo, usando el periodo global de trabajo.
   const limpiar = () => {
-    setFormGasto(formGastoInicial(periodos, periodoActivo));
+    setFormGasto(formGastoInicial(periodos, periodoActivo, empresaActiva));
     setIslrEnGasto(false);
     duplicado.limpiarVerificacion();
   };
@@ -177,6 +205,10 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     }
     const hayLineaGravada = lineasGastoCalc.some((linea) => linea.tasaIVA > 0 && linea.baseBs > 0);
     const proveedorSeleccionado = proveedores.find((p) => Number(p.codigoProv) === Number(formGasto.codigoProv));
+    if (formGasto.esCredito && !formGasto.codigoProv) {
+      alert('⚠️ Los gastos a CRÉDITO requieren seleccionar un proveedor para crear la Cuenta por Pagar.');
+      return false;
+    }
     if (hayLineaGravada && (!proveedorSeleccionado || !String(proveedorSeleccionado.rif || proveedorSeleccionado.RIF || '').trim())) {
       alert('⚠️ Los gastos con IVA (crédito fiscal) requieren seleccionar un proveedor con RIF.');
       return false;
@@ -200,7 +232,10 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     const conceptoGastoId = formGasto.conceptoId;
     const codigoProvGasto = formGasto.codigoProv;
 
-    const tasaDia = Number(tasa) || 1;
+    const tasaDia = tasaHook.tasaNumerica || Number(tasa) || 1;
+    const pctRetIva = (esContribuyenteEspecial(empresaActiva) && totalesGasto.iva > 0)
+      ? Number(formGasto.porcentajeRetencionIva || 0)
+      : 0;
     const tasasActivas = [...new Set(lineasGastoCalc.filter((linea) => linea.baseBs > 0).map((linea) => linea.tasaIVA))];
     const alicuota = tasasActivas.length === 1 ? tasasActivas[0] : 0;
     const descripciones = lineasGastoCalc.map((linea) => linea.descripcion.trim()).filter(Boolean);
@@ -235,6 +270,11 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
         numeroControl: numCtrlNorm,
         tipoTransaccion: formGasto.tipoTransaccion,
         confirmarDuplicadoMaquinaDistinta: Boolean(duplicado.confirmarMaquinaDistinta),
+        porcentajeRetencionIva: pctRetIva,
+        esCredito: Boolean(formGasto.esCredito),
+        fechaVencimiento: formGasto.esCredito && formGasto.fechaVencimiento
+          ? `${formGasto.fechaVencimiento}T12:00:00`
+          : null,
         // Verdad fiscal en Bs. EXACTOS (montoMonedaExt/ivaMonedaExt) + moneda
         // base USD derivada con la tasa para el asiento contable.
         monto: Number((totalesGasto.base / tasaDia).toFixed(2)),
@@ -270,7 +310,10 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
         }
       }
 
-      alert('✅ Gasto fiscal registrado.');
+      alert(
+        '✅ Gasto fiscal registrado.' +
+        (creado?.retencionIvaNumero ? `\n🧾 Retención IVA emitida: ${creado.retencionIvaNumero}` : '')
+      );
       await cargarCompras();
 
       // Modo híbrido ISLR: si se pidió emitir la retención al finalizar, se
@@ -309,6 +352,7 @@ export function useAltaGasto({ empresaId, proveedores, cargarCompras, abrirModal
     guardandoGasto,
     guardarGasto, limpiar,
     duplicado,
+    tasaHook,
     // Periodo de imputación elegido y aviso si difiere del periodo global.
     periodoDocGasto,
     cambiarFechaGasto, cambiarPeriodoGasto,

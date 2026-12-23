@@ -341,6 +341,17 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<Categoria>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<CuentaPorCobrar>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<CuentaPorPagar>().HasIndex(c => c.EmpresaId);
+            modelBuilder.Entity<CuentaPorPagar>().HasIndex(c => c.GastoId);
+            modelBuilder.Entity<CuentaPorPagar>()
+                .HasOne(c => c.Compra)
+                .WithMany()
+                .HasForeignKey(c => c.CompraId)
+                .OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<CuentaPorPagar>()
+                .HasOne(c => c.Gasto)
+                .WithMany()
+                .HasForeignKey(c => c.GastoId)
+                .OnDelete(DeleteBehavior.Restrict);
             modelBuilder.Entity<InventarioMovimiento>().HasIndex(m => m.EmpresaId);
             // Desacople emisión / imputación: consultas del Libro de Compras y
             // Forma 30 filtran por el periodo fiscal de imputación (Art. 75 PA 0071).
@@ -379,6 +390,11 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .HasFilter("\"CompraId\" IS NOT NULL AND \"Estado\" = 'Emitida'");
 
             modelBuilder.Entity<RetencionIslrEmitida>()
+                .HasIndex(r => r.GastoId)
+                .IsUnique()
+                .HasFilter("\"GastoId\" IS NOT NULL AND \"Estado\" = 'Emitida'");
+
+            modelBuilder.Entity<RetencionIvaEmitida>()
                 .HasIndex(r => r.GastoId)
                 .IsUnique()
                 .HasFilter("\"GastoId\" IS NOT NULL AND \"Estado\" = 'Emitida'");

@@ -75,12 +75,12 @@ public static class DeclaracionesSeniatService
             if (!Regex.IsMatch(rifProveedor, PatronRif))
                 errores.Add($"Comprobante {r.NumeroComprobante}: RIF del proveedor inválido («{r.ProveedorRif}»).");
 
-            // C: fecha de la factura origen; sin vínculo se usa la de emisión.
-            var fechaFactura = (r.Compra?.FechaCompra ?? r.FechaRetencion)
+            // C: fecha de la factura origen (compra o gasto); sin vínculo se usa la de emisión.
+            var fechaFactura = (r.Compra?.FechaCompra ?? r.Gasto?.Fecha ?? r.FechaRetencion)
                 .ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
 
             // E: 01 Factura, 02 Nota de Débito, 03 Nota de Crédito.
-            var tipoDocumento = (r.Compra?.TipoTransaccion ?? "01").Trim();
+            var tipoDocumento = (r.Compra?.TipoTransaccion ?? r.Gasto?.TipoTransaccion ?? "01").Trim();
             if (tipoDocumento is not ("01" or "02" or "03")) tipoDocumento = "01";
 
             var numeroFactura = IdentificacionFiscalHelper.SanitizarParaSeniat(string.IsNullOrWhiteSpace(r.NumeroFactura) ? "0" : r.NumeroFactura);
