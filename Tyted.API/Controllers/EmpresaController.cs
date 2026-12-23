@@ -20,6 +20,7 @@ namespace Tyted.API.Controllers
         // fuente de verdad para validar el valor que llega del frontend.
         private static readonly string[] PerfilesValidos = { "CONTABLE", "ERP_CLINICA", "ERP_COMERCIAL" };
         private static readonly string[] FormatosEmisionValidos = { "FORMA_LIBRE", "DIGITAL", "MAQUINA_FISCAL" };
+        private static readonly string[] MomentosRetencionIslrValidos = { "ABONO_EN_CUENTA", "AL_PAGAR" };
 
         public EmpresaController(TytedContext context, EmpresaAccessService access)
         {
@@ -33,6 +34,9 @@ namespace Tyted.API.Controllers
 
         private static bool EsFormatoEmisionValido(string? formato)
             => !string.IsNullOrWhiteSpace(formato) && FormatosEmisionValidos.Contains(formato.Trim().ToUpperInvariant());
+
+        private static bool EsMomentoRetencionIslrValido(string? momento)
+            => !string.IsNullOrWhiteSpace(momento) && MomentosRetencionIslrValidos.Contains(momento.Trim().ToUpperInvariant());
 
         // --- MÉTODOS PARA DATOS DE LA EMPRESA (Encabezado) ---
 
@@ -226,6 +230,17 @@ namespace Tyted.API.Controllers
                 empresa.FormatoEmision = "FORMA_LIBRE";
             }
 
+            if (!string.IsNullOrWhiteSpace(empresa.MomentoRetencionIslrDefecto))
+            {
+                empresa.MomentoRetencionIslrDefecto = empresa.MomentoRetencionIslrDefecto.Trim().ToUpperInvariant();
+                if (!EsMomentoRetencionIslrValido(empresa.MomentoRetencionIslrDefecto))
+                    return BadRequest($"Momento de retención ISLR inválido. Use: {string.Join(", ", MomentosRetencionIslrValidos)}.");
+            }
+            else
+            {
+                empresa.MomentoRetencionIslrDefecto = "ABONO_EN_CUENTA";
+            }
+
             if (string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
                 empresa.HabilitarCashea = true;
             else if (string.Equals(empresa.TipoPerfil, "CONTABLE", StringComparison.OrdinalIgnoreCase))
@@ -364,6 +379,17 @@ namespace Tyted.API.Controllers
             empresa.FormatoEmision = empresa.FormatoEmision.Trim().ToUpperInvariant();
             if (!EsFormatoEmisionValido(empresa.FormatoEmision))
                 return BadRequest($"Formato de emisión inválido. Use: {string.Join(", ", FormatosEmisionValidos)}.");
+        }
+
+        if (string.IsNullOrWhiteSpace(empresa.MomentoRetencionIslrDefecto))
+        {
+            empresa.MomentoRetencionIslrDefecto = "ABONO_EN_CUENTA";
+        }
+        else
+        {
+            empresa.MomentoRetencionIslrDefecto = empresa.MomentoRetencionIslrDefecto.Trim().ToUpperInvariant();
+            if (!EsMomentoRetencionIslrValido(empresa.MomentoRetencionIslrDefecto))
+                return BadRequest($"Momento de retención ISLR inválido. Use: {string.Join(", ", MomentosRetencionIslrValidos)}.");
         }
 
         if (string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))

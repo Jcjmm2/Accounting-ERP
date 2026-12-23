@@ -1,11 +1,11 @@
+#nullable enable
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Tyted.API.Services
 {
-
-
     public class ConfigService
     {
         private readonly TytedContext _context;
@@ -13,25 +13,51 @@ namespace Tyted.API.Services
 
         public async Task<bool> EsStockNegativoPermitidoAsync()
         {
-            // Cambiamos _context.EmpresaConfig por _context.EmpresaConfigs
             var config = await _context.EmpresaConfigs
                 .FirstOrDefaultAsync(c => c.EmpresaId == null && c.Clave == "PermitirStockNegativo");
-    
+
             return config?.Valor?.ToLower() == "true";
         }
 
-        // -----------------------------------------------------------------------
-        // UNIDAD TRIBUTARIA VIGENTE (política de estado: se decreta por Gaceta
-        // Oficial). Configuración GLOBAL (no por empresa) guardada en la tabla
-        // clave/valor EmpresaConfigs; la Descripcion de la fila guarda la
-        // referencia de la Gaceta. Fallback: el default de siembra (UT 2025).
-        // -----------------------------------------------------------------------
-
         public const string ClaveUnidadTributaria = "UnidadTributariaVigente";
 
-        /// <summary>UT vigente (Bs.) y referencia de Gaceta (si existe la fila).</summary>
+        /// <summary>
+        /// Devuelve el valor de la Unidad Tributaria vigente en una fecha de operación
+        /// específica consultando el histórico ValoresUnidadTributaria. Si no hay registro
+        /// histórico previo, usa el valor actual o CatalogoIslr.UnidadTributariaDefault.
+        /// </summary>
+        public async Task<(decimal Valor, string? Gaceta, DateTime? FechaVigenciaDesde)> GetUnidadTributariaPorFechaAsync(DateTime fechaOperacion)
+        {
+            var hoyVen = FechaVenezuelaHelper.HoyVenezuela().ToDateTime(TimeOnly.MinValue);
+            var fechaCorte = (fechaOperacion == default ? hoyVen : fechaOperacion).Date;
+
+            var registro = await _context.ValoresUnidadTributaria
+                .AsNoTracking()
+                .Where(v => v.Activo && v.FechaVigenciaDesde <= fechaCorte)
+                .OrderByDescending(v => v.FechaVigenciaDesde)
+                .ThenByDescending(v => v.Id)
+                .FirstOrDefaultAsync();
+
+            if (registro != null && registro.Valor > 0m)
+                return (registro.Valor, registro.GacetaOficial, registro.FechaVigenciaDesde);
+
+            var (actual, gaceta) = await GetUnidadTributariaVigenteAsync();
+            return (actual, gaceta, null);
+        }
+
+        /// <summary>UT vigente actual (Bs.) y referencia de Gaceta.</summary>
         public async Task<(decimal Valor, string? Gaceta)> GetUnidadTributariaVigenteAsync()
         {
+            var ultimoHistorico = await _context.ValoresUnidadTributaria
+                .AsNoTracking()
+                .Where(v => v.Activo)
+                .OrderByDescending(v => v.FechaVigenciaDesde)
+                .ThenByDescending(v => v.Id)
+                .FirstOrDefaultAsync();
+
+            if (ultimoHistorico != null && ultimoHistorico.Valor > 0m)
+                return (ultimoHistorico.Valor, ultimoHistorico.GacetaOficial);
+
             var config = await _context.EmpresaConfigs
                 .AsNoTracking()
                 .FirstOrDefaultAsync(c => c.EmpresaId == null && c.Clave == ClaveUnidadTributaria);
@@ -42,15 +68,58 @@ namespace Tyted.API.Services
             return (valor, config.Descripcion);
         }
 
+        /// <summary>Historial completo de Unidades Tributarias ordenadas de más reciente a más antigua.</summary>
+        public async Task<List<ValorUnidadTributaria>> GetHistorialUnidadTributariaAsync()
+        {
+            return await _context.ValoresUnidadTributaria
+                .AsNoTracking()
+                .OrderByDescending(v => v.FechaVigenciaDesde)
+                .ThenByDescending(v => v.Id)
+                .ToListAsync();
+        }
+
         /// <summary>
-        /// Actualiza la UT vigente (y su referencia de Gaceta). El caller debe
-        /// combinarlo con RecalcularSustraendosIslrAsync (misma transacción).
+        /// Registra o actualiza una entrada en la tabla histórica ValoresUnidadTributaria y
+        /// sincroniza EmpresaConfigs["UnidadTributariaVigente"] con el valor más reciente.
         /// </summary>
-        public async Task<EmpresaConfig> SetUnidadTributariaVigenteAsync(decimal valor, string? gaceta)
+        public async Task<EmpresaConfig> SetUnidadTributariaVigenteAsync(
+            decimal valor,
+            string? gaceta,
+            DateTime? fechaVigenciaDesde = null)
         {
             if (valor <= 0m)
                 throw new InvalidOperationException("La Unidad Tributaria vigente debe ser mayor a cero.");
 
+            var hoyVen = FechaVenezuelaHelper.HoyVenezuela().ToDateTime(TimeOnly.MinValue);
+            var fechaVig = (fechaVigenciaDesde ?? hoyVen).Date;
+            var gacetaLimpia = string.IsNullOrWhiteSpace(gaceta)
+                ? "Unidad Tributaria vigente"
+                : (gaceta.Trim().Length > 255 ? gaceta.Trim()[..255] : gaceta.Trim());
+
+            var existenteMismaFecha = await _context.ValoresUnidadTributaria
+                .FirstOrDefaultAsync(v => v.FechaVigenciaDesde == fechaVig);
+
+            if (existenteMismaFecha == null)
+            {
+                _context.ValoresUnidadTributaria.Add(new ValorUnidadTributaria
+                {
+                    Valor = valor,
+                    FechaVigenciaDesde = fechaVig,
+                    GacetaOficial = gacetaLimpia,
+                    Activo = true,
+                    FechaRegistro = DateTime.UtcNow
+                });
+            }
+            else
+            {
+                existenteMismaFecha.Valor = valor;
+                existenteMismaFecha.GacetaOficial = gacetaLimpia;
+                existenteMismaFecha.Activo = true;
+            }
+
+            await _context.SaveChangesAsync();
+
+            var (vigenteActual, gacetaActual) = await GetUnidadTributariaVigenteAsync();
             var config = await _context.EmpresaConfigs
                 .FirstOrDefaultAsync(c => c.EmpresaId == null && c.Clave == ClaveUnidadTributaria);
 
@@ -59,16 +128,16 @@ namespace Tyted.API.Services
                 config = new EmpresaConfig
                 {
                     Clave = ClaveUnidadTributaria,
-                    Valor = valor.ToString("0.####"),
-                    Descripcion = string.IsNullOrWhiteSpace(gaceta) ? "Unidad Tributaria vigente" : gaceta.Trim()
+                    Valor = vigenteActual.ToString("0.####"),
+                    Descripcion = gacetaActual ?? gacetaLimpia
                 };
                 _context.EmpresaConfigs.Add(config);
             }
             else
             {
-                config.Valor = valor.ToString("0.####");
-                if (!string.IsNullOrWhiteSpace(gaceta))
-                    config.Descripcion = gaceta.Trim().Length > 255 ? gaceta.Trim()[..255] : gaceta.Trim();
+                config.Valor = vigenteActual.ToString("0.####");
+                if (!string.IsNullOrWhiteSpace(gacetaActual))
+                    config.Descripcion = gacetaActual;
             }
 
             await _context.SaveChangesAsync();
@@ -76,9 +145,8 @@ namespace Tyted.API.Services
         }
 
         /// <summary>
-        /// Recalcula el sustraendo (Bs.) de TODOS los conceptos ISLR con
-        /// sustraendo (PNR) contra la UT vigente. Las retenciones YA emitidas
-        /// no se tocan: su sustraendo queda congelado en la propia retención.
+        /// Recalcula el sustraendo (Bs.) y FactorSustraendoUt de TODOS los conceptos ISLR con
+        /// sustraendo (PNR) contra la UT vigente. Las retenciones YA emitidas no se tocan.
         /// </summary>
         public async Task<int> RecalcularSustraendosIslrAsync(decimal unidadTributaria)
         {
@@ -90,7 +158,11 @@ namespace Tyted.API.Services
                 .ToListAsync();
 
             foreach (var concepto in conceptos)
-                concepto.MontoSustraendoBs = CatalogoIslr.CalcularSustraendo(concepto.PorcentajeRetencion!.Value, unidadTributaria);
+            {
+                var pct = concepto.PorcentajeRetencion!.Value;
+                concepto.MontoSustraendoBs = CatalogoIslr.CalcularSustraendo(pct, unidadTributaria);
+                concepto.FactorSustraendoUt = CatalogoIslr.ObtenerFactorSustraendoUt(pct, true, concepto.TipoPersona);
+            }
 
             if (conceptos.Count > 0)
                 await _context.SaveChangesAsync();
@@ -98,4 +170,4 @@ namespace Tyted.API.Services
             return conceptos.Count;
         }
     }
-}    
+}

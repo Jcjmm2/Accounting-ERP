@@ -903,7 +903,14 @@ public class MotorAsientosAutomaticos
         var montoRetIvaCausacion = retIvaCausacion != null
             ? Math.Min(Math.Abs(retIvaCausacion.MontoRetenidoBs), montoTotal)
             : 0m;
-        var montoHaberNeto = Math.Max(0m, Math.Round(montoTotal - montoRetIvaCausacion, 2, MidpointRounding.AwayFromZero));
+
+        var retIslrCausacion = await _context.RetencionesIslrEmitidas
+            .FirstOrDefaultAsync(r => r.CompraId == compra.Id && r.Estado == "Emitida" && !r.AsientoContableId.HasValue);
+        var montoRetIslrCausacion = retIslrCausacion != null
+            ? Math.Min(Math.Abs(retIslrCausacion.MontoRetenidoBs), Math.Max(0m, montoTotal - montoRetIvaCausacion))
+            : 0m;
+
+        var montoHaberNeto = Math.Max(0m, Math.Round(montoTotal - montoRetIvaCausacion - montoRetIslrCausacion, 2, MidpointRounding.AwayFromZero));
 
         var codigoDebe = compra.EsGastoServicio
             ? await ResolverCodigoCuentaAsync(compra.EmpresaId, "GASTOS", _mapping.Gastos)
@@ -937,6 +944,10 @@ public class MotorAsientosAutomaticos
         var cuentaIvaRet = montoRetIvaCausacion > 0.005m
             ? await BuscarCuentaActivaAsync(compra.EmpresaId,
                 await ResolverCodigoCuentaAsync(compra.EmpresaId, "IVA_RETENCION", _mapping.IvaRetenidoPorEntregar), faltantes)
+            : null;
+        var cuentaIslrRet = montoRetIslrCausacion > 0.005m
+            ? await BuscarCuentaActivaAsync(compra.EmpresaId,
+                await ResolverCodigoCuentaIslrAsync(compra.EmpresaId), faltantes)
             : null;
 
         if (faltantes.Count > 0)
@@ -977,6 +988,8 @@ public class MotorAsientosAutomaticos
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = montoIva, Haber = 0m });
             if (montoRetIvaCausacion > 0.005m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIvaRet!.Id, Debe = 0m, Haber = montoRetIvaCausacion });
+            if (montoRetIslrCausacion > 0.005m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIslrRet!.Id, Debe = 0m, Haber = montoRetIslrCausacion });
             if (montoHaberNeto > 0.005m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaHaber!.Id, Debe = 0m, Haber = montoHaberNeto });
         }
@@ -989,6 +1002,8 @@ public class MotorAsientosAutomaticos
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = 0m, Haber = montoIva });
             if (montoRetIvaCausacion > 0.005m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIvaRet!.Id, Debe = montoRetIvaCausacion, Haber = 0m });
+            if (montoRetIslrCausacion > 0.005m)
+                lineas.Add(new AsientoDetalle { CuentaContableId = cuentaIslrRet!.Id, Debe = montoRetIslrCausacion, Haber = 0m });
             if (montoHaberNeto > 0.005m)
                 lineas.Add(new AsientoDetalle { CuentaContableId = cuentaHaber!.Id, Debe = montoHaberNeto, Haber = 0m });
         }
@@ -996,7 +1011,9 @@ public class MotorAsientosAutomaticos
         var numero = string.IsNullOrWhiteSpace(compra.NumeroFactura) ? "(s/n)" : compra.NumeroFactura;
         var etiquetaCompra = esNotaCredito ? "NOTA DE CRÉDITO/ANULACIÓN COMPRA" : "COMPRA";
         var concepto = $"{etiquetaCompra} {numero} control {compra.NumeroControl ?? "-"} total {montoTotal:0.00} Bs." +
-            (montoRetIvaCausacion > 0.005m ? $" (Ret. IVA {montoRetIvaCausacion:0.00}, Neto {montoHaberNeto:0.00})" : "") +
+            (montoRetIvaCausacion > 0.005m ? $" (Ret. IVA {montoRetIvaCausacion:0.00})" : "") +
+            (montoRetIslrCausacion > 0.005m ? $" (Ret. ISLR {montoRetIslrCausacion:0.00})" : "") +
+            ((montoRetIvaCausacion > 0.005m || montoRetIslrCausacion > 0.005m) ? $" (Neto {montoHaberNeto:0.00})" : "") +
             (compra.PeriodoFiscalId.HasValue ? $" (Emisión: {compra.FechaCompra:dd/MM/yyyy})" : "");
         var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
         {
@@ -1016,6 +1033,8 @@ public class MotorAsientosAutomaticos
         compra.AsientoContableId = asiento.Id;
         if (retIvaCausacion != null)
             retIvaCausacion.AsientoContableId = asiento.Id;
+        if (retIslrCausacion != null)
+            retIslrCausacion.AsientoContableId = asiento.Id;
         await _context.SaveChangesAsync();
 
         return new MotorAsientosResponse
@@ -1117,7 +1136,14 @@ public class MotorAsientosAutomaticos
         var montoRetIvaCausacion = retIvaCausacion != null
             ? Math.Min(Math.Abs(retIvaCausacion.MontoRetenidoBs), totalGasto)
             : 0m;
-        var montoHaberNeto = Math.Max(0m, Math.Round(totalGasto - montoRetIvaCausacion, 2, MidpointRounding.AwayFromZero));
+
+        var retIslrCausacion = await _context.RetencionesIslrEmitidas
+            .FirstOrDefaultAsync(r => r.GastoId == gasto.Id && r.Estado == "Emitida" && !r.AsientoContableId.HasValue);
+        var montoRetIslrCausacion = retIslrCausacion != null
+            ? Math.Min(Math.Abs(retIslrCausacion.MontoRetenidoBs), Math.Max(0m, totalGasto - montoRetIvaCausacion))
+            : 0m;
+
+        var montoHaberNeto = Math.Max(0m, Math.Round(totalGasto - montoRetIvaCausacion - montoRetIslrCausacion, 2, MidpointRounding.AwayFromZero));
 
         var cuentaIva = iva > 0m
             ? await BuscarCuentaActivaAsync(gasto.EmpresaId,
@@ -1126,6 +1152,10 @@ public class MotorAsientosAutomaticos
         var cuentaIvaRet = montoRetIvaCausacion > 0.005m
             ? await BuscarCuentaActivaAsync(gasto.EmpresaId,
                 await ResolverCodigoCuentaAsync(gasto.EmpresaId, "IVA_RETENCION", _mapping.IvaRetenidoPorEntregar), faltantes)
+            : null;
+        var cuentaIslrRet = montoRetIslrCausacion > 0.005m
+            ? await BuscarCuentaActivaAsync(gasto.EmpresaId,
+                await ResolverCodigoCuentaIslrAsync(gasto.EmpresaId), faltantes)
             : null;
 
         if (faltantes.Count > 0)
@@ -1163,11 +1193,15 @@ public class MotorAsientosAutomaticos
             detalles.Add(new AsientoDetalle { CuentaContableId = cuentaIva!.Id, Debe = iva, Haber = 0m });
         if (montoRetIvaCausacion > 0.005m)
             detalles.Add(new AsientoDetalle { CuentaContableId = cuentaIvaRet!.Id, Debe = 0m, Haber = montoRetIvaCausacion });
+        if (montoRetIslrCausacion > 0.005m)
+            detalles.Add(new AsientoDetalle { CuentaContableId = cuentaIslrRet!.Id, Debe = 0m, Haber = montoRetIslrCausacion });
         if (montoHaberNeto > 0.005m)
             detalles.Add(new AsientoDetalle { CuentaContableId = cuentaHaber!.Id, Debe = 0m, Haber = montoHaberNeto });
 
         var concepto = $"GASTO [{gasto.TipoTransaccion}] {gasto.Categoria ?? "S/CAT"} {gasto.Concepto} total {totalGasto:0.00} Bs." +
-            (montoRetIvaCausacion > 0.005m ? $" (Ret. IVA {montoRetIvaCausacion:0.00}, Neto {montoHaberNeto:0.00})" : "") +
+            (montoRetIvaCausacion > 0.005m ? $" (Ret. IVA {montoRetIvaCausacion:0.00})" : "") +
+            (montoRetIslrCausacion > 0.005m ? $" (Ret. ISLR {montoRetIslrCausacion:0.00})" : "") +
+            ((montoRetIvaCausacion > 0.005m || montoRetIslrCausacion > 0.005m) ? $" (Neto {montoHaberNeto:0.00})" : "") +
             (gasto.PeriodoFiscalId.HasValue ? $" (Emisión: {gasto.Fecha:dd/MM/yyyy})" : "");
         var asiento = await _asientos.CrearAsientoAsync(new AsientoContable
         {
@@ -1183,10 +1217,12 @@ public class MotorAsientosAutomaticos
             Detalles = detalles
         });
 
-        // Vínculo gasto ↔ comprobante (idempotencia) + retención IVA
+        // Vínculo gasto ↔ comprobante (idempotencia) + retenciones
         gasto.AsientoContableId = asiento.Id;
         if (retIvaCausacion != null)
             retIvaCausacion.AsientoContableId = asiento.Id;
+        if (retIslrCausacion != null)
+            retIslrCausacion.AsientoContableId = asiento.Id;
         await _context.SaveChangesAsync();
 
         return new MotorAsientosResponse
@@ -1396,11 +1432,11 @@ public class MotorAsientosAutomaticos
                     && c.TipoOperacion == "ISLR");
             codigoIslr = !string.IsNullOrWhiteSpace(concepto?.CuentaContable)
                 ? concepto!.CuentaContable.Trim()
-                : await ResolverCodigoCuentaAsync(retencion.EmpresaId, "ISLR_RETENCION", _mapping.IslrRetenidoPorPagar);
+                : await ResolverCodigoCuentaIslrAsync(retencion.EmpresaId);
         }
         else
         {
-            codigoIslr = await ResolverCodigoCuentaAsync(retencion.EmpresaId, "ISLR_RETENCION", _mapping.IslrRetenidoPorPagar);
+            codigoIslr = await ResolverCodigoCuentaIslrAsync(retencion.EmpresaId);
         }
         var cuentaIslr = await BuscarCuentaActivaAsync(retencion.EmpresaId, codigoIslr, faltantes);
 
@@ -3533,7 +3569,7 @@ public class MotorAsientosAutomaticos
             : null;
         var cuentaIslr = montoIslr > 0.005m
             ? await BuscarCuentaActivaAsync(liq.EmpresaId,
-                await ResolverCodigoCuentaAsync(liq.EmpresaId, "ISLR_RETENIDO", _mapping.IslrRetenidoPorPagar), faltantes)
+                await ResolverCodigoCuentaIslrAsync(liq.EmpresaId), faltantes)
             : null;
 
         if (faltantes.Count > 0 || cuentaPasivo == null)
@@ -3817,6 +3853,34 @@ public class MotorAsientosAutomaticos
                 return prov.Cuentaasociadaconta.Trim();
         }
         return await ResolverCodigoCuentaAsync(empresaId, "PROVEEDORES", _mapping.Proveedores);
+    }
+
+    private async Task<string> ResolverCodigoCuentaIslrAsync(int empresaId)
+    {
+        var concepto = await _context.ConceptosOperacionales
+            .AsNoTracking()
+            .Where(c => c.EmpresaId == empresaId
+                && c.TipoOperacion == "SISTEMA"
+                && (c.NombreConcepto == "ISLR_RETENIDO_POR_ENTERAR"
+                    || c.NombreConcepto == "ISLR_RETENCION"
+                    || c.NombreConcepto == "ISLR_RETENIDO"))
+            .OrderByDescending(c => c.NombreConcepto == "ISLR_RETENIDO_POR_ENTERAR")
+            .ThenByDescending(c => c.NombreConcepto == "ISLR_RETENCION")
+            .FirstOrDefaultAsync();
+
+        if (concepto != null)
+        {
+            if (concepto.CuentaContableId.HasValue)
+            {
+                var cta = await _context.CuentasContables
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == concepto.CuentaContableId.Value && c.EmpresaId == empresaId && c.Activa && c.EsMovimiento);
+                if (cta != null) return cta.CodigoCuenta.Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(concepto.CuentaContable))
+                return concepto.CuentaContable.Trim();
+        }
+        return _mapping.IslrRetenidoPorPagar;
     }
 
     private async Task<string> ResolverCodigoCuentaAsync(int empresaId, string claveSistema, string codigoMapping)

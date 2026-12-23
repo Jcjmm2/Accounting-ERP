@@ -53,6 +53,9 @@ namespace Tyted.API.Services
                         compra.NumeroControl,
                         compra.TipoTransaccion,
                         compra.ConfirmarDuplicadoMaquinaDistinta);
+
+                    compra.AdvertenciaIslr = await ValidarYAdvertirNotaSobreIslrAsync(
+                        _context, compra.EmpresaId, compra.CodigoProv, compra.NumeroFactura, compra.TipoTransaccion);
                 }
 
                 // 1. Vincular la compra al contexto
@@ -189,15 +192,56 @@ namespace Tyted.API.Services
                     }
                 }
 
+                // 6c. Emisión en causación (abono en cuenta / contado) de Retención de ISLR
+                RetencionIslrEmitida? retIslrEmitida = null;
+                if (compra.ConceptoIslrId.HasValue && compra.ConceptoIslrId.Value > 0 && compra.CodigoProv.HasValue)
+                {
+                    var momentoDefecto = await _context.Empresa
+                        .AsNoTracking()
+                        .Where(e => e.Id == compra.EmpresaId)
+                        .Select(e => e.MomentoRetencionIslrDefecto)
+                        .FirstOrDefaultAsync() ?? "ABONO_EN_CUENTA";
+
+                    if (!compra.EsCredito || string.Equals(momentoDefecto, "ABONO_EN_CUENTA", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var retIslrSvc = _retencionIslr ?? (_motor != null
+                            ? new RetencionIslrService(_context, _motor, new ConfigService(_context))
+                            : null);
+                        if (retIslrSvc != null)
+                        {
+                            var resIslr = await retIslrSvc.EmitirConResultadoAsync(
+                                empresaId: compra.EmpresaId,
+                                baseImponible: compra.BaseIslrBs ?? 0m,
+                                porcentaje: 0m,
+                                tasaDeCambio: tasa,
+                                compraId: compra.Id,
+                                conceptoOperacionalId: compra.ConceptoIslrId.Value,
+                                fechaOperacion: compra.FechaCompra,
+                                generarAsientoContable: false,
+                                usuarioId: usuarioId);
+                            if (resIslr.Emitida && resIslr.Retencion != null)
+                            {
+                                retIslrEmitida = resIslr.Retencion;
+                                compra.RetencionIslrId = retIslrEmitida.Id;
+                                compra.RetencionIslrNumero = retIslrEmitida.NumeroComprobante;
+                            }
+                        }
+                    }
+                }
+
                 var retIvaBs = retIvaEmitida?.MontoRetenidoBs ?? 0m;
                 var retIvaUsd = retIvaEmitida != null
                     ? (tasa > 0m ? Math.Round(retIvaBs / tasa, 2, MidpointRounding.AwayFromZero) : retIvaEmitida.MontoRetenido)
                     : 0m;
+                var retIslrBs = retIslrEmitida?.MontoRetenidoBs ?? 0m;
+                var retIslrUsd = retIslrEmitida != null
+                    ? (tasa > 0m ? Math.Round(retIslrBs / tasa, 2, MidpointRounding.AwayFromZero) : retIslrEmitida.MontoRetenidoUsd)
+                    : 0m;
                 var totalBsCompra = compra.TotalMonedaExt > 0m
                     ? compra.TotalMonedaExt
                     : Math.Round(compra.TotalMonedaBase * tasa, 2, MidpointRounding.AwayFromZero);
-                var netoPagarBs = Math.Max(0m, Math.Round(totalBsCompra - retIvaBs, 2, MidpointRounding.AwayFromZero));
-                var netoPagarUsd = Math.Max(0m, Math.Round(compra.TotalMonedaBase - retIvaUsd, 2, MidpointRounding.AwayFromZero));
+                var netoPagarBs = Math.Max(0m, Math.Round(totalBsCompra - retIvaBs - retIslrBs, 2, MidpointRounding.AwayFromZero));
+                var netoPagarUsd = Math.Max(0m, Math.Round(compra.TotalMonedaBase - retIvaUsd - retIslrUsd, 2, MidpointRounding.AwayFromZero));
 
                 // 7. Cuenta por Pagar automática si es compra a crédito (por el NETO REAL)
                 if (compra.EsCredito)
@@ -208,7 +252,7 @@ namespace Tyted.API.Services
                         EmpresaId = compra.EmpresaId,
                         MontoBrutoFacturaUSD = compra.TotalMonedaBase,
                         MontoRetencionIvaUSD = retIvaUsd,
-                        MontoRetencionIslrUSD = 0m,
+                        MontoRetencionIslrUSD = retIslrUsd,
                         MontoTotalUSD = netoPagarUsd,
                         SaldoPendienteUSD = netoPagarUsd,
                         FechaRegistro = DateHelper.GetVenezuelaTime(),
@@ -393,10 +437,23 @@ namespace Tyted.API.Services
 
                 var retIslrActiva = await _context.RetencionesIslrEmitidas
                     .FirstOrDefaultAsync(r => r.CompraId == compra.Id && r.EmpresaId == compra.EmpresaId && r.Estado == "Emitida");
-                if (retIslrActiva != null && _motor != null)
+                if (retIslrActiva != null)
                 {
-                    var retIslrSvc = _retencionIslr ?? new RetencionIslrService(_context, _motor, new ConfigService(_context));
-                    await retIslrSvc.AnularAsync(retIslrActiva, motivo ?? $"Anulación compra #{compra.NumeroFactura}", usuarioId);
+                    if (string.Equals(retIslrActiva.EstadoDeclaracion, "DECLARADA", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException(
+                            $"El período {retIslrActiva.PeriodoEnterado} ya fue declarado y enterado al SENIAT; no se permiten anulaciones ni ajustes retroactivos de ISLR sin reabrir para Declaración Sustitutiva.");
+
+                    if (_motor != null)
+                    {
+                        var retIslrSvc = _retencionIslr ?? new RetencionIslrService(_context, _motor, new ConfigService(_context));
+                        await retIslrSvc.AnularAsync(retIslrActiva, motivo ?? $"Anulación compra #{compra.NumeroFactura}", usuarioId);
+                    }
+                    else
+                    {
+                        retIslrActiva.Estado = "Anulada";
+                        retIslrActiva.FechaAnulacion = DateTime.Now;
+                        retIslrActiva.MotivoAnulacion = motivo ?? $"Anulación compra #{compra.NumeroFactura}";
+                    }
                 }
 
                 if (compra.AsientoContableId.HasValue && _motor != null)
@@ -412,6 +469,11 @@ namespace Tyted.API.Services
                 compra.IsAnulada = true;
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
+            }
+            catch (InvalidOperationException)
+            {
+                await transaction.RollbackAsync();
+                throw;
             }
             catch (Exception ex)
             {
@@ -460,6 +522,9 @@ namespace Tyted.API.Services
                 compra.NumeroControl,
                 compra.TipoTransaccion,
                 compra.ConfirmarDuplicadoMaquinaDistinta);
+
+            compra.AdvertenciaIslr = await ValidarYAdvertirNotaSobreIslrAsync(
+                _context, compra.EmpresaId, compra.CodigoProv, compra.NumeroFactura, compra.TipoTransaccion);
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -645,6 +710,39 @@ namespace Tyted.API.Services
                 await transaction.RollbackAsync();
                 throw new Exception($"Error al registrar la compra fiscal: {ex.Message}", ex);
             }
+        }
+
+        public static async Task<string?> ValidarYAdvertirNotaSobreIslrAsync(
+            TytedContext context,
+            int empresaId,
+            int? codigoProv,
+            string? numeroFactura,
+            string? tipoTransaccion)
+        {
+            if (tipoTransaccion is not ("02" or "03") || !codigoProv.HasValue || string.IsNullOrWhiteSpace(numeroFactura))
+                return null;
+
+            var numFac = ValidadorDuplicadoFiscalCompraService.NormalizarDocumento(numeroFactura);
+            var retActiva = await context.RetencionesIslrEmitidas
+                .AsNoTracking()
+                .Include(r => r.Compra)
+                .Include(r => r.Gasto)
+                .Where(r => r.EmpresaId == empresaId
+                    && r.Estado == "Emitida"
+                    && ((r.Compra != null && !r.Compra.IsAnulada && r.Compra.CodigoProv == codigoProv.Value && r.Compra.NumeroFactura == numFac)
+                        || (r.Gasto != null && !r.Gasto.IsAnulada && r.Gasto.CodigoProv == codigoProv.Value && r.Gasto.NumeroFactura == numFac)))
+                .OrderByDescending(r => r.Id)
+                .FirstOrDefaultAsync();
+
+            if (retActiva == null) return null;
+
+            if (string.Equals(retActiva.EstadoDeclaracion, "DECLARADA", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"El período {retActiva.PeriodoEnterado} ya fue declarado y enterado al SENIAT; no se permiten anulaciones ni ajustes retroactivos de ISLR sin reabrir para Declaración Sustitutiva.");
+            }
+
+            return $"⚠️ Atención ISLR: el documento #{numFac} posee la retención ISLR pendiente #{retActiva.NumeroComprobante} (Bs. {retActiva.MontoRetenidoBs:0.00}). Si corresponde ajustar la retención, anúlela y re-emítala sobre la nueva base neta antes del cierre del mes.";
         }
     }
 }

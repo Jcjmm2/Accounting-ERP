@@ -72,6 +72,14 @@ namespace Tyted.API.Models
         [StringLength(100)]
         public string? ReferenciaPago { get; set; }
 
+        /// <summary>N° de factura emitida por el médico (opcional; fallback a NumeroLiquidacion para XML SENIAT).</summary>
+        [StringLength(50)]
+        public string? NumeroFacturaMedico { get; set; }
+
+        /// <summary>N° de control de la factura del médico (opcional; fallback a "NA" para XML SENIAT).</summary>
+        [StringLength(50)]
+        public string? NumeroControlMedico { get; set; }
+
         public DateTime? FechaPago { get; set; }
 
         public int? AsientoLiquidacionId { get; set; }

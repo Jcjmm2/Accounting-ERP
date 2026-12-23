@@ -28,6 +28,19 @@ namespace Tyted.API.Models
         [Required, StringLength(20)]
         public string Rif { get; set; } = string.Empty;
 
+        /// <summary>Clasificación fiscal ISLR (Decreto 1.808): PNR | PNNR | PJD | PJND.</summary>
+        [Required, StringLength(10)]
+        public string TipoPersonaISLR { get; set; } = "PNR";
+
+        /// <summary>Si es true, el beneficiario está exento de retención ISLR.</summary>
+        public bool EsExentoIslr { get; set; } = false;
+
+        /// <summary>Concepto de retención ISLR sugerido del catálogo Decreto 1.808.</summary>
+        public int? ConceptoIslrSugeridoId { get; set; }
+
+        [ForeignKey(nameof(ConceptoIslrSugeridoId))]
+        public ConceptoOperacional? ConceptoIslrSugerido { get; set; }
+
         [StringLength(150)]
         public string Especialidad { get; set; } = string.Empty;
 

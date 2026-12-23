@@ -61,6 +61,13 @@ namespace Tyted.API.Models
         [Column(TypeName = "decimal(18,4)")]
         public decimal TasaRetencionIvaDefecto { get; set; } = 0m;
 
+        /// <summary>Momento predeterminado para causar la retención ISLR: "ABONO_EN_CUENTA" | "AL_PAGAR".</summary>
+        [Required, StringLength(25)]
+        public string MomentoRetencionIslrDefecto { get; set; } = "ABONO_EN_CUENTA";
+
+        /// <summary>Si es true, incluye la etiqueta opcional &lt;FechaOperacion&gt; en DetalleRetencion del XML ISLR SENIAT.</summary>
+        public bool IncluirFechaOperacionXml { get; set; } = false;
+
         // Opcional: Para el pie de página de facturas
         public string? LeyendaFactura { get; set; }
     }

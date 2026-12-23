@@ -207,6 +207,16 @@ const Proveedores = () => {
                                                 <span style={{ background: '#fdf2f8', color: '#be185d', padding: '1px 6px', borderRadius: '4px', fontWeight: 700 }}>
                                                     Ret. IVA: {pctHabitual === null || pctHabitual === undefined ? 'Regla (75%)' : `${pctHabitual}%`}
                                                 </span>
+                                                {p.esExentoIslr && (
+                                                    <span style={{ background: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: '4px', fontWeight: 700 }}>
+                                                        🛡️ Exento ISLR
+                                                    </span>
+                                                )}
+                                                {p.esRadioemisora && (
+                                                    <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '1px 6px', borderRadius: '4px', fontWeight: 700 }}>
+                                                        📻 Radioemisora 3%
+                                                    </span>
+                                                )}
                                             </div>
                                             <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '3px' }}>
                                                 Crédito: {p.diasCredito ?? 15} días

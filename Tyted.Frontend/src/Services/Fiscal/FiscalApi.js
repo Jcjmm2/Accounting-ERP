@@ -218,9 +218,14 @@ export const fiscalApi = {
   // Emite la retención de ISLR sobre una compra o un gasto fiscal (origen
   // exclusivo). El concepto aporta el % y el sustraendo; el backend congela
   // el monto en Bs. (inmutabilidad fiscal).
-  emitirRetencionIslr: async ({ compraId, gastoId, empresaId, conceptoOperacionalId, baseImponibleBs, porcentajeRetencion, tasaDeCambio }) => {
+  simularRetencionIslr: async (solicitud) => {
+    const response = await api.post('/retenciones-islr/simular', solicitud);
+    return response.data;
+  },
+
+  emitirRetencionIslr: async ({ compraId, gastoId, empresaId, conceptoOperacionalId, baseImponibleBs, porcentajeRetencion, tasaDeCambio, fechaOperacion = null }) => {
     const response = await api.post('/retenciones-islr', {
-      compraId, gastoId, empresaId, conceptoOperacionalId, baseImponibleBs, porcentajeRetencion, tasaDeCambio
+      compraId, gastoId, empresaId, conceptoOperacionalId, baseImponibleBs, porcentajeRetencion, tasaDeCambio, fechaOperacion
     });
     return response.data;
   },
@@ -245,16 +250,27 @@ export const fiscalApi = {
     return response.data;
   },
 
-  // UNIDAD TRIBUTARIA VIGENTE (política de estado: se decreta por Gaceta
-  // Oficial). Configuración GLOBAL; al cambiarla el backend recalcula el
-  // sustraendo de los conceptos ISLR (las retenciones emitidas no cambian).
-  getUtVigente: async () => {
-    const response = await api.get('/conceptos-operacionales/ut-vigente');
+  importarCsvIslr: async (empresaId, csvTexto) => {
+    const response = await api.post(`/conceptos-operacionales/islr/importar-csv?empresaId=${empresaId}`, { csvTexto });
     return response.data;
   },
 
-  setUtVigente: async (valor, gaceta) => {
-    const response = await api.put('/conceptos-operacionales/ut-vigente', { valor, gaceta });
+  // UNIDAD TRIBUTARIA VIGENTE (política de estado: se decreta por Gaceta
+  // Oficial). Configuración GLOBAL con tabla histórica; al cambiarla el backend
+  // recalcula el sustraendo de los conceptos ISLR (las retenciones emitidas no cambian).
+  getUtVigente: async (fecha = null) => {
+    const params = fecha ? { fecha } : {};
+    const response = await api.get('/conceptos-operacionales/ut-vigente', { params });
+    return response.data;
+  },
+
+  getUtHistorial: async () => {
+    const response = await api.get('/conceptos-operacionales/ut-historial');
+    return response.data;
+  },
+
+  setUtVigente: async (valor, gaceta, fechaVigenciaDesde = null) => {
+    const response = await api.put('/conceptos-operacionales/ut-vigente', { valor, gaceta, fechaVigenciaDesde });
     return response.data;
   },
 
@@ -417,8 +433,8 @@ export const fiscalApi = {
   },
 
   // -------------------------------------------------------------------------
-  // DECLARACIONES SENIAT (Fase 5): los archivos TXT/XML los genera el backend
-  // (decimal exacto + validación de formato); aquí sólo se descargan como blob.
+  // DECLARACIONES SENIAT: TXT IVA quincenal + XML ISLR mensual + Pre-validador
+  // + Cierre/Reapertura + Comprobante Anual AR-C
   // -------------------------------------------------------------------------
   descargarTxtIva: async ({ empresaId, anio, mes, quincena }) => {
     const response = await api.get('/declaraciones/iva-txt', {
@@ -428,11 +444,46 @@ export const fiscalApi = {
     return { blob: response.data, nombre: nombreDesdeCabecera(response.headers) };
   },
 
-  descargarXmlIslr: async ({ empresaId, anio, mes }) => {
-    const response = await api.get('/declaraciones/islr-xml', {
-      params: { empresaId, anio, mes },
+  validarXmlIslr: async ({ empresaId, periodo, anio, mes }) => {
+    const response = await api.get('/declaraciones/islr/validar-xml', {
+      params: { empresaId, periodo, anio, mes }
+    });
+    return response.data;
+  },
+
+  descargarXmlIslr: async ({ empresaId, anio, mes, periodo }) => {
+    const response = await api.get('/declaraciones/islr/xml', {
+      params: { empresaId, anio, mes, periodo },
       responseType: 'blob'
     });
     return { blob: response.data, nombre: nombreDesdeCabecera(response.headers) };
+  },
+
+  cerrarPeriodoIslr: async ({ empresaId, periodo, anio, mes, fechaDeclaracion, numeroPlanillaPago, confirmarSinMovimiento = false }) => {
+    const response = await api.post('/declaraciones/islr/cerrar-periodo', {
+      empresaId, periodo, anio, mes, fechaDeclaracion, numeroPlanillaPago, confirmarSinMovimiento
+    });
+    return response.data;
+  },
+
+  reabrirPeriodoIslr: async ({ empresaId, periodo, anio, mes, motivo }) => {
+    const response = await api.post('/declaraciones/islr/reabrir-periodo', {
+      empresaId, periodo, anio, mes, motivo
+    });
+    return response.data;
+  },
+
+  getBeneficiariosArc: async ({ empresaId, anio }) => {
+    const response = await api.get('/declaraciones/islr/arc/beneficiarios', {
+      params: { empresaId, anio }
+    });
+    return response.data;
+  },
+
+  getDetalleArc: async ({ empresaId, anio, rif }) => {
+    const response = await api.get('/declaraciones/islr/arc/detalle', {
+      params: { empresaId, anio, rif }
+    });
+    return response.data;
   }
 };

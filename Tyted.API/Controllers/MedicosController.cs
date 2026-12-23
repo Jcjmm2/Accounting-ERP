@@ -33,7 +33,9 @@ namespace Tyted.API.Controllers
             if (empresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
             await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "Contador", "Auditor");
-            IQueryable<Medico> query = _context.Medicos.Where(m => m.EmpresaId == empresaId);
+            IQueryable<Medico> query = _context.Medicos
+                .Include(m => m.ConceptoIslrSugerido)
+                .Where(m => m.EmpresaId == empresaId);
 
             return await query.OrderBy(m => m.NombreCompleto).ToListAsync();
         }
@@ -71,6 +73,9 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = resDoc.Error, dvSugerido = resDoc.DvSugerido });
 
             medico.Rif = resDoc.Canonico;
+            var errIslrCrear = await ValidarPerfilIslrMedicoAsync(medico, medico.EmpresaId);
+            if (errIslrCrear != null)
+                return BadRequest(new { message = errIslrCrear });
 
             // Evita duplicados por RIF normalizado dentro de la misma empresa.
             var rifsExistentes = await _context.Medicos
@@ -114,6 +119,9 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = resDoc.Error, dvSugerido = resDoc.DvSugerido });
 
             medico.Rif = resDoc.Canonico;
+            var errIslrAct = await ValidarPerfilIslrMedicoAsync(medico, existente.EmpresaId);
+            if (errIslrAct != null)
+                return BadRequest(new { message = errIslrAct });
 
             var rifsExistentes = await _context.Medicos
                 .AsNoTracking()
@@ -137,6 +145,31 @@ namespace Tyted.API.Controllers
             }
 
             return Ok(new { message = "Médico actualizado correctamente." });
+        }
+
+        private async Task<string?> ValidarPerfilIslrMedicoAsync(Medico medico, int empresaId)
+        {
+            if (string.IsNullOrWhiteSpace(medico.TipoPersonaISLR))
+            {
+                var pref = medico.Rif.Length > 0 ? medico.Rif[0] : 'V';
+                medico.TipoPersonaISLR = (pref is 'V' or 'E') ? "PNR" : "PJD";
+            }
+            else
+            {
+                medico.TipoPersonaISLR = CatalogoIslr.NormalizarTipoSujeto(medico.TipoPersonaISLR);
+                if (medico.TipoPersonaISLR is not ("PNR" or "PNNR" or "PJD" or "PJND"))
+                    return "TipoPersonaISLR del médico debe ser PNR, PNNR, PJD o PJND.";
+            }
+
+            if (medico.ConceptoIslrSugeridoId.HasValue)
+            {
+                var valido = await _context.ConceptosOperacionales.AsNoTracking()
+                    .AnyAsync(c => c.Id == medico.ConceptoIslrSugeridoId.Value && c.EmpresaId == empresaId && c.TipoOperacion == "ISLR");
+                if (!valido)
+                    return "El concepto ISLR sugerido no pertenece al catálogo ISLR de esta empresa.";
+            }
+
+            return null;
         }
     }
 }

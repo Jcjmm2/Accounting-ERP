@@ -89,6 +89,8 @@ namespace Tyted.API.Data
         public DbSet<GastoDetalle> GastosDetalles { get; set; } = default!;
         /// <summary>Retenciones de ISLR emitidas (valor legal en Bolívares, inmutables).</summary>
         public DbSet<RetencionIslrEmitida> RetencionesIslrEmitidas { get; set; } = default!;
+        public DbSet<ValorUnidadTributaria> ValoresUnidadTributaria { get; set; } = default!;
+        public DbSet<AcumuladoTarifa2Islr> AcumuladosTarifa2Islr { get; set; } = default!;
         /// <summary>Resúmenes de la máquina fiscal (cierre Z) del Libro de Ventas SENIAT.</summary>
         public DbSet<ResumenVentaFiscal> ResumenesVentasFiscales { get; set; } = default!;
 public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; set; } = default!;
@@ -293,6 +295,21 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .HasDefaultValue(true);
 
             modelBuilder.Entity<ConceptoOperacional>()
+                .Property(c => c.PorcentajeBaseImponible)
+                .HasDefaultValue(100m);
+
+            modelBuilder.Entity<ConceptoOperacional>()
+                .Property(c => c.Activo)
+                .HasDefaultValue(true);
+
+            modelBuilder.Entity<ConceptoOperacional>()
+                .Property(c => c.FactorSustraendoUt)
+                .HasColumnType("decimal(10, 6)");
+
+            modelBuilder.Entity<ConceptoOperacional>()
+                .HasIndex(c => new { c.EmpresaId, c.CodigoInterno });
+
+            modelBuilder.Entity<ConceptoOperacional>()
                 .HasOne(c => c.CuentaContableNav)
                 .WithMany()
                 .HasForeignKey(c => c.CuentaContableId)
@@ -337,6 +354,24 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<Producto>().HasIndex(p => p.EmpresaId);
             modelBuilder.Entity<Cliente>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<Medico>().HasIndex(m => m.EmpresaId);
+            modelBuilder.Entity<Medico>().Property(m => m.TipoPersonaISLR).HasDefaultValue("PNR");
+            modelBuilder.Entity<Medico>()
+                .HasOne(m => m.ConceptoIslrSugerido)
+                .WithMany()
+                .HasForeignKey(m => m.ConceptoIslrSugeridoId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<Empresa>().Property(e => e.MomentoRetencionIslrDefecto).HasDefaultValue("ABONO_EN_CUENTA");
+
+            modelBuilder.Entity<ValorUnidadTributaria>()
+                .HasIndex(v => new { v.Activo, v.FechaVigenciaDesde });
+
+            modelBuilder.Entity<AcumuladoTarifa2Islr>(entity =>
+            {
+                entity.HasIndex(a => new { a.EmpresaId, a.AnioFiscal, a.RifSujeto }).IsUnique();
+                entity.Property(a => a.BaseAcumuladaUt).HasColumnType("decimal(18, 6)");
+                entity.Property(a => a.ImpuestoAcumuladoUt).HasColumnType("decimal(18, 6)");
+            });
             modelBuilder.Entity<Proveedor>().HasIndex(p => p.EmpresaId);
             modelBuilder.Entity<Proveedor>().HasIndex(p => new { p.EmpresaId, p.Activo });
             modelBuilder.Entity<Proveedor>().Property(p => p.Activo).HasDefaultValue(true);
@@ -402,6 +437,25 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                 .HasIndex(r => r.GastoId)
                 .IsUnique()
                 .HasFilter("\"GastoId\" IS NOT NULL AND \"Estado\" = 'Emitida'");
+
+            modelBuilder.Entity<RetencionIslrEmitida>()
+                .HasIndex(r => r.LiquidacionMedicoId)
+                .IsUnique()
+                .HasFilter("\"LiquidacionMedicoId\" IS NOT NULL AND \"Estado\" = 'Emitida'");
+
+            modelBuilder.Entity<RetencionIslrEmitida>()
+                .HasOne(r => r.LiquidacionMedico)
+                .WithMany()
+                .HasForeignKey(r => r.LiquidacionMedicoId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<RetencionIslrEmitida>()
+                .Property(r => r.PorcentajeBaseImponible)
+                .HasDefaultValue(100m);
+
+            modelBuilder.Entity<RetencionIslrEmitida>()
+                .Property(r => r.EstadoDeclaracion)
+                .HasDefaultValue("PENDIENTE");
 
             modelBuilder.Entity<RetencionIvaEmitida>()
                 .HasIndex(r => r.GastoId)

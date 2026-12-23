@@ -17,17 +17,26 @@ namespace Tyted.API.Controllers
         private readonly EmpresaAccessService _access;
         private readonly MotorAsientosAutomaticos _motor;
         private readonly BancosService _bancos;
+        private readonly ConfigService _config;
+        private readonly IMotorCalculoIslrService _motorIslr;
+        private readonly RetencionIslrService _retencionIslr;
 
         public LiquidacionesMedicosController(
             TytedContext context,
             EmpresaAccessService access,
             MotorAsientosAutomaticos motor,
-            BancosService bancos)
+            BancosService bancos,
+            IMotorCalculoIslrService? motorIslr = null,
+            RetencionIslrService? retencionIslr = null,
+            ConfigService? config = null)
         {
             _context = context;
             _access = access;
             _motor = motor;
             _bancos = bancos;
+            _config = config ?? new ConfigService(context);
+            _motorIslr = motorIslr ?? new MotorCalculoIslrService(context, _config);
+            _retencionIslr = retencionIslr ?? new RetencionIslrService(context, motor, _config, _motorIslr);
         }
 
         [HttpGet("pendientes")]
@@ -175,6 +184,9 @@ namespace Tyted.API.Controllers
                     medicoId = d.MedicoId.Value,
                     medicoNombre = med?.NombreCompleto ?? d.MedicoNombre ?? "Médico",
                     medicoRif = med?.Rif ?? d.MedicoRif ?? string.Empty,
+                    medicoTipoPersonaIslr = med?.TipoPersonaISLR ?? "PNR",
+                    medicoEsExentoIslr = med?.EsExentoIslr ?? false,
+                    medicoConceptoIslrSugeridoId = med?.ConceptoIslrSugeridoId,
                     cuentaContablePasivo = !string.IsNullOrWhiteSpace(med?.CuentaContablePasivo) ? med!.CuentaContablePasivo : "2.1.1.1.08",
                     descripcion = d.Producto?.Descripcion ?? d.DescripcionFiscal ?? d.CodigoProd ?? "Honorario",
                     porcentajeComisionClinica = pctComision,
@@ -260,7 +272,7 @@ namespace Tyted.API.Controllers
             }).ToList();
 
             var resumenPorMedico = items
-                .GroupBy(i => new { i.medicoId, i.medicoNombre, i.medicoRif, i.cuentaContablePasivo })
+                .GroupBy(i => new { i.medicoId, i.medicoNombre, i.medicoRif, i.medicoTipoPersonaIslr, i.medicoEsExentoIslr, i.medicoConceptoIslrSugeridoId, i.cuentaContablePasivo })
                 .Select(g =>
                 {
                     var ajMed = ajustesPendientes.Where(a => a.medicoId == g.Key.medicoId).ToList();
@@ -272,6 +284,9 @@ namespace Tyted.API.Controllers
                         g.Key.medicoId,
                         g.Key.medicoNombre,
                         g.Key.medicoRif,
+                        g.Key.medicoTipoPersonaIslr,
+                        g.Key.medicoEsExentoIslr,
+                        g.Key.medicoConceptoIslrSugeridoId,
                         g.Key.cuentaContablePasivo,
                         cantidadItems = g.Count(),
                         cantidadAjustes = ajMed.Count,
@@ -309,7 +324,62 @@ namespace Tyted.API.Controllers
                 .ThenByDescending(l => l.Id)
                 .ToListAsync();
 
-            return Ok(lista);
+            var liqIds = lista.Select(l => l.Id).ToList();
+            var retenciones = liqIds.Count > 0
+                ? await _context.RetencionesIslrEmitidas
+                    .AsNoTracking()
+                    .Where(r => r.EmpresaId == empresaId && r.LiquidacionMedicoId.HasValue && liqIds.Contains(r.LiquidacionMedicoId.Value) && r.Estado == "Emitida")
+                    .ToDictionaryAsync(r => r.LiquidacionMedicoId!.Value)
+                : new Dictionary<int, RetencionIslrEmitida>();
+
+            return Ok(lista.Select(l =>
+            {
+                retenciones.TryGetValue(l.Id, out var ret);
+                return new
+                {
+                    l.Id,
+                    l.EmpresaId,
+                    l.NumeroLiquidacion,
+                    l.MedicoId,
+                    l.Medico,
+                    l.FechaLiquidacion,
+                    l.Estado,
+                    l.TotalBrutoUSD,
+                    l.PorcentajeComisionClinica,
+                    l.MontoComisionClinicaUSD,
+                    l.NetoMedicoUSD,
+                    l.TasaDeCambio,
+                    l.TotalBrutoBs,
+                    l.MontoComisionClinicaBs,
+                    l.PorcentajeIslr,
+                    l.MontoSustraendoBs,
+                    l.MontoIslrRetenidoBs,
+                    l.NetoAPagarMedicoBs,
+                    l.CuentaBancariaId,
+                    l.CuentaContableBancoId,
+                    l.ReferenciaPago,
+                    l.NumeroFacturaMedico,
+                    l.NumeroControlMedico,
+                    l.FechaPago,
+                    l.AsientoLiquidacionId,
+                    l.AsientoPagoId,
+                    l.Observaciones,
+                    l.UsuarioId,
+                    l.Detalles,
+                    retencionIslr = ret == null ? null : new
+                    {
+                        ret.Id,
+                        ret.NumeroComprobante,
+                        ret.CodigoConcepto,
+                        ret.PorcentajeRetencion,
+                        ret.BaseImponibleBs,
+                        ret.SustraendoBs,
+                        ret.MontoRetenidoBs,
+                        ret.FechaRetencion,
+                        ret.EstadoDeclaracion
+                    }
+                };
+            }));
         }
 
         [HttpPost]
@@ -495,18 +565,39 @@ namespace Tyted.API.Controllers
                 var netoMedicoUsd = Math.Max(0m, Math.Round(totBrutoUsd - totComUsd, 2));
                 var netoMedicoAntesIslrBs = Math.Max(0m, Math.Round(totBrutoBs - totComBs, 2));
 
-                var pctIslr = Math.Max(0m, dto.PorcentajeIslr);
-                var sustraendoBs = dto.AplicaSustraendo && pctIslr > 0m && netoMedicoAntesIslrBs > 0m
-                    ? CatalogoIslr.CalcularSustraendo(pctIslr, utVigente)
-                    : 0m;
-                var islrRetenidoBs = pctIslr > 0m && netoMedicoAntesIslrBs > 0m
-                    ? Math.Max(0m, Math.Round((netoMedicoAntesIslrBs * (pctIslr / 100m)) - sustraendoBs, 2))
-                    : 0m;
+                var conceptoIslrIdEfectivo = dto.ConceptoIslrId.HasValue && dto.ConceptoIslrId.Value > 0
+                    ? dto.ConceptoIslrId
+                    : medico.ConceptoIslrSugeridoId;
+
+                var calcIslr = await _motorIslr.SimularCalculoAsync(new SolicitudCalculoIslr
+                {
+                    EmpresaId = dto.EmpresaId,
+                    FechaOperacion = fechaLiq,
+                    MedicoId = medico.Id,
+                    RifSujeto = medico.Rif,
+                    ConceptoOperacionalId = conceptoIslrIdEfectivo,
+                    MontoOperacionBs = netoMedicoAntesIslrBs,
+                    TasaBcvOperacion = tasaActual,
+                    PorcentajeRetencionManual = conceptoIslrIdEfectivo == null ? Math.Max(0m, dto.PorcentajeIslr) : null,
+                    AplicarSustraendoManual = dto.AplicaSustraendo,
+                    TipoPersonaManual = medico.TipoPersonaISLR
+                });
+
+                var pctIslr = calcIslr.DebeEmitirComprobante ? calcIslr.PorcentajeAplicado : 0m;
+                var sustraendoBs = calcIslr.DebeEmitirComprobante ? calcIslr.SustraendoBs : 0m;
+                var islrRetenidoBs = calcIslr.DebeEmitirComprobante ? calcIslr.MontoRetenidoBs : 0m;
                 var netoAPagarBs = Math.Max(0m, Math.Round(netoMedicoAntesIslrBs - islrRetenidoBs, 2));
 
                 var countEmp = await _context.LiquidacionesMedicos.CountAsync(l => l.EmpresaId == dto.EmpresaId);
                 var numeroLiq = $"LIQ-{DateTime.Now:yyyyMM}-{(countEmp + 1):D4}";
                 var usuarioId = _access.GetUsuarioId(User) ?? 1;
+
+                var facturaMedico = string.IsNullOrWhiteSpace(dto.NumeroFacturaMedico)
+                    ? null
+                    : dto.NumeroFacturaMedico.Trim();
+                var controlMedico = string.IsNullOrWhiteSpace(dto.NumeroControlMedico)
+                    ? null
+                    : dto.NumeroControlMedico.Trim();
 
                 var liq = new LiquidacionMedico
                 {
@@ -526,6 +617,8 @@ namespace Tyted.API.Controllers
                     MontoSustraendoBs = sustraendoBs,
                     MontoIslrRetenidoBs = islrRetenidoBs,
                     NetoAPagarMedicoBs = netoAPagarBs,
+                    NumeroFacturaMedico = facturaMedico,
+                    NumeroControlMedico = controlMedico,
                     Observaciones = dto.Observaciones,
                     UsuarioId = usuarioId,
                     Detalles = detallesLiq
@@ -533,6 +626,24 @@ namespace Tyted.API.Controllers
 
                 _context.LiquidacionesMedicos.Add(liq);
                 await _context.SaveChangesAsync();
+
+                if (calcIslr.DebeEmitirComprobante && islrRetenidoBs > 0m)
+                {
+                    await _retencionIslr.EmitirConResultadoAsync(
+                        empresaId: dto.EmpresaId,
+                        baseImponible: netoMedicoAntesIslrBs,
+                        porcentaje: pctIslr,
+                        tasaDeCambio: tasaActual,
+                        conceptoOperacionalId: calcIslr.ConceptoAplicadoId ?? conceptoIslrIdEfectivo,
+                        proveedorRif: medico.Rif,
+                        proveedorNombre: medico.NombreCompleto,
+                        numeroFactura: facturaMedico ?? liq.NumeroLiquidacion,
+                        numeroControl: controlMedico ?? "NA",
+                        liquidacionMedicoId: liq.Id,
+                        fechaOperacion: fechaLiq,
+                        generarAsientoContable: false, // Ya se contabiliza en GenerarAsientoLiquidacionMedicoAsync
+                        usuarioId: usuarioId);
+                }
 
                 foreach (var aj in ajustesAAplicar.Concat(ajustesParcialesPendientes))
                 {
@@ -626,6 +737,20 @@ namespace Tyted.API.Controllers
             if (liq.Estado == "Anulada") return BadRequest(new { message = "Ya estaba anulada." });
             if (liq.Estado == "Pagada") return BadRequest(new { message = "No se puede anular una liquidación ya pagada." });
 
+            var retVinculada = await _context.RetencionesIslrEmitidas
+                .FirstOrDefaultAsync(r => r.EmpresaId == liq.EmpresaId && r.LiquidacionMedicoId == liq.Id && r.Estado == "Emitida");
+            if (retVinculada != null && string.Equals(retVinculada.EstadoDeclaracion, "DECLARADA", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { message = "No se puede anular: su retención ISLR ya fue declarada/enterada al SENIAT." });
+            }
+
+            if (retVinculada != null)
+            {
+                var usuarioId = _access.GetUsuarioId(User) ?? 1;
+                // Evita duplicar reverso contable si el asiento principal lo revierte el flujo médico o no tiene asiento propio
+                await _retencionIslr.AnularAsync(retVinculada, $"Anulación liquidación {liq.NumeroLiquidacion}", usuarioId);
+            }
+
             liq.Estado = "Anulada";
             var ajustesAplicados = await _context.AjustesHonorariosMedicos
                 .Where(a => a.EmpresaId == liq.EmpresaId && a.LiquidacionAplicadaId == liq.Id && a.Estado == "APLICADO")
@@ -703,9 +828,12 @@ namespace Tyted.API.Controllers
         public List<int>? AjusteHonorarioIds { get; set; }
         public decimal? PorcentajeComisionClinica { get; set; }
         public decimal PorcentajeIslr { get; set; }
+        public int? ConceptoIslrId { get; set; }
         public bool AplicaSustraendo { get; set; } = true;
         public decimal? TasaDeCambio { get; set; }
         public DateTime? FechaLiquidacion { get; set; }
+        public string? NumeroFacturaMedico { get; set; }
+        public string? NumeroControlMedico { get; set; }
         public string? Observaciones { get; set; }
         public bool PagarInmediatamente { get; set; } = false;
         public int? CuentaBancariaId { get; set; }

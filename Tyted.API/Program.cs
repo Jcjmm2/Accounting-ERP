@@ -154,6 +154,7 @@ builder.Services.AddScoped<RetencionIvaService>();
 builder.Services.AddScoped<RetencionIvaRecibidaService>();
 builder.Services.AddScoped<LibroVentasService>();
 // Fiscal: retenciones de ISLR emitidas (monto retenido congelado en Bs.)
+builder.Services.AddScoped<IMotorCalculoIslrService, MotorCalculoIslrService>();
 builder.Services.AddScoped<RetencionIslrService>();
 // Motor unificado de pagos a proveedores (CxP + Compras + Gastos + Bancos + Retenciones)
 builder.Services.AddScoped<PagosProveedorService>();

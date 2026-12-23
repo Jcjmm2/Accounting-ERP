@@ -21,6 +21,12 @@ namespace Tyted.API.Models
         [StringLength(10)]
         public string? PersonaISLR { get; set; }
 
+        /// <summary>Fundaciones sin fines de lucro calificadas, entes públicos o bancos locales exentos de retención ISLR.</summary>
+        public bool EsExentoIslr { get; set; } = false;
+
+        /// <summary>Empresa emisora de radio (alícuota especial reducida del 3% en publicidad — PUB-04).</summary>
+        public bool EsRadioemisora { get; set; } = false;
+
         /// <summary>Ordinario | Especial | Formal | EntePublico (IVA Providencia SNAT/2025/000054).</summary>
         [StringLength(20)]
         public string CondicionIva { get; set; } = "Ordinario";

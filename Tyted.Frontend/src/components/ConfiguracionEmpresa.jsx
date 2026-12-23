@@ -71,7 +71,9 @@ const ConfiguracionEmpresa = () => {
         tasaRetencionIvaDefecto: 0,
         tipoPerfil: 'CONTABLE',
         formatoEmision: 'FORMA_LIBRE',
-        habilitarCashea: false
+        habilitarCashea: false,
+        momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
+        incluirFechaOperacionXml: false
     });
 
     // Estado para crear una NUEVA Empresa
@@ -81,7 +83,9 @@ const ConfiguracionEmpresa = () => {
         tasaRetencionIvaDefecto: 0,
         tipoPerfil: 'CONTABLE',
         formatoEmision: 'FORMA_LIBRE',
-        habilitarCashea: false
+        habilitarCashea: false,
+        momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
+        incluirFechaOperacionXml: false
     });
 
     // --- Configuración de Imprenta Digital (TFHKA v2.3) ---
@@ -159,7 +163,9 @@ const ConfiguracionEmpresa = () => {
                 formatoEmision: empresaActiva.formatoEmision || 'FORMA_LIBRE',
                 habilitarCashea: String(empresaActiva.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA'
                     ? true
-                    : Boolean(empresaActiva.habilitarCashea)
+                    : Boolean(empresaActiva.habilitarCashea),
+                momentoRetencionIslrDefecto: empresaActiva.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA',
+                incluirFechaOperacionXml: Boolean(empresaActiva.incluirFechaOperacionXml)
             });
             cargarConfigImprentaDigital(empresaActiva.id);
         }
@@ -1099,6 +1105,25 @@ const ConfiguracionEmpresa = () => {
                                 </small>
                             </>
                         )}
+
+                        <label style={{ fontSize: '0.8rem', color: '#93c5fd', marginTop: '8px' }}>Momento de Retención ISLR por defecto (Art. 1 Dec. 1.808):</label>
+                        <select
+                            value={empresaEdit.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA'}
+                            onChange={e => setEmpresaEdit({ ...empresaEdit, momentoRetencionIslrDefecto: e.target.value })}
+                            style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #334155', color: '#fff' }}
+                        >
+                            <option value="ABONO_EN_CUENTA">Al causar / registrar factura (Abono en cuenta — Recomendado)</option>
+                            <option value="AL_PAGAR">Al pagar en Cuentas por Pagar (Hecho generador = pago)</option>
+                        </select>
+
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px', fontSize: '0.78rem', color: '#cbd5e1', cursor: 'pointer' }}>
+                            <input
+                                type="checkbox"
+                                checked={Boolean(empresaEdit.incluirFechaOperacionXml)}
+                                onChange={e => setEmpresaEdit({ ...empresaEdit, incluirFechaOperacionXml: e.target.checked })}
+                            />
+                            Incluir &lt;FechaOperacion&gt; en XML ISLR SENIAT (desactivado = esquema estándar de 6 nodos XSD v2.3)
+                        </label>
 
                         <button type="submit" style={{ marginTop: '8px', padding: '8px', background: '#2563eb', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>
                             💾 Actualizar Empresa Activa

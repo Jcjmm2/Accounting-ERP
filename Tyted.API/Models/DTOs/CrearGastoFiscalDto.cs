@@ -33,6 +33,8 @@ public class CrearGastoFiscalDto
     public int? CuentaCajaBancoId { get; set; }
     public int? CuentaBancariaId { get; set; }
     public string? ReferenciaPago { get; set; }
+    public int? ConceptoIslrId { get; set; }
+    public decimal? BaseIslrBs { get; set; }
     public List<CrearGastoFiscalDetalleDto>? Detalles { get; set; }
 }
 

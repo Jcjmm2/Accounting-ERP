@@ -127,6 +127,12 @@ export function useRetencionIslr({ empresaId, retencionIslrPorCompra, retencionI
         porcentajeRetencion: pct,
         tasaDeCambio: Number(tasa) || 1
       });
+      if (r?.emitida === false) {
+        alert(`ℹ️ No se emitió comprobante de retención ISLR.\n${r.motivo || 'El monto retenido resultó en 0,00 Bs.'}`);
+        setModalIslr(null);
+        await cargarCompras();
+        return;
+      }
       alert(
         `✅ Comprobante de retención ISLR ${r.numeroComprobante} emitido.\n` +
         `Base (Bs.): ${fmt(r.baseImponibleBs)} · Retenido (${r.porcentajeRetencion}%): ${fmt(r.montoRetenidoBs)} Bs.`

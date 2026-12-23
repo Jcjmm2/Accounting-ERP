@@ -50,20 +50,40 @@ namespace Tyted.API.Models
         // pagar" que el motor de asientos usa en el Haber.
         // ------------------------------------------------------------------
 
+        /// <summary>Código interno normalizado de la matriz Decreto 1.808 (ej. "HON-01", "CON-03", "TEC-02").</summary>
+        [StringLength(20)]
+        public string? CodigoInterno { get; set; }
+
         /// <summary>Código de operación SENIAT de 3 dígitos (ej. "002", "055").</summary>
         [StringLength(3)]
         public string? CodigoSeniat { get; set; }
 
-        /// <summary>Tipo de entidad del proveedor: PNR | PJND | PJD.</summary>
+        /// <summary>Tipo de entidad del proveedor/médico: PNR | PNNR | PJD | PJND.</summary>
         [StringLength(4)]
         public string? TipoPersona { get; set; }
 
-        /// <summary>Tarifa de retención del Decreto 1.808 en porcentaje (ej. 3 = 3%).</summary>
+        /// <summary>Porcentaje de la operación que integra la base imponible (ej. 100, 90, 50, 30, 25).</summary>
+        [Column(TypeName = "decimal(6,2)")]
+        public decimal PorcentajeBaseImponible { get; set; } = 100m;
+
+        /// <summary>Tarifa de retención del Decreto 1.808 en porcentaje (ej. 3 = 3%; 0 cuando EsTarifa2 = true).</summary>
         [Column(TypeName = "decimal(18,4)")]
         public decimal? PorcentajeRetencion { get; set; }
 
-        /// <summary>True si el concepto permite descontar el sustraendo (sólo PNR).</summary>
+        /// <summary>True para conceptos PJND que aplican escala progresiva acumulativa anual Tarifa N° 2 (15% / 22% / 34%).</summary>
+        public bool EsTarifa2 { get; set; } = false;
+
+        /// <summary>True si el concepto permite descontar el sustraendo (sólo PNR al 1% o 3%).</summary>
         public bool AplicaSustraendo { get; set; }
+
+        /// <summary>Factor directo en UT del sustraendo (ej. 0.833334 para 1% y 2.500002 para 3%).</summary>
+        [Column(TypeName = "decimal(10,6)")]
+        public decimal FactorSustraendoUt { get; set; } = 0m;
+
+        /// <summary>True si admite N° Control "NA" en el XML SENIAT (ej. nómina o documentos sin control).</summary>
+        public bool PermiteControlNA { get; set; } = false;
+
+        public bool Activo { get; set; } = true;
 
         /// <summary>
         /// Sustraendo en Bolívares (Bs.) precalculado con la Unidad Tributaria

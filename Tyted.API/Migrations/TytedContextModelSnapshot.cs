@@ -151,6 +151,48 @@ namespace Tyted.API.Migrations
                     b.ToTable("AbonosCXP");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.AcumuladoTarifa2Islr", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("AnioFiscal")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("BaseAcumuladaBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("BaseAcumuladaUt")
+                        .HasColumnType("decimal(18, 6)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("FechaUltimaActualizacion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<decimal>("ImpuestoAcumuladoUt")
+                        .HasColumnType("decimal(18, 6)");
+
+                    b.Property<decimal>("RetenidoAcumuladoBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("RifSujeto")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId", "AnioFiscal", "RifSujeto")
+                        .IsUnique();
+
+                    b.ToTable("AcumuladosTarifa2Islr");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.AjusteHonorarioMedico", b =>
                 {
                     b.Property<int>("Id")
@@ -1030,11 +1072,20 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<bool>("Activo")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<bool>("AplicaRetencionIslr")
                         .HasColumnType("boolean");
 
                     b.Property<bool>("AplicaSustraendo")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("CodigoInterno")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<string>("CodigoSeniat")
                         .HasMaxLength(3)
@@ -1054,6 +1105,12 @@ namespace Tyted.API.Migrations
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("EsTarifa2")
+                        .HasColumnType("boolean");
+
+                    b.Property<decimal>("FactorSustraendoUt")
+                        .HasColumnType("decimal(10, 6)");
+
                     b.Property<decimal?>("MontoSustraendoBs")
                         .HasColumnType("decimal(18, 4)");
 
@@ -1061,6 +1118,14 @@ namespace Tyted.API.Migrations
                         .IsRequired()
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
+
+                    b.Property<bool>("PermiteControlNA")
+                        .HasColumnType("boolean");
+
+                    b.Property<decimal>("PorcentajeBaseImponible")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18, 4)")
+                        .HasDefaultValue(100m);
 
                     b.Property<decimal?>("PorcentajeRetencion")
                         .HasColumnType("decimal(18, 4)");
@@ -1084,6 +1149,8 @@ namespace Tyted.API.Migrations
                     b.HasIndex("ConceptoIslrSugeridoId");
 
                     b.HasIndex("CuentaContableId");
+
+                    b.HasIndex("EmpresaId", "CodigoInterno");
 
                     b.HasIndex("EmpresaId", "NombreConcepto")
                         .IsUnique();
@@ -1692,8 +1759,18 @@ namespace Tyted.API.Migrations
                     b.Property<bool>("HabilitarCashea")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IncluirFechaOperacionXml")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("LeyendaFactura")
                         .HasColumnType("text");
+
+                    b.Property<string>("MomentoRetencionIslrDefecto")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(25)
+                        .HasColumnType("character varying(25)")
+                        .HasDefaultValue("ABONO_EN_CUENTA");
 
                     b.Property<string>("RIF")
                         .IsRequired()
@@ -2224,6 +2301,14 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("NetoMedicoUSD")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<string>("NumeroControlMedico")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("NumeroFacturaMedico")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
                     b.Property<string>("NumeroLiquidacion")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -2646,12 +2731,18 @@ namespace Tyted.API.Migrations
                     b.Property<bool>("Activo")
                         .HasColumnType("boolean");
 
+                    b.Property<int?>("ConceptoIslrSugeridoId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("CuentaContablePasivo")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("EsExentoIslr")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Especialidad")
                         .HasMaxLength(150)
@@ -2677,7 +2768,16 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("TipoPersonaISLR")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("PNR");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("ConceptoIslrSugeridoId");
 
                     b.HasIndex("EmpresaId");
 
@@ -3376,6 +3476,9 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("StockMinimo")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<bool?>("SujetoRetencionIslr")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("TipoArt")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -3526,14 +3629,18 @@ namespace Tyted.API.Migrations
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("CodigoProv"));
 
                     b.Property<bool>("Activo")
-                        .HasColumnType("boolean");
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
 
                     b.Property<int?>("ConceptoIslrSugeridoId")
                         .HasColumnType("integer");
 
                     b.Property<string>("CondicionIva")
+                        .ValueGeneratedOnAdd()
                         .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Ordinario");
 
                     b.Property<string>("Contacto")
                         .HasColumnType("text");
@@ -3545,7 +3652,9 @@ namespace Tyted.API.Migrations
                         .HasColumnType("text");
 
                     b.Property<int>("DiasCredito")
-                        .HasColumnType("integer");
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(15);
 
                     b.Property<string>("Direccion")
                         .HasColumnType("text");
@@ -3556,6 +3665,12 @@ namespace Tyted.API.Migrations
 
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("EsExentoIslr")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("EsRadioemisora")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("PersonaISLR")
                         .HasMaxLength(10)
@@ -3719,18 +3834,34 @@ namespace Tyted.API.Migrations
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("EsTarifa2")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Estado")
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("EstadoDeclaracion")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("PENDIENTE");
+
                     b.Property<DateTime?>("FechaAnulacion")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("FechaDeclaracion")
                         .HasColumnType("timestamp without time zone");
 
                     b.Property<DateTime>("FechaRetencion")
                         .HasColumnType("timestamp without time zone");
 
                     b.Property<int?>("GastoId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("LiquidacionMedicoId")
                         .HasColumnType("integer");
 
                     b.Property<decimal>("MontoRetenidoBs")
@@ -3756,6 +3887,15 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<string>("PeriodoEnterado")
+                        .HasMaxLength(6)
+                        .HasColumnType("character varying(6)");
+
+                    b.Property<decimal>("PorcentajeBaseImponible")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18, 4)")
+                        .HasDefaultValue(100m);
+
                     b.Property<decimal>("PorcentajeRetencion")
                         .HasColumnType("decimal(18, 4)");
 
@@ -3773,6 +3913,9 @@ namespace Tyted.API.Migrations
                     b.Property<decimal>("TasaDeCambio")
                         .HasColumnType("decimal(18, 4)");
 
+                    b.Property<decimal>("UtAplicada")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CompraId")
@@ -3784,6 +3927,10 @@ namespace Tyted.API.Migrations
                     b.HasIndex("GastoId")
                         .IsUnique()
                         .HasFilter("\"GastoId\" IS NOT NULL AND \"Estado\" = 'Emitida'");
+
+                    b.HasIndex("LiquidacionMedicoId")
+                        .IsUnique()
+                        .HasFilter("\"LiquidacionMedicoId\" IS NOT NULL AND \"Estado\" = 'Emitida'");
 
                     b.ToTable("RetencionesIslrEmitidas");
                 });
@@ -4217,6 +4364,37 @@ namespace Tyted.API.Migrations
                     b.HasIndex("EmpresaId");
 
                     b.ToTable("UsuariosEmpresas");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.ValorUnidadTributaria", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Activo")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("FechaRegistro")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("FechaVigenciaDesde")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("GacetaOficial")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<decimal>("Valor")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Activo", "FechaVigenciaDesde");
+
+                    b.ToTable("ValoresUnidadTributaria");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.Venta", b =>
@@ -5119,6 +5297,16 @@ namespace Tyted.API.Migrations
                     b.Navigation("Lote");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.Medico", b =>
+                {
+                    b.HasOne("Tyted.API.Models.ConceptoOperacional", "ConceptoIslrSugerido")
+                        .WithMany()
+                        .HasForeignKey("ConceptoIslrSugeridoId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("ConceptoIslrSugerido");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.MovimientoBancario", b =>
                 {
                     b.HasOne("Tyted.API.Models.CuentaBancaria", "CuentaBancaria")
@@ -5342,11 +5530,18 @@ namespace Tyted.API.Migrations
                         .WithMany()
                         .HasForeignKey("GastoId");
 
+                    b.HasOne("Tyted.API.Models.LiquidacionMedico", "LiquidacionMedico")
+                        .WithMany()
+                        .HasForeignKey("LiquidacionMedicoId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Compra");
 
                     b.Navigation("ConceptoOperacional");
 
                     b.Navigation("Gasto");
+
+                    b.Navigation("LiquidacionMedico");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.RetencionIvaEmitida", b =>

@@ -250,6 +250,12 @@ namespace Tyted.API.Controllers
                     compra.CodigoProv = dto.ProveedorId.Value;
                 }
 
+                var compraBaseIslrDeclarada = await _context.RetencionesIslrEmitidas
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(r => r.CompraId == compra.Id && r.EmpresaId == compra.EmpresaId && r.Estado == "Emitida" && r.EstadoDeclaracion == "DECLARADA");
+                if (compraBaseIslrDeclarada != null)
+                    return BadRequest(new { message = $"El período {compraBaseIslrDeclarada.PeriodoEnterado} ya fue declarado y enterado al SENIAT; no se permiten anulaciones ni ajustes retroactivos de ISLR sin reabrir para Declaración Sustitutiva." });
+
                 await _validadorDuplicado.ValidarYArrojarSiDuplicadoAsync(
                     compra.EmpresaId,
                     compra.CodigoProv,

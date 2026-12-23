@@ -42,9 +42,30 @@ public class RetencionIslrController : ControllerBase
         return Ok(lista);
     }
 
+    /// <summary>Simulación pura del cálculo ISLR (Decreto 1.808 / Tarifa 2 PJND / exenciones) sin persistir.</summary>
+    [HttpPost("simular")]
+    public async Task<ActionResult<CalculoIslrResultado>> Simular([FromBody] SolicitudCalculoIslr solicitud)
+    {
+        if (solicitud is null || solicitud.EmpresaId <= 0)
+            return BadRequest(new { message = "Indique la empresa activa (empresaId)." });
+
+        await _access.ValidarAccesoYRolAsync(User, solicitud.EmpresaId,
+            "AdminEmpresa", "Contador", "AlmacenCompras", "FacturacionCaja");
+
+        try
+        {
+            var resultado = await _service.SimularAsync(solicitud);
+            return Ok(resultado);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     /// <summary>Emite el comprobante de retención de ISLR (base imponible en Bs.).</summary>
     [HttpPost]
-    public async Task<ActionResult<RetencionIslrEmitida>> Emitir([FromBody] EmitirRetencionIslrRequest request)
+    public async Task<IActionResult> Emitir([FromBody] EmitirRetencionIslrRequest request)
     {
         if (request is null)
             return BadRequest(new { message = "La petición no es válida." });
@@ -52,14 +73,15 @@ public class RetencionIslrController : ControllerBase
             return BadRequest(new { message = "Indique la empresa activa (empresaId)." });
         if (request.BaseImponibleBs <= 0)
             return BadRequest(new { message = "La base imponible en Bolívares (baseImponibleBs) debe ser mayor a cero." });
-        if (request.PorcentajeRetencion <= 0)
-            return BadRequest(new { message = "Indique el porcentaje de retención de ISLR." });
+        if (!request.ConceptoOperacionalId.HasValue && request.PorcentajeRetencion <= 0)
+            return BadRequest(new { message = "Indique el concepto o porcentaje de retención de ISLR." });
 
         await _access.ValidarAccesoYRolAsync(User, request.EmpresaId, "AdminEmpresa", "Contador", "AlmacenCompras");
 
         try
         {
-            var retencion = await _service.EmitirAsync(
+            var usuarioId = await ObtenerUsuarioIdAsync();
+            var resultado = await _service.EmitirConResultadoAsync(
                 request.EmpresaId,
                 request.BaseImponibleBs,
                 request.PorcentajeRetencion,
@@ -70,8 +92,24 @@ public class RetencionIslrController : ControllerBase
                 request.ProveedorRif,
                 request.ProveedorNombre,
                 request.NumeroFactura,
-                request.NumeroControl);
-            return Ok(retencion);
+                request.NumeroControl,
+                request.LiquidacionMedicoId,
+                request.FechaOperacion,
+                request.GenerarAsientoContable,
+                usuarioId);
+
+            if (!resultado.Emitida)
+            {
+                return Ok(new
+                {
+                    emitida = false,
+                    montoRetenidoBs = 0m,
+                    motivo = resultado.Motivo,
+                    calculo = resultado.Calculo
+                });
+            }
+
+            return Ok(resultado.Retencion);
         }
         catch (InvalidOperationException ex)
         {
@@ -158,6 +196,12 @@ public class EmitirRetencionIslrRequest
     public int? CompraId { get; set; }
     /// <summary>Documento de origen: gasto fiscal. Exclusivo con CompraId.</summary>
     public int? GastoId { get; set; }
+    /// <summary>Documento de origen: liquidación médica (honorarios por cuenta de terceros).</summary>
+    public int? LiquidacionMedicoId { get; set; }
+    /// <summary>Fecha del hecho generador (opcional; default fecha del documento origen).</summary>
+    public DateTime? FechaOperacion { get; set; }
+    /// <summary>Si es true, contabiliza automáticamente en el mismo acto (false para LiquidacionesMedicos que ya contabilizan).</summary>
+    public bool GenerarAsientoContable { get; set; } = false;
     public string? ProveedorRif { get; set; }
     public string? ProveedorNombre { get; set; }
     public string? NumeroFactura { get; set; }
