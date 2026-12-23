@@ -316,7 +316,10 @@ namespace Tyted.API.Controllers
         // 2. ABONAR A CUENTA POR PAGAR (Proveedores)
         // ==========================================
         [HttpGet("cxp/pendientes")]
-        public async Task<ActionResult> GetCXPPendientes([FromQuery] int empresaId, [FromQuery] bool incluirPagadas = false)
+        public async Task<ActionResult> GetCXPPendientes(
+            [FromQuery] int empresaId,
+            [FromQuery] bool incluirPagadas = false,
+            [FromQuery] string? estadoFiltro = null)
         {
             if (empresaId <= 0)
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
@@ -329,27 +332,58 @@ namespace Tyted.API.Controllers
                 .ThenInclude(cp => cp!.Proveedor)
                 .Where(c => c.EmpresaId == empresaId && c.Estado != "Anulada");
 
-            if (!incluirPagadas)
-                query = query.Where(c => c.Estado == "Pendiente" && c.SaldoPendienteUSD > 0);
+            var estNorm = (estadoFiltro ?? (incluirPagadas ? "TODAS" : "PENDIENTES")).Trim().ToUpperInvariant();
+            if (estNorm == "PAGADAS")
+                query = query.Where(c => c.Estado == "Pagada" || c.SaldoPendienteUSD <= 0.005m);
+            else if (estNorm == "PENDIENTES")
+                query = query.Where(c => c.Estado == "Pendiente" && c.SaldoPendienteUSD > 0.005m);
 
-            var lista = await query
-                .OrderBy(c => c.FechaVencimiento)
-                .Select(c => new
+            var cxps = await query
+                .OrderByDescending(c => estNorm == "PENDIENTES" ? DateTime.MinValue : c.FechaRegistro)
+                .ThenBy(c => c.FechaVencimiento)
+                .ToListAsync();
+
+            var cxpIds = cxps.Select(c => c.Id).ToList();
+            var abonosStats = cxpIds.Count > 0
+                ? (await _context.AbonosCXP
+                    .AsNoTracking()
+                    .Where(a => a.EmpresaId == empresaId && cxpIds.Contains(a.CuentaPorPagarId))
+                    .Select(a => new { a.CuentaPorPagarId, a.MontoAbonadoMonedaBase, a.MontoAbonadoBs })
+                    .ToListAsync())
+                    .GroupBy(a => a.CuentaPorPagarId)
+                    .ToDictionary(g => g.Key, g => new
+                    {
+                        Cantidad = g.Count(),
+                        TotalUsd = g.Sum(x => x.MontoAbonadoMonedaBase),
+                        TotalBs = g.Sum(x => x.MontoAbonadoBs)
+                    })
+                : new();
+
+            var lista = cxps.Select(c =>
+            {
+                abonosStats.TryGetValue(c.Id, out var st);
+                return new
                 {
                     c.Id,
                     c.CompraId,
                     NumeroFactura = c.Compra != null ? c.Compra.NumeroFactura : string.Empty,
                     NumeroControl = c.Compra != null ? c.Compra.NumeroControl : string.Empty,
                     FechaCompra = c.Compra != null ? c.Compra.FechaCompra : c.FechaRegistro,
+                    TipoMoneda = c.Compra?.TipoMoneda ?? "USD",
+                    TasaCompra = c.Compra?.TasaDeCambio ?? 0m,
+                    TotalOriginalBs = c.Compra?.TotalMonedaExt,
                     Proveedor = c.Compra != null && c.Compra.Proveedor != null
                         ? new { c.Compra.Proveedor.CodigoProv, c.Compra.Proveedor.Razonsocial, c.Compra.Proveedor.RIF }
                         : null,
                     TotalOriginalUSD = c.MontoTotalUSD,
                     SaldoRestanteUSD = c.SaldoPendienteUSD,
+                    TotalAbonadoUSD = st?.TotalUsd ?? Math.Max(0m, c.MontoTotalUSD - c.SaldoPendienteUSD),
+                    TotalAbonadoBs = st?.TotalBs ?? 0m,
+                    CantidadAbonos = st?.Cantidad ?? 0,
                     c.FechaVencimiento,
-                    c.Estado
-                })
-                .ToListAsync();
+                    Estado = c.SaldoPendienteUSD <= 0.005m ? "Pagada" : c.Estado
+                };
+            }).ToList();
 
             return Ok(lista);
         }
@@ -366,9 +400,33 @@ namespace Tyted.API.Controllers
                 .AsNoTracking()
                 .Where(a => a.EmpresaId == empresaId && a.CuentaPorPagarId == cuentaId)
                 .OrderByDescending(a => a.FechaAbono)
+                .ThenByDescending(a => a.Id)
                 .ToListAsync();
 
-            return Ok(abonos);
+            var bancoIds = abonos.Where(a => a.CuentaBancariaId.HasValue).Select(a => a.CuentaBancariaId!.Value).Distinct().ToList();
+            var bancosMap = bancoIds.Count > 0
+                ? await _context.CuentasBancarias.AsNoTracking()
+                    .Where(b => b.EmpresaId == empresaId && bancoIds.Contains(b.Id))
+                    .ToDictionaryAsync(b => b.Id, b => $"{b.Banco} · {b.NumeroCuenta}")
+                : new Dictionary<int, string>();
+
+            return Ok(abonos.Select(a => new
+            {
+                a.Id,
+                a.EmpresaId,
+                a.CuentaPorPagarId,
+                a.FechaAbono,
+                a.MontoAbonadoMonedaBase,
+                a.TasaDeCambio,
+                a.MontoAbonadoBs,
+                a.MetodoPago,
+                a.CuentaContableId,
+                a.CuentaBancariaId,
+                BancoNombre = a.CuentaBancariaId.HasValue && bancosMap.TryGetValue(a.CuentaBancariaId.Value, out var bn) ? bn : null,
+                a.Referencia,
+                a.AsientoContableId,
+                a.Notas
+            }));
         }
 
         [HttpPost("cxp/abono")]
@@ -378,7 +436,9 @@ namespace Tyted.API.Controllers
                 return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
             await _access.ValidarAccesoYRolAsync(User, empresaId,
                 "AdminEmpresa", "Contador", "AlmacenCompras");
-            if (dto == null || dto.MontoAbonadoMonedaBase <= 0m)
+            var esPagoEnBs = string.Equals(dto?.MonedaPago?.Trim(), "VES", StringComparison.OrdinalIgnoreCase)
+                && (dto?.MontoAbonadoBs ?? 0m) > 0m;
+            if (dto == null || (!esPagoEnBs && dto.MontoAbonadoMonedaBase <= 0m) || (esPagoEnBs && (dto.MontoAbonadoBs ?? 0m) <= 0m))
                 return BadRequest("El monto del pago debe ser mayor que cero.");
 
             var cuenta = await _context.CuentasPorPagar
@@ -390,13 +450,48 @@ namespace Tyted.API.Controllers
             if (cuenta.Estado == "Pagada") return BadRequest("Esta deuda ya ha sido liquidada.");
             if (cuenta.Estado == "Anulada") return BadRequest("Esta cuenta por pagar fue anulada.");
 
-            if (dto.MontoAbonadoMonedaBase > cuenta.SaldoPendienteUSD + 0.01m)
-                return BadRequest("El pago no puede exceder la deuda actual.");
+            var fechaPagoEfectiva = dto.FechaPago.HasValue && dto.FechaPago.Value != default
+                ? (dto.FechaPago.Value.TimeOfDay == TimeSpan.Zero ? dto.FechaPago.Value.Date.AddHours(12) : dto.FechaPago.Value)
+                : DateTime.Now;
+
+            var tasaBcv = dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m
+                ? dto.TasaDeCambio.Value
+                : await _context.TasaDeCambio
+                    .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
+                        && (t.EmpresaId == empresaId || t.EmpresaId == null)
+                        && t.FechaVigencia < fechaPagoEfectiva.Date.AddDays(1))
+                    .OrderByDescending(t => t.EmpresaId == empresaId)
+                    .ThenByDescending(t => t.FechaVigencia)
+                    .Select(t => t.Tasa)
+                    .FirstOrDefaultAsync();
+            var tasaEfectiva = tasaBcv > 0m ? tasaBcv : (cuenta.Compra?.TasaDeCambio > 0m ? cuenta.Compra.TasaDeCambio : 1m);
+
+            decimal montoBs;
+            decimal montoPagoUsd;
+            if (esPagoEnBs)
+            {
+                montoBs = Math.Round(dto.MontoAbonadoBs!.Value, 2, MidpointRounding.AwayFromZero);
+                var usdCalculado = Math.Round(montoBs / tasaEfectiva, 2, MidpointRounding.AwayFromZero);
+                if (usdCalculado > cuenta.SaldoPendienteUSD + 0.02m)
+                    return BadRequest("El pago excede la deuda actual.");
+                montoPagoUsd = Math.Min(usdCalculado, cuenta.SaldoPendienteUSD);
+            }
+            else
+            {
+                var usdSolicitado = Math.Round(dto.MontoAbonadoMonedaBase, 2, MidpointRounding.AwayFromZero);
+                if (usdSolicitado > cuenta.SaldoPendienteUSD + 0.02m)
+                    return BadRequest("El pago no puede exceder la deuda actual.");
+                montoPagoUsd = Math.Min(usdSolicitado, cuenta.SaldoPendienteUSD);
+                montoBs = dto.MontoAbonadoBs.HasValue && dto.MontoAbonadoBs.Value > 0m
+                    ? Math.Round(dto.MontoAbonadoBs.Value, 2, MidpointRounding.AwayFromZero)
+                    : Math.Round(montoPagoUsd * tasaEfectiva, 2, MidpointRounding.AwayFromZero);
+            }
 
             var metodo = dto.MetodoPago ?? "Transferencia";
             var esEfectivo = metodo.Contains("Efectivo", StringComparison.OrdinalIgnoreCase);
 
             int? cuentaContableId = dto.CuentaContableId;
+            bool bancoEnUsd = false;
             if (!esEfectivo)
             {
                 if (!dto.CuentaBancariaId.HasValue || dto.CuentaBancariaId.Value <= 0)
@@ -411,12 +506,12 @@ namespace Tyted.API.Controllers
                     return BadRequest(new { message = "La cuenta bancaria seleccionada no existe o está inactiva." });
 
                 cuentaContableId = banco.CuentaContableId;
+                bancoEnUsd = string.Equals(banco.Moneda, "USD", StringComparison.OrdinalIgnoreCase);
             }
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                var montoPagoUsd = Math.Min(dto.MontoAbonadoMonedaBase, cuenta.SaldoPendienteUSD);
                 cuenta.SaldoPendienteUSD = Math.Round(cuenta.SaldoPendienteUSD - montoPagoUsd, 2);
 
                 if (cuenta.SaldoPendienteUSD <= 0.005m)
@@ -424,18 +519,6 @@ namespace Tyted.API.Controllers
                     cuenta.SaldoPendienteUSD = 0m;
                     cuenta.Estado = "Pagada";
                 }
-
-                var tasaBcv = dto.TasaDeCambio.HasValue && dto.TasaDeCambio.Value > 0m
-                    ? dto.TasaDeCambio.Value
-                    : await _context.TasaDeCambio
-                        .Where(t => t.MonedaOrigen == "USD" && t.MonedaDestino == "VES"
-                            && (t.EmpresaId == empresaId || t.EmpresaId == null))
-                        .OrderByDescending(t => t.EmpresaId == empresaId)
-                        .ThenByDescending(t => t.FechaVigencia)
-                        .Select(t => t.Tasa)
-                        .FirstOrDefaultAsync();
-                var tasaEfectiva = tasaBcv > 0m ? tasaBcv : 1m;
-                var montoBs = Math.Round(montoPagoUsd * tasaEfectiva, 2);
 
                 var usuarioId = await ObtenerUsuarioIdAsync();
                 var usuarioNombre = User.FindFirstValue(ClaimTypes.Name) ?? "SISTEMA";
@@ -450,7 +533,7 @@ namespace Tyted.API.Controllers
                 }
 
                 var asientoRes = await _motor.GenerarAsientoPagoCxpAsync(
-                    cuenta, montoBs, cuentaContableId, DateTime.Now, usuarioId, dto.Referencia);
+                    cuenta, montoBs, cuentaContableId, fechaPagoEfectiva, usuarioId, dto.Referencia);
                 if (!asientoRes.Generada)
                 {
                     await transaction.RollbackAsync();
@@ -461,7 +544,7 @@ namespace Tyted.API.Controllers
                 {
                     EmpresaId = empresaId,
                     CuentaPorPagarId = cuenta.Id,
-                    FechaAbono = DateTime.Now,
+                    FechaAbono = fechaPagoEfectiva,
                     MontoAbonadoMonedaBase = montoPagoUsd,
                     TasaDeCambio = tasaEfectiva,
                     MontoAbonadoBs = montoBs,
@@ -494,7 +577,7 @@ namespace Tyted.API.Controllers
                         EstadoLiquidacion = "EN_CAJA",
                         AsientoLiquidacionId = asientoRes.AsientoId,
                         Concepto = $"Pago a proveedor {nombreProv} en efectivo (Fact. {cuenta.Compra?.NumeroFactura ?? "-"})",
-                        Fecha = DateTime.Now,
+                        Fecha = fechaPagoEfectiva,
                         Usuario = usuarioNombre
                     });
                 }
@@ -505,7 +588,7 @@ namespace Tyted.API.Controllers
                         dto.CuentaBancariaId,
                         cuentaContableId,
                         asientoRes.AsientoId,
-                        DateTime.Now,
+                        fechaPagoEfectiva,
                         "EGRESO",
                         "PAGO_PROVEEDOR",
                         dto.Referencia,
@@ -514,7 +597,7 @@ namespace Tyted.API.Controllers
                         cuenta.Id,
                         montoBs,
                         tasaEfectiva,
-                        null,
+                        bancoEnUsd ? montoPagoUsd : null,
                         saveChanges: false);
                 }
 
@@ -525,6 +608,9 @@ namespace Tyted.API.Controllers
                 {
                     message = "Pago a proveedor registrado y contabilizado",
                     saldoDeudaUSD = cuenta.SaldoPendienteUSD,
+                    montoPagadoBs = montoBs,
+                    montoPagadoUSD = montoPagoUsd,
+                    tasaAplicada = tasaEfectiva,
                     estado = cuenta.Estado,
                     asientoId = asientoRes.AsientoId
                 });

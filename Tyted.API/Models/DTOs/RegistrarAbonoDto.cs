@@ -20,5 +20,10 @@ namespace Tyted.API.DTOs
         public int? PorcentajeRetencionIva { get; set; }
         public decimal? MontoRetencionIvaBs { get; set; }
         public decimal? MontoRetencionIvaUSD { get; set; }
+
+        // --- Pago bimonetario exacto en CxP (preferencia Bs. y fecha BCV histórica) ---
+        public string? MonedaPago { get; set; }
+        public decimal? MontoAbonadoBs { get; set; }
+        public DateTime? FechaPago { get; set; }
     }
 }
