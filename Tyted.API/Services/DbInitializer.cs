@@ -302,6 +302,12 @@ namespace Tyted.API.Services
                 ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "ReferenciaPago" character varying(100) NULL;
                 ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "AsientoPagoId" integer NULL;
                 ALTER TABLE "Gastos" ADD COLUMN IF NOT EXISTS "FechaPago" timestamp without time zone NULL;
+                ALTER TABLE "Proveedores" ADD COLUMN IF NOT EXISTS "CondicionIva" character varying(20) NOT NULL DEFAULT 'Ordinario';
+                ALTER TABLE "Proveedores" ADD COLUMN IF NOT EXISTS "PorcentajeRetencionIvaHabitual" integer NULL;
+                ALTER TABLE "Proveedores" ADD COLUMN IF NOT EXISTS "ConceptoIslrSugeridoId" integer NULL;
+                ALTER TABLE "Proveedores" ADD COLUMN IF NOT EXISTS "CuentaContableCxpId" integer NULL;
+                ALTER TABLE "Proveedores" ADD COLUMN IF NOT EXISTS "DiasCredito" integer NOT NULL DEFAULT 15;
+                ALTER TABLE "Proveedores" ADD COLUMN IF NOT EXISTS "Activo" boolean NOT NULL DEFAULT TRUE;
                 """;
             context.Database.ExecuteSqlRaw(ddl);
         }

@@ -259,7 +259,7 @@ export default function CuentasPorPagar() {
         setAvisoImportBcv('');
         setEmitirRetIvaPct(0);
         setAplicarIslrEnPago(false);
-        setIslrConceptoId('');
+        setIslrConceptoId(c.proveedor?.conceptoIslrSugeridoId ? String(c.proveedor.conceptoIslrSugeridoId) : '');
         setIslrBaseBs(num(c.baseImponibleBs) > 0 ? round2(num(c.baseImponibleBs)).toFixed(2) : '');
         cargarBancos();
         if (!c.retencionIslr) {
@@ -882,11 +882,14 @@ export default function CuentasPorPagar() {
                                             <div style={{ display: 'grid', gap: '6px', marginTop: '8px' }}>
                                                 <select value={islrConceptoId} onChange={(e) => { setMontoEditadoManual(false); setIslrConceptoId(e.target.value); }} style={{ padding: '5px 8px', borderRadius: '5px', border: '1px solid #93c5fd', fontSize: '0.78rem' }}>
                                                     <option value="">Seleccione concepto ISLR…</option>
-                                                    {conceptosIslr.map(ci => (
-                                                        <option key={ci.id} value={ci.id}>
-                                                            [{ci.codigoSeniat}] {ci.nombreConcepto} ({ci.porcentajeRetencion}%{ci.aplicaSustraendo ? ` · Sustr. ${fmtBs(ci.montoSustraendoBs)}` : ''})
-                                                        </option>
-                                                    ))}
+                                                    {conceptosIslr.map(ci => {
+                                                        const esSugerido = String(seleccionada.proveedor?.conceptoIslrSugeridoId || '') === String(ci.id);
+                                                        return (
+                                                            <option key={ci.id} value={ci.id}>
+                                                                {esSugerido ? '⭐ ' : ''}[{ci.codigoSeniat}] {ci.nombreConcepto} ({ci.porcentajeRetencion}%{ci.aplicaSustraendo ? ` · Sustr. ${fmtBs(ci.montoSustraendoBs)}` : ''})
+                                                            </option>
+                                                        );
+                                                    })}
                                                 </select>
                                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', alignItems: 'center' }}>
                                                     <div>

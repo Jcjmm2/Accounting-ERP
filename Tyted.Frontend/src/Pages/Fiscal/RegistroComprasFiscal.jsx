@@ -15,14 +15,8 @@ import TablaDocumentosCombinados from './TablaDocumentosCombinados';
 import ModalRetencionIslr from './ModalRetencionIslr';
 import ModalRelacionRetencionesIslr from './ModalRelacionRetencionesIslr';
 import ModalConsultaEdicionDocFiscal from './ModalConsultaEdicionDocFiscal';
-import InputIdentificacionFiscal from '../../components/Common/InputIdentificacionFiscal';
+import ModalProveedor from '../../components/Common/ModalProveedor';
 import { descargarComprobanteRetencionIvaPdf, imprimirComprobanteRetencionIva } from '../../Utils/comprobanteRetencionIva';
-import {
-  normalizarMayusculas,
-  descomponerDocumento,
-  validarDocumentoFiscal
-} from '../../Utils/identificacionFiscal';
-import { controlFiscal, labelFiscal } from '../../components/Fiscal/fiscalFormStyles';
 
 export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrirFormularioAlEntrar = false } = {}) {
   const { empresaActiva, periodoActivo, tasa, periodos } = useContext(ConfigContext);
@@ -48,8 +42,6 @@ export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrir
   }, [empresaId]);
   // --- ALTA RÁPIDA DE PROVEEDOR FISCAL (botón ➕ junto al selector) ---
   const [modalProveedorRapido, setModalProveedorRapido] = useState(false);
-  const [proveedorNuevo, setProveedorNuevo] = useState({ rif: '', razonsocial: '', telefono: '', direccion: '' });
-  const [guardandoProveedorRapido, setGuardandoProveedorRapido] = useState(false);
   const altaCompra = useAltaCompraFiscal({ empresaId, cargarCompras: libro.cargarCompras });
   const altaGasto = useAltaGasto({
     empresaId, proveedores, cargarCompras: libro.cargarCompras,
@@ -88,30 +80,35 @@ export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrir
       await altaGasto.cargarConceptos();
     }
   };
-  // Alta rápida de proveedor (botón ➕ junto al selector): crea el tercero en la
-  // empresa activa y lo asigna al formulario activo (FACTURA o GASTO).
-  const altaProveedorRapido = async () => {
-    const razonsocial = normalizarMayusculas(proveedorNuevo.razonsocial);
-    if (!razonsocial) { alert('⚠️ Indique la razón social del proveedor.'); return; }
-    const partes = descomponerDocumento(proveedorNuevo.rif, 'RIF', false);
-    const validDoc = validarDocumentoFiscal({ ...partes, tipoIdentificacion: 'RIF', exigirRif: true });
-    if (!validDoc.valido) { alert(`⚠️ ${validDoc.error}`); return; }
-    setGuardandoProveedorRapido(true);
-    try {
-      const nuevo = await fiscalApi.crearProveedor({ ...proveedorNuevo, rif: validDoc.canonico, razonsocial, empresaId });
-      setProveedores((prev) => [...prev, nuevo]);
-      const codigoProv = String(nuevo?.codigoProv ?? '');
-      if (tipoAlta === 'FACTURA') altaCompra.setFormCompra((f) => ({ ...f, codigoProv }));
-      else altaGasto.setFormGasto((f) => ({ ...f, codigoProv }));
-      setProveedorNuevo({ rif: '', razonsocial: '', telefono: '', direccion: '' });
-      setModalProveedorRapido(false);
-      alert('✅ Proveedor creado y asignado (empresa activa).');
-    } catch (error) {
-      console.error('Error creando el proveedor:', error);
-      alert(`❌ No se pudo crear el proveedor:\n${mensajeErrorApi(error)}`);
-    } finally {
-      setGuardandoProveedorRapido(false);
+  const onProveedorCreado = (nuevo) => {
+    setProveedores((prev) => [...prev, nuevo]);
+    const codigoProv = String(nuevo?.codigoProv ?? '');
+    const esEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+    const pctHabitual = (nuevo?.porcentajeRetencionIvaHabitual !== null && nuevo?.porcentajeRetencionIvaHabitual !== undefined)
+      ? Number(nuevo.porcentajeRetencionIvaHabitual)
+      : (Number(empresaActiva?.tasaRetencionIvaDefecto) || 75);
+    const dias = Number.isFinite(Number(nuevo?.diasCredito)) ? Number(nuevo.diasCredito) : 15;
+    const calcVenc = (fIso) => {
+      const dt = /^\d{4}-\d{2}-\d{2}/.test(String(fIso || '')) ? new Date(`${String(fIso).slice(0, 10)}T12:00:00`) : new Date();
+      dt.setDate(dt.getDate() + dias);
+      return dt.toISOString().slice(0, 10);
+    };
+    if (tipoAlta === 'FACTURA') {
+      altaCompra.setFormCompra((f) => ({
+        ...f,
+        codigoProv,
+        fechaVencimiento: calcVenc(f.fecha),
+        porcentajeRetencionIva: esEspecial ? pctHabitual : 0
+      }));
+    } else {
+      altaGasto.setFormGasto((f) => ({
+        ...f,
+        codigoProv,
+        fechaVencimiento: calcVenc(f.fecha),
+        porcentajeRetencionIva: esEspecial ? pctHabitual : 0
+      }));
     }
+    setModalProveedorRapido(false);
   };
 
   const alternarConsultas = () => {
@@ -605,49 +602,14 @@ export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrir
         onCerrar={() => setMostrarRelacionIslr(false)}
       />
 
-      {/* Modal de alta rápida de proveedor (registrar RIF sin salir del libro) */}
-      {modalProveedorRapido && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '16px' }}>
-          <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', padding: '20px', width: '100%', maxWidth: '420px' }}>
-            <h3 style={{ margin: '0 0 4px 0', color: '#34d399', fontSize: '1.05rem' }}>➕ Nuevo proveedor</h3>
-            <p style={{ margin: '0 0 16px 0', color: '#94a3b8', fontSize: '0.78rem' }}>
-              Registre el RIF y la razón social; quedará en la empresa activa y asignado al documento.
-            </p>
-            <div style={{ display: 'grid', gap: '12px' }}>
-              <div>
-                <InputIdentificacionFiscal
-                  label="RIF (Módulo 11 obligatorio) *"
-                  value={proveedorNuevo.rif}
-                  tipoIdentificacion="RIF"
-                  permitirSoloCedula={false}
-                  tema="dark"
-                  onChange={(res) => setProveedorNuevo((prev) => ({
-                    ...prev,
-                    rif: res.valido ? res.canonico : res.rawCanonicoParcial
-                  }))}
-                />
-              </div>
-              <div>
-                <label style={labelFiscal}>Razón Social *</label>
-                <input
-                  type="text"
-                  value={proveedorNuevo.razonsocial}
-                  onChange={(e) => setProveedorNuevo({ ...proveedorNuevo, razonsocial: e.target.value.toUpperCase() })}
-                  onBlur={(e) => setProveedorNuevo({ ...proveedorNuevo, razonsocial: normalizarMayusculas(e.target.value) })}
-                  placeholder="RAZÓN SOCIAL"
-                  style={controlFiscal}
-                />
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
-              <button type="button" onClick={() => { setModalProveedorRapido(false); setProveedorNuevo({ rif: '', razonsocial: '', telefono: '', direccion: '' }); }} style={{ flex: 1, background: '#475569', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: 'pointer', fontWeight: 'bold' }}>Cancelar</button>
-              <button type="button" onClick={altaProveedorRapido} disabled={guardandoProveedorRapido} style={{ flex: 1, background: '#16a34a', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', cursor: guardandoProveedorRapido ? 'wait' : 'pointer', fontWeight: 'bold', opacity: guardandoProveedorRapido ? 0.6 : 1 }}>
-                {guardandoProveedorRapido ? '⏳ Creando…' : '💾 Crear y asignar'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Modal compartido de alta rápida de proveedor */}
+      <ModalProveedor
+        abierto={modalProveedorRapido}
+        empresaId={empresaId}
+        tema="dark"
+        onCerrar={() => setModalProveedorRapido(false)}
+        onGuardado={onProveedorCreado}
+      />
     </div>
   );
 }

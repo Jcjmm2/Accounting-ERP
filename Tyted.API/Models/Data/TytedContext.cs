@@ -338,6 +338,15 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<Cliente>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<Medico>().HasIndex(m => m.EmpresaId);
             modelBuilder.Entity<Proveedor>().HasIndex(p => p.EmpresaId);
+            modelBuilder.Entity<Proveedor>().HasIndex(p => new { p.EmpresaId, p.Activo });
+            modelBuilder.Entity<Proveedor>().Property(p => p.Activo).HasDefaultValue(true);
+            modelBuilder.Entity<Proveedor>().Property(p => p.DiasCredito).HasDefaultValue(15);
+            modelBuilder.Entity<Proveedor>().Property(p => p.CondicionIva).HasDefaultValue("Ordinario");
+            modelBuilder.Entity<Proveedor>()
+                .HasOne(p => p.ConceptoIslrSugerido)
+                .WithMany()
+                .HasForeignKey(p => p.ConceptoIslrSugeridoId)
+                .OnDelete(DeleteBehavior.SetNull);
             modelBuilder.Entity<Categoria>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<CuentaPorCobrar>().HasIndex(c => c.EmpresaId);
             modelBuilder.Entity<CuentaPorPagar>().HasIndex(c => c.EmpresaId);

@@ -54,7 +54,18 @@ export function useRetencionIslr({ empresaId, retencionIslrPorCompra, retencionI
     // Base imponible EDITABLE con tope = base del documento origen (retención
     // parcial válida p. ej. en facturas mixtas); arranca con la base completa.
     const baseMax = baseImponibleIslrBs(doc, Boolean(gasto));
-    setModalIslr({ compra, gasto, conceptoId: conceptoId ? String(conceptoId) : '', baseMax, baseBs: baseMax });
+    const prov = doc?.proveedor || {};
+    const conceptoInicial = conceptoId
+      ? String(conceptoId)
+      : (prov?.conceptoIslrSugeridoId ? String(prov.conceptoIslrSugeridoId) : '');
+    setModalIslr({
+      compra,
+      gasto,
+      conceptoId: conceptoInicial,
+      personaIslrProveedor: prov?.personaISLR || '',
+      baseMax,
+      baseBs: baseMax
+    });
   };
 
   // Emite la retención ISLR con el concepto elegido. El backend calcula
