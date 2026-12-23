@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import ModalProveedor from './Common/ModalProveedor';
 import { descargarComprobanteRetencionIvaPdf, imprimirComprobanteRetencionIva } from '../Utils/comprobanteRetencionIva';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -53,14 +54,28 @@ const Compras = () => {
     const [ultimaRetencionIva, setUltimaRetencionIva] = useState(null);
     const [ultimaCompraRegistrada, setUltimaCompraRegistrada] = useState(null);
     const [verHistorial, setVerHistorial] = useState(false);
+    const [mostrarModalProveedor, setMostrarModalProveedor] = useState(false);
 
     const esContribuyenteEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
 
-    const obtenerRetencionPorDefecto = () => {
+    const calcularFechaVencimiento = (fechaIso, dias = 15) => {
+        const dt = /^\d{4}-\d{2}-\d{2}/.test(String(fechaIso || ''))
+            ? new Date(`${String(fechaIso).slice(0, 10)}T12:00:00`)
+            : new Date();
+        dt.setDate(dt.getDate() + (Number.isFinite(Number(dias)) ? Number(dias) : 15));
+        return dt.toISOString().split('T')[0];
+    };
+
+    const obtenerRetencionParaProveedor = (prov) => {
         if (!esContribuyenteEspecial) return 0;
+        if (prov && prov.porcentajeRetencionIvaHabitual !== null && prov.porcentajeRetencionIvaHabitual !== undefined) {
+            return Number(prov.porcentajeRetencionIvaHabitual);
+        }
         const pct = Number(empresaActiva?.tasaRetencionIvaDefecto);
         return pct > 0 ? pct : 75;
     };
+
+    const obtenerRetencionPorDefecto = () => obtenerRetencionParaProveedor(null);
 
     // Cabecera fiscal y detalles
     const hoyISO = new Date().toISOString().split('T')[0];
@@ -865,18 +880,37 @@ return (
                             <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '12px', marginBottom: '12px' }}>
                                 <div>
                                     <label style={{ display: 'block', fontWeight: 'bold', fontSize: '0.8rem' }}>Proveedor *</label>
-                                    <select
-                                        value={compra.idProveedor}
-                                        onChange={(e) => setCompra({ ...compra, idProveedor: e.target.value })}
-                                        style={{ width: '100%', padding: '9px', borderRadius: '5px', border: '1px solid #cbd5e1' }}
-                                    >
-                                        <option value="">-- Seleccione proveedor --</option>
-                                        {proveedores.map(p => (
-                                            <option key={p.codigoProv} value={p.codigoProv}>
-                                                {p.razonsocial} ({p.rif})
-                                            </option>
-                                        ))}
-                                    </select>
+                                    <div style={{ display: 'flex', gap: '6px' }}>
+                                        <select
+                                            value={compra.idProveedor}
+                                            onChange={(e) => {
+                                                const idVal = e.target.value;
+                                                const prov = proveedores.find(p => String(p.codigoProv) === String(idVal));
+                                                setCompra(prev => ({
+                                                    ...prev,
+                                                    idProveedor: idVal,
+                                                    fechaVencimiento: calcularFechaVencimiento(prev.fechaEmision, prov?.diasCredito ?? 15),
+                                                    porcentajeRetencionIva: obtenerRetencionParaProveedor(prov)
+                                                }));
+                                            }}
+                                            style={{ flex: 1, minWidth: 0, padding: '9px', borderRadius: '5px', border: '1px solid #cbd5e1' }}
+                                        >
+                                            <option value="">-- Seleccione proveedor --</option>
+                                            {proveedores.map(p => (
+                                                <option key={p.codigoProv} value={p.codigoProv}>
+                                                    {p.razonsocial} ({p.rif})
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <button
+                                            type="button"
+                                            onClick={() => setMostrarModalProveedor(true)}
+                                            title="Crear nuevo proveedor sin salir de Compras"
+                                            style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: '5px', padding: '0 11px', fontWeight: 'bold', cursor: 'pointer' }}
+                                        >
+                                            ➕
+                                        </button>
+                                    </div>
                                 </div>
                                 <div>
                                     <label style={{ display: 'block', fontWeight: 'bold', fontSize: '0.8rem' }}>Tipo Documento</label>
@@ -896,7 +930,15 @@ return (
                                         type="date"
                                         value={compra.fechaEmision}
                                         max={hoyISO}
-                                        onChange={(e) => setCompra({ ...compra, fechaEmision: e.target.value })}
+                                        onChange={(e) => {
+                                            const fNueva = e.target.value;
+                                            const prov = proveedores.find(p => String(p.codigoProv) === String(compra.idProveedor));
+                                            setCompra(prev => ({
+                                                ...prev,
+                                                fechaEmision: fNueva,
+                                                fechaVencimiento: calcularFechaVencimiento(fNueva, prov?.diasCredito ?? 15)
+                                            }));
+                                        }}
                                         style={{ width: '100%', padding: '8px', borderRadius: '5px', border: '1px solid #cbd5e1' }}
                                     />
                                 </div>
@@ -1542,6 +1584,23 @@ return (
                     </div>
                 </div>
             )}
+
+            <ModalProveedor
+                abierto={mostrarModalProveedor}
+                empresaId={empresaId}
+                tema="light"
+                onCerrar={() => setMostrarModalProveedor(false)}
+                onGuardado={(nuevo) => {
+                    setProveedores(prev => [...prev, nuevo]);
+                    setCompra(prev => ({
+                        ...prev,
+                        idProveedor: String(nuevo.codigoProv),
+                        fechaVencimiento: calcularFechaVencimiento(prev.fechaEmision, nuevo?.diasCredito ?? 15),
+                        porcentajeRetencionIva: obtenerRetencionParaProveedor(nuevo)
+                    }));
+                    setMostrarModalProveedor(false);
+                }}
+            />
         </div>
     );
 };

@@ -76,7 +76,7 @@ namespace Tyted.API.Models
         public bool AplicaLibroCompras { get; set; } = true;
 
         // --- RETENCIONES E IMPUESTOS TRANSACCIONALES (Sector salud) ---
-        /// <summary>% de retención de IVA aplicada al proveedor (0, 75 o 100). Providencia SNAT/2015/0049.</summary>
+        /// <summary>% de retención de IVA aplicada al proveedor (0, 75 o 100). Providencia SNAT/2025/000054.</summary>
         public decimal PorcentajeRetencionIva { get; set; }
 
         /// <summary>True si el pago en divisas fuera de la banca nacional generó IGTF (3%). No es crédito fiscal de IVA.</summary>

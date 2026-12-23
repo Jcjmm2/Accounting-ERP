@@ -78,7 +78,7 @@ export function descargarComprobanteRetencionIvaPdf(retencion, empresa = {}, doc
   pdf.text('COMPROBANTE DE RETENCIÓN DEL IMPUESTO AL VALOR AGREGADO', 14, 15);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(8.5);
-  pdf.text('Ley IVA – Art. 11 · Providencia Administrativa N° SNAT/2015/0049', 14, 20);
+  pdf.text('Ley IVA – Art. 11 · Providencia Administrativa N° SNAT/2025/000054', 14, 20);
 
   // Cajas superiores derechas
   pdf.setFont('helvetica', 'bold');
@@ -168,7 +168,7 @@ export function imprimirComprobanteRetencionIva(retencion, empresa = {}, doc = n
     <div class="top">
       <div>
         <h2 style="margin:0 0 4px 0;font-size:15px;">COMPROBANTE DE RETENCIÓN DEL IMPUESTO AL VALOR AGREGADO</h2>
-        <div style="font-size:10px;color:#475569;">Ley IVA – Art. 11 · Providencia Administrativa N° SNAT/2015/0049</div>
+        <div style="font-size:10px;color:#475569;">Ley IVA – Art. 11 · Providencia Administrativa N° SNAT/2025/000054</div>
       </div>
       <div class="box" style="min-width:240px;">
         <div><b>N° COMPROBANTE:</b> ${esc(d.numeroComprobante)}</div>

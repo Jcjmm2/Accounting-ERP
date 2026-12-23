@@ -11,6 +11,12 @@ export default function ModalRetencionIslr({ modal, conceptos, onCambio, onEmiti
   if (!modal) return null;
   const docIslr = modal.compra || modal.gasto;
   const proveedorIslr = docIslr?.proveedor || {};
+  const personaProv = String(modal.personaIslrProveedor || proveedorIslr.personaISLR || '').toUpperCase();
+  const conceptosOrdenados = [...conceptos].sort((a, b) => {
+    const matchA = personaProv && String(a.tipoPersona || '').toUpperCase() === personaProv ? 0 : 1;
+    const matchB = personaProv && String(b.tipoPersona || '').toUpperCase() === personaProv ? 0 : 1;
+    return matchA - matchB;
+  });
 
   return (
     <div
@@ -24,6 +30,11 @@ export default function ModalRetencionIslr({ modal, conceptos, onCambio, onEmiti
           {modal.gasto && <> · <b>{docIslr.concepto || ''}</b></>}
           {' · '}Proveedor <b>{proveedorIslr.razonsocial || '—'}</b>
           ({proveedorIslr.rif || 'S/RIF'})
+          {personaProv && (
+            <span style={{ marginLeft: '6px', background: '#0c4a6e', color: '#7dd3fc', padding: '1px 6px', borderRadius: '4px', fontWeight: 'bold', fontSize: '0.72rem' }}>
+              {personaProv}{personaProv === 'PNR' ? ' (Aplica sustraendo)' : ''}
+            </span>
+          )}
         </p>
 
         <label style={{ fontSize: '0.78rem', color: '#93c5fd', fontWeight: 'bold' }}>Concepto de retención (catálogo Decreto 1.808):</label>
@@ -33,11 +44,14 @@ export default function ModalRetencionIslr({ modal, conceptos, onCambio, onEmiti
           style={{ background: '#0f172a', color: '#fff', border: '1px solid #475569', borderRadius: '6px', padding: '9px 10px', width: '100%', marginTop: '6px' }}
         >
           <option value="">Seleccione el concepto…</option>
-          {conceptos.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.codigoSeniat} — {c.nombreConcepto} ({c.tipoPersona} {c.porcentajeRetencion}%)
-            </option>
-          ))}
+          {conceptosOrdenados.map((c) => {
+            const coincidePersona = personaProv && String(c.tipoPersona || '').toUpperCase() === personaProv;
+            return (
+              <option key={c.id} value={c.id}>
+                {coincidePersona ? '⭐ ' : ''}{c.codigoSeniat} — {c.nombreConcepto} ({c.tipoPersona} {c.porcentajeRetencion}%)
+              </option>
+            );
+          })}
         </select>
 
         {/* Base imponible EDITABLE (retención parcial): con tope = base del

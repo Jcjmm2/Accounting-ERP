@@ -22,7 +22,7 @@ import {
 // puede ser anterior al periodo de imputación, pero no posterior a su cierre.
 // ---------------------------------------------------------------------------
 export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuevoProveedor, onCancelar }) {
-  const { periodos } = useContext(ConfigContext);
+  const { periodos, empresaActiva } = useContext(ConfigContext);
   const {
     formCompra, setFormCompra, lineasCompra,
     buscadorProd, resultadosProd, buscarProdFiscal,
@@ -63,7 +63,29 @@ export default function FormularioCompraFiscal({ alta, proveedores, tasa, onNuev
         <div className="fiscal-span-5">
           <label style={labelFiscal}>Proveedor</label>
           <div style={{ display: 'flex', gap: '6px' }}>
-            <select value={formCompra.codigoProv} onChange={(e) => setFormCompra({ ...formCompra, codigoProv: e.target.value })} style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}>
+            <select
+              value={formCompra.codigoProv}
+              onChange={(e) => {
+                const val = e.target.value;
+                const prov = proveedores.find((p) => String(p.codigoProv) === String(val));
+                const esEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+                const dias = Number.isFinite(Number(prov?.diasCredito)) ? Number(prov.diasCredito) : 15;
+                const fBase = /^\d{4}-\d{2}-\d{2}/.test(String(formCompra.fecha || ''))
+                  ? new Date(`${String(formCompra.fecha).slice(0, 10)}T12:00:00`)
+                  : new Date();
+                fBase.setDate(fBase.getDate() + dias);
+                const pctProv = (prov?.porcentajeRetencionIvaHabitual !== null && prov?.porcentajeRetencionIvaHabitual !== undefined)
+                  ? Number(prov.porcentajeRetencionIvaHabitual)
+                  : (Number(empresaActiva?.tasaRetencionIvaDefecto) || 75);
+                setFormCompra((prev) => ({
+                  ...prev,
+                  codigoProv: val,
+                  fechaVencimiento: fBase.toISOString().slice(0, 10),
+                  porcentajeRetencionIva: esEspecial ? (val ? pctProv : (Number(empresaActiva?.tasaRetencionIvaDefecto) || 75)) : 0
+                }));
+              }}
+              style={{ ...controlFiscal, width: 0, flex: 1, minWidth: 0 }}
+            >
               <option value="">Seleccione…</option>
               {proveedores.map((p) => (
                 <option key={p.codigoProv} value={p.codigoProv}>{p.razonsocial} ({p.rif || 'S/RIF'})</option>

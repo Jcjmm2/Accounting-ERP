@@ -926,7 +926,7 @@ public class MotorAsientosAutomaticos
         if (cuentaHaber == null)
         {
             var codigoHaber = compra.EsCredito
-                ? await ResolverCodigoCuentaAsync(compra.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
+                ? await ResolverCodigoCuentaProveedorAsync(compra.EmpresaId, compra.CodigoProv)
                 : await ResolverCodigoCuentaAsync(compra.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
             cuentaHaber = await BuscarCuentaActivaAsync(compra.EmpresaId, codigoHaber, faltantes);
         }
@@ -1100,7 +1100,7 @@ public class MotorAsientosAutomaticos
         if (cuentaHaber == null)
         {
             var codigoHaber = gasto.EsCredito
-                ? await ResolverCodigoCuentaAsync(gasto.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
+                ? await ResolverCodigoCuentaProveedorAsync(gasto.EmpresaId, gasto.CodigoProv)
                 : await ResolverCodigoCuentaAsync(gasto.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
             cuentaHaber = await BuscarCuentaActivaAsync(gasto.EmpresaId, codigoHaber, faltantes);
         }
@@ -1375,8 +1375,14 @@ public class MotorAsientosAutomaticos
         var faltantes = new List<string>();
 
         // Debe: Proveedores (el importe retenido reduce lo que se le paga).
+        int? codigoProv = retencion.Compra?.CodigoProv ?? retencion.Gasto?.CodigoProv;
+        if (!codigoProv.HasValue && retencion.CompraId.HasValue)
+            codigoProv = await _context.Compras.AsNoTracking().Where(c => c.Id == retencion.CompraId.Value).Select(c => (int?)c.CodigoProv).FirstOrDefaultAsync();
+        else if (!codigoProv.HasValue && retencion.GastoId.HasValue)
+            codigoProv = await _context.Gastos.AsNoTracking().Where(g => g.Id == retencion.GastoId.Value).Select(g => (int?)g.CodigoProv).FirstOrDefaultAsync();
+
         var cuentaProveedores = await BuscarCuentaActivaAsync(retencion.EmpresaId,
-            await ResolverCodigoCuentaAsync(retencion.EmpresaId, "PROVEEDORES", _mapping.Proveedores), faltantes);
+            await ResolverCodigoCuentaProveedorAsync(retencion.EmpresaId, codigoProv), faltantes);
 
         // Haber: el pasivo «ISLR retenido por pagar». La CuentaContable del
         // concepto ISLR del catálogo ES ese pasivo (diseño del puente UI↔plan).
@@ -1610,7 +1616,7 @@ public class MotorAsientosAutomaticos
 
         var faltantes = new List<string>();
         var cuentaProveedores = await BuscarCuentaActivaAsync(compra.EmpresaId,
-            await ResolverCodigoCuentaAsync(compra.EmpresaId, "PROVEEDORES", _mapping.Proveedores), faltantes);
+            await ResolverCodigoCuentaProveedorAsync(compra.EmpresaId, compra.CodigoProv), faltantes);
         var cuentaCaja = await BuscarCuentaActivaAsync(compra.EmpresaId,
             await ResolverCodigoCuentaAsync(compra.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja), faltantes);
         var cuentaIvaRetenido = ivaRetenido > 0.005m
@@ -3212,7 +3218,8 @@ public class MotorAsientosAutomaticos
             return new MotorAsientosResponse { Generada = false, Mensaje = "Sin monto que contabilizar." };
 
         var faltantes = new List<string>();
-        var codigoProv = await ResolverCodigoCuentaAsync(cxp.EmpresaId, "PROVEEDORES", _mapping.Proveedores);
+        var codProvCxp = cxp.Compra?.CodigoProv ?? cxp.Gasto?.CodigoProv;
+        var codigoProv = await ResolverCodigoCuentaProveedorAsync(cxp.EmpresaId, codProvCxp);
         var cuentaProv = await BuscarCuentaActivaAsync(cxp.EmpresaId, codigoProv, faltantes);
 
         CuentaContable? cuentaHaber = null;
@@ -3320,9 +3327,20 @@ public class MotorAsientosAutomaticos
         }
         if (cuentaDebe == null)
         {
-            var codigoDebe = esCredito
-                ? await ResolverCodigoCuentaAsync(retencion.EmpresaId, "PROVEEDORES", _mapping.Proveedores)
-                : await ResolverCodigoCuentaAsync(retencion.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
+            string codigoDebe;
+            if (esCredito)
+            {
+                int? codigoProv = retencion.Compra?.CodigoProv ?? retencion.Gasto?.CodigoProv;
+                if (!codigoProv.HasValue && retencion.CompraId.HasValue)
+                    codigoProv = await _context.Compras.AsNoTracking().Where(c => c.Id == retencion.CompraId.Value).Select(c => (int?)c.CodigoProv).FirstOrDefaultAsync();
+                else if (!codigoProv.HasValue && retencion.GastoId.HasValue)
+                    codigoProv = await _context.Gastos.AsNoTracking().Where(g => g.Id == retencion.GastoId.Value).Select(g => (int?)g.CodigoProv).FirstOrDefaultAsync();
+                codigoDebe = await ResolverCodigoCuentaProveedorAsync(retencion.EmpresaId, codigoProv);
+            }
+            else
+            {
+                codigoDebe = await ResolverCodigoCuentaAsync(retencion.EmpresaId, "CAJA_PRINCIPAL", _mapping.Caja);
+            }
             cuentaDebe = await BuscarCuentaActivaAsync(retencion.EmpresaId, codigoDebe, faltantes);
         }
 
@@ -3773,6 +3791,32 @@ public class MotorAsientosAutomaticos
             return null;
         }
         return ctaSis;
+    }
+
+    private async Task<string> ResolverCodigoCuentaProveedorAsync(int empresaId, int? codigoProv)
+    {
+        if (codigoProv.HasValue && codigoProv.Value > 0)
+        {
+            var prov = await _context.Proveedores
+                .AsNoTracking()
+                .Where(p => p.EmpresaId == empresaId && p.CodigoProv == codigoProv.Value)
+                .Select(p => new { p.CuentaContableCxpId, p.Cuentaasociadaconta })
+                .FirstOrDefaultAsync();
+
+            if (prov?.CuentaContableCxpId.HasValue == true)
+            {
+                var cod = await _context.CuentasContables
+                    .AsNoTracking()
+                    .Where(c => c.Id == prov.CuentaContableCxpId.Value && c.EmpresaId == empresaId && c.Activa && c.EsMovimiento)
+                    .Select(c => c.CodigoCuenta)
+                    .FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(cod))
+                    return cod.Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(prov?.Cuentaasociadaconta))
+                return prov.Cuentaasociadaconta.Trim();
+        }
+        return await ResolverCodigoCuentaAsync(empresaId, "PROVEEDORES", _mapping.Proveedores);
     }
 
     private async Task<string> ResolverCodigoCuentaAsync(int empresaId, string claveSistema, string codigoMapping)

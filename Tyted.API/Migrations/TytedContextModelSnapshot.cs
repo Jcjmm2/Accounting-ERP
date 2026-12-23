@@ -3525,23 +3525,44 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("CodigoProv"));
 
+                    b.Property<bool>("Activo")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("ConceptoIslrSugeridoId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CondicionIva")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<string>("Contacto")
                         .HasColumnType("text");
 
+                    b.Property<int?>("CuentaContableCxpId")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Cuentaasociadaconta")
                         .HasColumnType("text");
+
+                    b.Property<int>("DiasCredito")
+                        .HasColumnType("integer");
 
                     b.Property<string>("Direccion")
                         .HasColumnType("text");
 
                     b.Property<string>("Email")
-                        .HasColumnType("text");
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
 
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
                     b.Property<string>("PersonaISLR")
-                        .HasColumnType("text");
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<int?>("PorcentajeRetencionIvaHabitual")
+                        .HasColumnType("integer");
 
                     b.Property<string>("RIF")
                         .IsRequired()
@@ -3556,7 +3577,11 @@ namespace Tyted.API.Migrations
 
                     b.HasKey("CodigoProv");
 
+                    b.HasIndex("ConceptoIslrSugeridoId");
+
                     b.HasIndex("EmpresaId");
+
+                    b.HasIndex("EmpresaId", "Activo");
 
                     b.ToTable("Proveedores");
                 });
@@ -5270,6 +5295,16 @@ namespace Tyted.API.Migrations
                     b.Navigation("Producto");
 
                     b.Navigation("UnidadMedida");
+                });
+
+            modelBuilder.Entity("Tyted.API.Models.Proveedor", b =>
+                {
+                    b.HasOne("Tyted.API.Models.ConceptoOperacional", "ConceptoIslrSugerido")
+                        .WithMany()
+                        .HasForeignKey("ConceptoIslrSugeridoId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("ConceptoIslrSugerido");
                 });
 
             modelBuilder.Entity("Tyted.API.Models.ResumenVentaFiscal", b =>
