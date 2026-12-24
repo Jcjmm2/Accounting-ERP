@@ -1,8 +1,12 @@
+using System.IO.Compression;
 using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.FileProviders;
 using Tyted.API.Controllers;
 using Tyted.API.Data;
 using Tyted.API.Helpers;
@@ -377,5 +381,103 @@ public class MaquinaFiscalHka80Tests
             TotalVentasDiariasBs = 116.00m
         });
         Assert.IsType<ConflictObjectResult>(resDup);
+    }
+
+    private sealed class MockWebHostEnv(string root) : IWebHostEnvironment
+    {
+        public string ApplicationName { get; set; } = "Tyted.API";
+        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+        public string WebRootPath { get; set; } = root;
+        public string EnvironmentName { get; set; } = "Testing";
+        public string ContentRootPath { get; set; } = root;
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
+    [Fact]
+    public async Task EstacionesCaja_CrudCompletoYDescargarInstaladorConAppSettingsInyectado()
+    {
+        using var ctx = CrearContexto();
+        await SembrarEmpresaComercialFiscalAsync(ctx, "Contribuyente Especial", stockInicial: 10m);
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"tyted_est_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            var ctrl = new EstacionesCajaController(ctx, new EmpresaAccessService(ctx), new MockWebHostEnv(tempRoot))
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = CrearUsuario() } }
+            };
+
+            // 1. Crear estación
+            var resPost = await ctrl.CrearEstacion(new UpsertEstacionCajaDto
+            {
+                EmpresaId = 80,
+                Nombre = "Caja Principal 1",
+                TipoEstacion = "CAJA_FISCAL",
+                UrlAgenteFiscal = "http://localhost:5180",
+                PuertoComDetectado = "com4",
+                SerialMaquinaFiscal = "Z7C7016811"
+            });
+            var okPost = Assert.IsType<OkObjectResult>(resPost);
+            var creada = Assert.IsType<EstacionCaja>(okPost.Value);
+            Assert.Equal("COM4", creada.PuertoComDetectado);
+            Assert.StartsWith("EST-", creada.CodigoEstacion);
+
+            // 2. Listar y actualizar
+            var okGet = Assert.IsType<OkObjectResult>(await ctrl.GetEstaciones(80));
+            var lista = Assert.IsAssignableFrom<List<EstacionCaja>>(okGet.Value);
+            Assert.Single(lista);
+
+            var okPut = Assert.IsType<OkObjectResult>(await ctrl.ActualizarEstacion(creada.Id, new UpsertEstacionCajaDto
+            {
+                Nombre = "Caja Express 1",
+                PuertoComDetectado = "COM6"
+            }));
+            var actualizada = Assert.IsType<EstacionCaja>(okPut.Value);
+            Assert.Equal("Caja Express 1", actualizada.Nombre);
+            Assert.Equal("COM6", actualizada.PuertoComDetectado);
+
+            // 3. Descargar instalador ZIP y validar appsettings.json + Instalar-Caja.bat
+            var fileRes = Assert.IsType<FileContentResult>(await ctrl.DescargarInstalador(80, creada.Id));
+            Assert.Equal("application/zip", fileRes.ContentType);
+
+            using var ms = new MemoryStream(fileRes.FileContents);
+            using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
+
+            var entryApp = zip.GetEntry("appsettings.json");
+            Assert.NotNull(entryApp);
+            using (var sr = new StreamReader(entryApp!.Open()))
+            {
+                var doc = JsonDocument.Parse(await sr.ReadToEndAsync()).RootElement;
+                var fp = doc.GetProperty("FiscalPrinter");
+                Assert.Equal("J095186938", fp.GetProperty("RifEsperado").GetString());
+                Assert.Equal("COM6", fp.GetProperty("PuertoCom").GetString());
+                Assert.Equal("Z7C7016811", fp.GetProperty("SerialEsperado").GetString());
+                var origenes = fp.GetProperty("OrigenesPermitidos").EnumerateArray().Select(x => x.GetString()).ToList();
+                Assert.Contains("https://tyted.net", origenes);
+            }
+
+            var entryBat = zip.GetEntry("Instalar-Caja.bat");
+            Assert.NotNull(entryBat);
+            using (var srBat = new StreamReader(entryBat!.Open()))
+            {
+                var batText = await srBat.ReadToEndAsync();
+                Assert.Contains("C:\\TytedFiscalAgent", batText);
+                Assert.Contains("sc.exe create", batText);
+                Assert.Contains("sc.exe failure", batText);
+                Assert.Contains("http://localhost:5180/api/fiscal/estado", batText);
+                Assert.Contains("Estado Impresora Fiscal.lnk", batText);
+            }
+
+            // 4. Eliminar estación
+            Assert.IsType<OkObjectResult>(await ctrl.EliminarEstacion(creada.Id));
+            Assert.Empty(await ctx.EstacionesCaja.ToListAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
     }
 }

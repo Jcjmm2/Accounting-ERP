@@ -67,12 +67,35 @@ export const FiscalAgentClient = {
     requestFiscal('/api/fiscal/documento-no-fiscal', { method: 'POST', body: { lineas }, timeoutMs: 25000, ...cfg }),
 
   anularAbierto: (cfg = {}) =>
-    requestFiscal('/api/fiscal/anular-abierto', { method: 'POST', timeoutMs: 15000, ...cfg })
+    requestFiscal('/api/fiscal/anular-abierto', { method: 'POST', timeoutMs: 15000, ...cfg }),
+
+  listarPuertos: (cfg = {}) =>
+    requestFiscal('/api/fiscal/puertos', { method: 'GET', timeoutMs: 7000, ...cfg }),
+
+  autodetectarCom: (aplicarSiEncuentra = true, cfg = {}) =>
+    requestFiscal('/api/fiscal/autodetectar-com', {
+      method: 'POST',
+      body: { aplicarSiEncuentra: Boolean(aplicarSiEncuentra) },
+      timeoutMs: 25000,
+      ...cfg
+    }),
+
+  actualizarConfiguracion: (payload, cfg = {}) =>
+    requestFiscal('/api/fiscal/configuracion', {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 10000,
+      ...cfg
+    })
 };
 
-export const cfgAgenteDesdeEmpresa = (empresaActiva) => ({
-  urlAgente: empresaActiva?.urlAgenteFiscal || DEFAULT_URL,
-  apiKey: empresaActiva?.apiKeyAgenteFiscal || ''
+export const cfgAgenteDesdeEmpresa = (empresaActiva, estacionLocal = null) => ({
+  urlAgente: (estacionLocal?.modoPc === 'CAJA_FISCAL' && estacionLocal?.urlAgente)
+    ? estacionLocal.urlAgente
+    : (empresaActiva?.urlAgenteFiscal || DEFAULT_URL),
+  apiKey: (estacionLocal?.modoPc === 'CAJA_FISCAL' && estacionLocal?.apiKey !== undefined && estacionLocal?.apiKey !== '')
+    ? estacionLocal.apiKey
+    : (empresaActiva?.apiKeyAgenteFiscal || '')
 });
 
 export default FiscalAgentClient;

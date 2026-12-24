@@ -2,7 +2,13 @@ using Microsoft.Extensions.Options;
 using Tyted.FiscalAgent.Models;
 using Tyted.FiscalAgent.Services;
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory
+});
+
+builder.Host.UseWindowsService();
 
 builder.Services.Configure<FiscalPrinterOptions>(
     builder.Configuration.GetSection(FiscalPrinterOptions.SectionName));

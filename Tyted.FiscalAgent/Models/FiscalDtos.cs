@@ -117,3 +117,16 @@ public class DocumentoNoFiscalRequest
 {
     public List<string> Lineas { get; set; } = [];
 }
+
+public class AutodetectarComRequest
+{
+    public bool AplicarSiEncuentra { get; set; } = true;
+}
+
+public class ActualizarConfiguracionFiscalRequest
+{
+    public string? PuertoCom { get; set; }
+    public string? RifEsperado { get; set; }
+    public string? SerialEsperado { get; set; }
+    public bool? DryRun { get; set; }
+}

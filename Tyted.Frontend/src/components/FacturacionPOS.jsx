@@ -36,6 +36,8 @@ import {
 } from '../Utils/posCore';
 import { imprimirFacturaClinica, obtenerYImprimirDocumentoClinico } from '../Utils/impresionClinica';
 import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../Services/Fiscal/FiscalAgentClient';
+import { obtenerEstacionLocal } from '../Services/Fiscal/EstacionLocalStorage';
+import ConfigurarCajaModal from './Fiscal/ConfigurarCajaModal';
 
 const C = {
   bg: '#0b1220', panel: '#1e293b', panel2: '#0f172a', border: '#334155',
@@ -137,11 +139,33 @@ export default function FacturacionPOS() {
 
   // --- Máquina Fiscal (HKA80 / Tyted.FiscalAgent) ---
   const esMaquinaFiscal = String(modoEmision || '').toUpperCase() === 'MAQUINA_FISCAL';
+  const [estacionLocal, setEstacionLocal] = useState(() => obtenerEstacionLocal(empresaId));
+  const agenteLocalActivo = esMaquinaFiscal && estacionLocal?.modoPc === 'CAJA_FISCAL';
+  const empresaActivaEfectiva = useMemo(() => (
+    agenteLocalActivo
+      ? {
+          ...empresaActiva,
+          urlAgenteFiscal: estacionLocal?.urlAgente || empresaActiva?.urlAgenteFiscal,
+          apiKeyAgenteFiscal: estacionLocal?.apiKey ?? empresaActiva?.apiKeyAgenteFiscal,
+          puertoComFiscal: estacionLocal?.puertoCom || empresaActiva?.puertoComFiscal,
+          serialMaquinaFiscal: estacionLocal?.serialMaquina || empresaActiva?.serialMaquinaFiscal
+        }
+      : empresaActiva
+  ), [agenteLocalActivo, empresaActiva, estacionLocal]);
+
   const [estadoMaquina, setEstadoMaquina] = useState(null);
   const [errorMaquina, setErrorMaquina] = useState('');
   const [cargandoEstadoMaquina, setCargandoEstadoMaquina] = useState(false);
   const [pendientesFiscalQueue, setPendientesFiscalQueue] = useState([]);
   const [reintentandoPendienteId, setReintentandoPendienteId] = useState(null);
+  const [mostrarConfigCaja, setMostrarConfigCaja] = useState(false);
+  const [mostrarDiagnosticoFiscal, setMostrarDiagnosticoFiscal] = useState(false);
+  const [accionDiagnostico, setAccionDiagnostico] = useState('');
+  const [msgDiagnostico, setMsgDiagnostico] = useState('');
+
+  useEffect(() => {
+    setEstacionLocal(obtenerEstacionLocal(empresaId));
+  }, [empresaId]);
 
   const claveColaFiscal = empresaId > 0 ? `tyted_pos_maquina_fiscal_pendientes_${empresaId}` : '';
 
@@ -166,11 +190,11 @@ export default function FacturacionPOS() {
   }, [claveColaFiscal]);
 
   const consultarEstadoMaquinaFiscal = async () => {
-    if (!esMaquinaFiscal || !empresaId) return;
+    if (!agenteLocalActivo || !empresaId) return;
     setCargandoEstadoMaquina(true);
     setErrorMaquina('');
     try {
-      const est = await FiscalAgentClient.obtenerEstado(cfgAgenteDesdeEmpresa(empresaActiva));
+      const est = await FiscalAgentClient.obtenerEstado(cfgAgenteDesdeEmpresa(empresaActiva, estacionLocal));
       setEstadoMaquina(est);
     } catch (e) {
       setEstadoMaquina(null);
@@ -181,14 +205,14 @@ export default function FacturacionPOS() {
   };
 
   useEffect(() => {
-    if (esMaquinaFiscal && empresaId > 0) {
+    if (agenteLocalActivo && empresaId > 0) {
       consultarEstadoMaquinaFiscal();
     } else {
       setEstadoMaquina(null);
       setErrorMaquina('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [esMaquinaFiscal, empresaId, empresaActiva?.urlAgenteFiscal, empresaActiva?.apiKeyAgenteFiscal]);
+  }, [agenteLocalActivo, empresaId, empresaActiva?.urlAgenteFiscal, empresaActiva?.apiKeyAgenteFiscal, estacionLocal?.urlAgente, estacionLocal?.apiKey]);
 
   useEffect(() => {
     if (empresaActiva?.formatoEmision) {
@@ -210,45 +234,104 @@ export default function FacturacionPOS() {
       const arr = (d) => (Array.isArray(d) ? d : (d?.$values || []));
 
       try {
-        const [cli, prod, ctas, ctasBco, cja, peds, planesCsh] = await Promise.all([
+        const resultados = await Promise.allSettled([
           get('/Clientes?empresaId=' + empresaId),
           get('/Productos?empresaId=' + empresaId),
-          get('/Contabilidad/plan-cuentas?empresaId=' + empresaId),
-          get('/Bancos/cuentas?empresaId=' + empresaId).catch(() => []),
-          get('/Ventas/estado-caja?empresaId=' + empresaId).catch(() => ({ abierta: false })),
-          get('/Pedidos?empresaId=' + empresaId).catch(() => []),
-          habilitarCashea ? get('/Cashea/planes?empresaId=' + empresaId).catch(() => []) : Promise.resolve([])
+          get('/contabilidad/cuentas?empresaId=' + empresaId),
+          get('/Bancos/cuentas?empresaId=' + empresaId),
+          get('/Ventas/estado-caja?empresaId=' + empresaId),
+          get('/Pedidos?empresaId=' + empresaId),
+          habilitarCashea ? get('/Cashea/planes?empresaId=' + empresaId) : Promise.resolve([])
         ]);
         if (!activo) return;
 
-        const cliLista = arr(cli);
-        if (!cliLista.some((c) => esClienteEventual(c))) {
-          try {
-            const evRes = await get('/Clientes/buscar/EVENTUAL?empresaId=' + empresaId);
-            const evArr = arr(evRes);
-            if (evArr.length > 0) cliLista.unshift(evArr[0]);
-          } catch { /* sin eventual */ }
-        }
-        setClientes(cliLista);
-        setProductos(arr(prod));
-        const bcoArr = arr(ctasBco).filter((b) => b.activa !== false);
-        setCuentasBancarias(bcoArr);
-        setPedidosEspera(arr(peds).filter((p) => p.estado !== 'Facturado' && p.estado !== 'Anulado'));
-        const planesActivos = arr(planesCsh).filter((p) => p.activo !== false);
-        setPlanesCashea(planesActivos);
-        if (planesActivos.length > 0) setPlanCasheaId(String(planesActivos[0].id));
+        const [resCli, resProd, resCtas, resCtasBco, resCja, resPeds, resPlanesCsh] = resultados;
+        const erroresCriticos = [];
 
-        const listaCajas = arr(ctas).filter((c) => {
-          const cod = String(c.codigoCuenta || '').trim();
-          const mov = c.esMovimiento === true || c.esMovimiento === 1;
-          return mov && (cod.startsWith('1.1.1') || cod.startsWith('111'));
-        });
-        setCuentasCaja(listaCajas);
-        const defCaja = listaCajas.find((c) => String(c.codigoCuenta || '').trim() === '1.1.1.1.01')
-          || listaCajas.find((c) => String(c.codigoCuenta || '').trim().startsWith('1.1.1.1'))
-          || listaCajas[0];
-        if (defCaja) setCuentaCajaId(String(defCaja.id));
-        setCajaAbierta(Boolean(cja?.abierta ?? cja?.isAbierta));
+        if (resCli.status === 'fulfilled') {
+          const cliLista = arr(resCli.value);
+          if (!cliLista.some((c) => esClienteEventual(c))) {
+            try {
+              const evRes = await get('/Clientes/buscar/EVENTUAL?empresaId=' + empresaId);
+              const evArr = arr(evRes);
+              if (evArr.length > 0) cliLista.unshift(evArr[0]);
+            } catch { /* sin eventual */ }
+          }
+          if (!activo) return;
+          setClientes(cliLista);
+        } else {
+          console.error('Error cargando Clientes:', resCli.reason);
+          setClientes([]);
+          erroresCriticos.push('Clientes');
+        }
+
+        if (resProd.status === 'fulfilled') {
+          setProductos(arr(resProd.value));
+        } else {
+          console.error('Error cargando Productos:', resProd.reason);
+          setProductos([]);
+          erroresCriticos.push('Productos');
+        }
+
+        if (resCtas.status === 'fulfilled') {
+          const ctasActivas = arr(resCtas.value).filter((c) => c.activa !== false);
+          const ctasMov = ctasActivas.filter((c) => c.esMovimiento === true || c.esMovimiento === 1);
+          const baseCajas = ctasMov.length > 0 ? ctasMov : ctasActivas;
+          const soloCaja = baseCajas.filter((c) => {
+            const cod = String(c.codigoCuenta || '').trim();
+            return cod.startsWith('1.1.1.1') || cod.startsWith('1111');
+          });
+          const listaCajas = soloCaja.length > 0
+            ? soloCaja
+            : baseCajas.filter((c) => {
+                const cod = String(c.codigoCuenta || '').trim();
+                return cod.startsWith('1.1.1') || cod.startsWith('111');
+              });
+          setCuentasCaja(listaCajas);
+          const defCaja = listaCajas.find((c) => String(c.codigoCuenta || '').trim() === '1.1.1.1.01')
+            || listaCajas.find((c) => String(c.codigoCuenta || '').trim().startsWith('1.1.1.1'))
+            || listaCajas[0];
+          setCuentaCajaId(defCaja ? String(defCaja.id) : '');
+        } else {
+          console.warn('No se pudo cargar Plan de Cuentas para Caja Puente:', resCtas.reason);
+          setCuentasCaja([]);
+          setCuentaCajaId('');
+        }
+
+        if (resCtasBco.status === 'fulfilled') {
+          setCuentasBancarias(arr(resCtasBco.value).filter((b) => b.activa !== false));
+        } else {
+          console.warn('No se pudieron cargar cuentas bancarias:', resCtasBco.reason);
+          setCuentasBancarias([]);
+        }
+
+        if (resCja.status === 'fulfilled') {
+          const cja = resCja.value;
+          setCajaAbierta(Boolean(cja?.abierta ?? cja?.isAbierta));
+        } else {
+          console.warn('No se pudo consultar estado de caja:', resCja.reason);
+          setCajaAbierta(false);
+        }
+
+        if (resPeds.status === 'fulfilled') {
+          setPedidosEspera(arr(resPeds.value).filter((p) => p.estado !== 'Facturado' && p.estado !== 'Anulado'));
+        } else {
+          console.warn('No se pudieron cargar cuentas en espera:', resPeds.reason);
+          setPedidosEspera([]);
+        }
+
+        if (resPlanesCsh.status === 'fulfilled') {
+          const planesActivos = arr(resPlanesCsh.value).filter((p) => p.activo !== false);
+          setPlanesCashea(planesActivos);
+          if (planesActivos.length > 0) setPlanCasheaId(String(planesActivos[0].id));
+        } else {
+          console.warn('No se pudieron cargar planes Cashea:', resPlanesCsh.reason);
+          setPlanesCashea([]);
+        }
+
+        if (erroresCriticos.length > 0) {
+          alert(`Error cargando catálogos críticos del POS Comercial (${erroresCriticos.join(', ')}).`);
+        }
       } catch (e) {
         console.error(e);
         alert('Error cargando catálogos del POS Comercial.');
@@ -708,6 +791,12 @@ export default function FacturacionPOS() {
       })
     };
 
+    if (esMaquinaFiscal && !agenteLocalActivo) {
+      alert('💻 Esta PC está en Modo Oficina. Configure esta PC como Caja Fiscal para poder emitir en impresora HKA80.');
+      setMostrarConfigCaja(true);
+      return;
+    }
+
     setEnviando(true);
     try {
       if (esMaquinaFiscal) {
@@ -725,7 +814,7 @@ export default function FacturacionPOS() {
 
         let impresionRes;
         try {
-          impresionRes = await FiscalAgentClient.imprimirFactura(preval.payloadAgente, cfgAgenteDesdeEmpresa(empresaActiva));
+          impresionRes = await FiscalAgentClient.imprimirFactura(preval.payloadAgente, cfgAgenteDesdeEmpresa(empresaActiva, estacionLocal));
         } catch (errHka) {
           alert(`❌ Error en impresora fiscal HKA80: ${errHka?.message || 'No se pudo imprimir el ticket.'}`);
           return;
@@ -879,25 +968,50 @@ export default function FacturacionPOS() {
               <b style={{ color: modoEmision === 'DIGITAL' ? C.verde : C.azul }}>{modoEmision}</b> · Caja:{' '}
               <b style={{ color: cajaAbierta ? C.verde : C.rojo }}>{cajaAbierta ? 'ABIERTA' : 'CERRADA'}</b>
             </span>
-            {esMaquinaFiscal && (
-              <span style={{
-                background: estadoMaquina ? '#052e16' : '#450a0a',
-                border: '1px solid ' + (estadoMaquina ? C.verde : C.rojo),
-                color: estadoMaquina ? '#a7f3d0' : '#fecaca',
-                padding: '2px 8px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 'bold',
-                display: 'inline-flex', alignItems: 'center', gap: '6px'
-              }}>
+            {esMaquinaFiscal && agenteLocalActivo && (
+              <span
+                role="button"
+                tabIndex={0}
+                title="Clic para abrir Diagnóstico Rápido de Caja HKA80"
+                onClick={() => { setMsgDiagnostico(''); setMostrarDiagnosticoFiscal(true); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { setMsgDiagnostico(''); setMostrarDiagnosticoFiscal(true); } }}
+                style={{
+                  background: estadoMaquina ? '#052e16' : '#450a0a',
+                  border: '1px solid ' + (estadoMaquina ? C.verde : C.rojo),
+                  color: estadoMaquina ? '#a7f3d0' : '#fecaca',
+                  padding: '2px 8px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 'bold',
+                  display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer'
+                }}
+              >
                 {cargandoEstadoMaquina
                   ? '⏳ Verificando HKA80…'
                   : estadoMaquina
-                    ? `🟢 HKA80 ${estadoMaquina.s1?.serial || empresaActiva?.serialMaquinaFiscal || ''} · Lista (Próx. #${siguienteNumeroFiscal(estadoMaquina.s1?.ultimaFactura)})`
+                    ? `🟢 HKA80 ${estadoMaquina.s1?.serial || empresaActivaEfectiva?.serialMaquinaFiscal || ''} · ${estacionLocal?.nombreCaja || 'Caja'} (Próx. #${siguienteNumeroFiscal(estadoMaquina.s1?.ultimaFactura)})`
                     : `🔴 Agente Fiscal sin conexión${errorMaquina ? ` (${errorMaquina})` : ''}`}
                 <button
                   type="button"
-                  onClick={consultarEstadoMaquinaFiscal}
+                  onClick={(e) => { e.stopPropagation(); consultarEstadoMaquinaFiscal(); }}
                   style={{ background: 'transparent', border: 'none', color: '#93c5fd', cursor: 'pointer', fontSize: '0.72rem', padding: 0, textDecoration: 'underline' }}
                 >
                   Reintentar
+                </button>
+              </span>
+            )}
+            {esMaquinaFiscal && !agenteLocalActivo && (
+              <span style={{
+                background: '#0f172a',
+                border: '1px solid #3b82f6',
+                color: '#bfdbfe',
+                padding: '2px 9px', borderRadius: '999px', fontSize: '0.72rem',
+                display: 'inline-flex', alignItems: 'center', gap: '6px'
+              }}>
+                💻 Modo Oficina
+                <button
+                  type="button"
+                  onClick={() => setMostrarConfigCaja(true)}
+                  style={{ background: 'transparent', border: 'none', color: '#60a5fa', cursor: 'pointer', fontSize: '0.72rem', padding: 0, fontWeight: 'bold', textDecoration: 'underline' }}
+                >
+                  Configurar PC
                 </button>
               </span>
             )}
@@ -918,6 +1032,32 @@ export default function FacturacionPOS() {
           </button>
         </div>
       </div>
+
+      {esMaquinaFiscal && !agenteLocalActivo && (
+        <div style={{
+          background: 'rgba(30, 58, 138, 0.28)',
+          border: '1px solid #3b82f6',
+          borderRadius: '8px',
+          padding: '8px 14px',
+          marginBottom: '12px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '8px',
+          fontSize: '0.82rem',
+          color: '#dbeafe'
+        }}>
+          <span>💻 <b>Esta PC está en Modo Oficina</b> (consulta, clientes e historial sin errores de impresora local).</span>
+          <button
+            type="button"
+            onClick={() => setMostrarConfigCaja(true)}
+            style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '5px 11px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}
+          >
+            ⚙️ Configurar esta PC como Caja
+          </button>
+        </div>
+      )}
 
       <BannerRefacturacionNC
         notaCredito={notaCreditoReemplazo}
@@ -1220,6 +1360,7 @@ export default function FacturacionPOS() {
               <div style={{ fontSize: '0.78rem', display: 'flex', justifyContent: 'space-between', color: C.mute }}>
                 <span>Caja Puente:</span>
                 <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '65%', padding: '4px' }}>
+                  {cuentasCaja.length === 0 && <option value="">— Usar cuenta por defecto (SISTEMA) —</option>}
                   {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} - {c.nombreCuenta}</option>)}
                 </select>
               </div>
@@ -1410,7 +1551,7 @@ export default function FacturacionPOS() {
           API_URL={API_URL}
           headers={headers}
           modoEmision={modoEmision}
-          empresaActiva={empresaActiva}
+          empresaActiva={empresaActivaEfectiva}
           numeroControlInicial={numeroControlInicial}
           tasaActualBcv={tasa}
           esSupervisor={esSupervisor}
@@ -1512,6 +1653,104 @@ export default function FacturacionPOS() {
           onEstadoCajaChange={setCajaAbierta}
         />
       )}
+
+      {mostrarDiagnosticoFiscal && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 245, padding: '12px' }}>
+          <div style={{ background: C.panel, border: '1px solid ' + C.border, borderRadius: '12px', padding: '18px 20px', width: '520px', maxWidth: '95vw' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <h3 style={{ margin: 0, color: C.azul, fontSize: '1.02rem' }}>🩺 Diagnóstico Rápido de Caja Fiscal (HKA80)</h3>
+              <button type="button" onClick={() => setMostrarDiagnosticoFiscal(false)} style={{ background: '#475569', color: '#fff', border: 'none', borderRadius: '6px', padding: '4px 10px', cursor: 'pointer' }}>Cerrar</button>
+            </div>
+
+            <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', fontSize: '0.8rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '10px' }}>
+              <div><span style={{ color: C.mute }}>Estación / URL:</span><br /><b>{estacionLocal?.nombreCaja || 'Caja'} · {estacionLocal?.urlAgente || 'http://localhost:5180'}</b></div>
+              <div><span style={{ color: C.mute }}>Puerto COM:</span><br /><b>{estadoMaquina?.puertoCom || estacionLocal?.puertoCom || '—'}</b></div>
+              <div><span style={{ color: C.mute }}>RIF / Serial:</span><br /><b>{estadoMaquina?.s1?.rif || '—'} · {estadoMaquina?.s1?.serial || '—'}</b></div>
+              <div><span style={{ color: C.mute }}>Papel / Tapa / Doc:</span><br />
+                <b style={{ color: (estadoMaquina?.enq?.sinPapel || estadoMaquina?.enq?.tapaAbierta || estadoMaquina?.enq?.documentoAbierto) ? C.ambar : C.verde }}>
+                  {estadoMaquina ? `${estadoMaquina.enq?.sinPapel ? 'SIN PAPEL' : 'Papel OK'} · ${estadoMaquina.enq?.tapaAbierta ? 'TAPA ABIERTA' : 'Tapa OK'} · ${estadoMaquina.enq?.documentoAbierto ? 'ABIERTO' : 'Reposo'}` : (errorMaquina || 'Sin datos')}
+                </b>
+              </div>
+            </div>
+
+            {msgDiagnostico && (
+              <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '6px', padding: '8px', fontSize: '0.78rem', marginBottom: '10px', color: C.text }}>
+                {msgDiagnostico}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                disabled={Boolean(accionDiagnostico)}
+                onClick={async () => {
+                  setAccionDiagnostico('estado');
+                  await consultarEstadoMaquinaFiscal();
+                  setMsgDiagnostico('Estado actualizado desde la impresora.');
+                  setAccionDiagnostico('');
+                }}
+                style={bEstilo(C.azul)}
+              >
+                🔄 Actualizar Estado
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(accionDiagnostico)}
+                onClick={async () => {
+                  setAccionDiagnostico('prueba');
+                  try {
+                    await FiscalAgentClient.imprimirNoFiscal([
+                      'TYTED ERP - PRUEBA DE CAJA',
+                      `ESTACION: ${estacionLocal?.nombreCaja || 'POS'}`,
+                      `FECHA: ${new Date().toLocaleString('es-VE')}`
+                    ], cfgAgenteDesdeEmpresa(empresaActiva, estacionLocal));
+                    setMsgDiagnostico('✅ Ticket no fiscal de prueba enviado.');
+                  } catch (e) {
+                    setMsgDiagnostico(`❌ Error: ${e?.message || ''}`);
+                  } finally { setAccionDiagnostico(''); }
+                }}
+                style={bEstilo(C.verde)}
+              >
+                🧾 Ticket de Prueba (No Fiscal)
+              </button>
+              {estadoMaquina?.enq?.documentoAbierto && (
+                <button
+                  type="button"
+                  disabled={Boolean(accionDiagnostico)}
+                  onClick={async () => {
+                    setAccionDiagnostico('anular');
+                    try {
+                      await FiscalAgentClient.anularAbierto(cfgAgenteDesdeEmpresa(empresaActiva, estacionLocal));
+                      await consultarEstadoMaquinaFiscal();
+                      setMsgDiagnostico('✅ Documento abierto destrabado con comando 7.');
+                    } catch (e) {
+                      setMsgDiagnostico(`❌ Error destrabando: ${e?.message || ''}`);
+                    } finally { setAccionDiagnostico(''); }
+                  }}
+                  style={bEstilo(C.ambar)}
+                >
+                  🔓 Destrabar Documento Abierto (7)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { setMostrarDiagnosticoFiscal(false); setMostrarConfigCaja(true); }}
+                style={{ ...bEstilo('#475569'), color: '#fff', marginLeft: 'auto' }}
+              >
+                ⚙️ Configurar Estación / Modo Oficina
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfigurarCajaModal
+        abierto={mostrarConfigCaja}
+        onCerrar={() => setMostrarConfigCaja(false)}
+        empresaActiva={empresaActiva}
+        API_URL={API_URL}
+        onEstacionActualizada={(nueva) => setEstacionLocal(nueva)}
+      />
     </div>
   );
 }
