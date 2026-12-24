@@ -671,7 +671,7 @@ public sealed class TfhkaSerialClient : IDisposable
         if (pagosNorm.Count == 1 && (!pagosNorm[0].MontoBs.HasValue || pagosNorm[0].MontoBs.GetValueOrDefault() >= s2Inicial.TotalConIvaBs - 0.01m))
         {
             var unico = pagosNorm[0];
-            await EnviarComandoInternoAsync(TfhkaProtocol.FormatearPagoTotal(unico.Codigo), ct);
+            await EnviarPagoCierreOConVueltoAsync(unico.Codigo, unico.MontoBs, s2Inicial.TotalConIvaBs, ct);
             var igtf = unico.EsDivisaIgtf
                 ? Math.Round(s2Inicial.TotalConIvaBs * 0.03m, 2, MidpointRounding.AwayFromZero)
                 : 0m;
@@ -713,10 +713,12 @@ public sealed class TfhkaSerialClient : IDisposable
                         ? Math.Min(Math.Round(pago.MontoBs.Value, 2, MidpointRounding.AwayFromZero), saldoPendiente > 0m ? saldoPendiente + 0.05m : pago.MontoBs.Value)
                         : saldoPendiente;
                     totalDivisaBs += Math.Min(baseDivisa, saldoPendiente);
+                    await EnviarComandoInternoAsync(TfhkaProtocol.FormatearPagoTotal(pago.Codigo), ct);
                 }
-
-                // Comando 1{codigo} cierra el saldo exacto restante en la impresora (incluyendo IGTF si es 20..24)
-                await EnviarComandoInternoAsync(TfhkaProtocol.FormatearPagoTotal(pago.Codigo), ct);
+                else
+                {
+                    await EnviarPagoCierreOConVueltoAsync(pago.Codigo, pago.MontoBs, saldoPendiente, ct);
+                }
             }
         }
 
@@ -724,17 +726,79 @@ public sealed class TfhkaSerialClient : IDisposable
         return (s2Inicial, igtfTotal);
     }
 
-    private string ResolverCodigoMedioPago(string? medioPago)
+    private async Task EnviarPagoCierreOConVueltoAsync(string codigo, decimal? montoEntregadoBs, decimal saldoPendienteBs, CancellationToken ct)
+    {
+        // En efectivo Bs (01), si el monto recibido supera al total (> +0.02 Bs de tolerancia),
+        // enviamos comando parcial con monto (201 + 12 dígitos) para reflejar recibido y vuelto en el ticket.
+        // Si el equipo HKA80 rechaza 201 (NAK) o deja el documento abierto, caemos automáticamente a pago total (101).
+        if (codigo == "01"
+            && montoEntregadoBs.HasValue
+            && saldoPendienteBs > 0m
+            && montoEntregadoBs.Value > saldoPendienteBs + 0.02m)
+        {
+            var montoRedondeado = Math.Round(montoEntregadoBs.Value, 2, MidpointRounding.AwayFromZero);
+            try
+            {
+                await EnviarComandoInternoAsync(TfhkaProtocol.FormatearPagoParcial(codigo, montoRedondeado), ct);
+                if (!_options.DryRun)
+                {
+                    var enq = await ConsultarEnqInternoAsync(ct);
+                    if (enq.DocumentoAbierto)
+                        await EnviarComandoInternoAsync(TfhkaProtocol.FormatearPagoTotal(codigo), ct);
+                }
+                return;
+            }
+            catch (FiscalProtocolException)
+            {
+                await EnviarComandoInternoAsync(TfhkaProtocol.FormatearPagoTotal(codigo), ct);
+                return;
+            }
+        }
+
+        await EnviarComandoInternoAsync(TfhkaProtocol.FormatearPagoTotal(codigo), ct);
+    }
+
+    public string ResolverCodigoMedioPago(string? medioPago)
     {
         if (string.IsNullOrWhiteSpace(medioPago))
             throw new FiscalValidationException("Debe indicar el medio de pago.");
 
         var clave = medioPago.Trim().ToUpperInvariant();
-        if (_options.MapaMediosPago.TryGetValue(clave, out var mapped))
+
+        // Construir candidatos tolerantes (_VES <-> _BS y sin sufijo de moneda)
+        var candidatos = new List<string>(5) { clave };
+        if (clave.EndsWith("_VES", StringComparison.Ordinal))
         {
-            if (mapped == "07")
-                throw new FiscalValidationException("El medio fiscal '07' (Divisas sin (*)) no está permitido para IGTF 3 %; use códigos '20'–'24'.");
-            return mapped.PadLeft(2, '0');
+            var raiz = clave[..^4];
+            candidatos.Add($"{raiz}_BS");
+            candidatos.Add(raiz);
+        }
+        else if (clave.EndsWith("_BS", StringComparison.Ordinal))
+        {
+            var raiz = clave[..^3];
+            candidatos.Add($"{raiz}_VES");
+            candidatos.Add(raiz);
+        }
+        else
+        {
+            candidatos.Add($"{clave}_VES");
+            candidatos.Add($"{clave}_BS");
+        }
+
+        if (clave is "PUNTO_VENTA" or "PUNTO_BDV" or "PUNTO_BANCAMIGA")
+            candidatos.Add("TARJETA_DEBITO");
+        else if (clave == "TARJETA_DEBITO")
+            candidatos.Add("PUNTO_VENTA");
+
+        foreach (var cand in candidatos)
+        {
+            if (TryLookupMapaMedioPago(cand, out var mapped) && !string.IsNullOrWhiteSpace(mapped))
+            {
+                var codeNorm = mapped.Trim().PadLeft(2, '0');
+                if (codeNorm == "07")
+                    throw new FiscalValidationException("El medio fiscal '07' (Divisas sin (*)) no está permitido para IGTF 3 %; use códigos '20'–'24'.");
+                return codeNorm;
+            }
         }
 
         // Permitir código numérico directo si es válido (01..24), bloqueando 07 explícitamente
@@ -746,7 +810,46 @@ public sealed class TfhkaSerialClient : IDisposable
             return code;
         }
 
+        // Respaldo canónico para claves estándar del ERP si appsettings.json tiene mapa parcial
+        var fallbackCanonico = clave switch
+        {
+            "EFECTIVO_BS" or "EFECTIVO_VES" => "01",
+            "CHEQUE" => "02",
+            "TARJETA_DEBITO" or "PUNTO_VENTA" or "PUNTO_BDV" or "PUNTO_BANCAMIGA" => "03",
+            "TARJETA_CREDITO" => "04",
+            "BIOPAGO" => "05",
+            "CREDITO" => "06",
+            "TRANSFERENCIA" or "TRANSFERENCIA_VES" or "TRANSFERENCIA_BS" or "PAGO_MOVIL" or "PAGO_MOVIL_VES" or "PAGO_MOVIL_BS" => "09",
+            "DESCUENTO" => "10",
+            "CASHEA" => "11",
+            "EFECTIVO_USD" => "20",
+            "ZELLE" => "21",
+            "DIVISA_3" => "22",
+            "DIVISA_4" => "23",
+            "DIVISA_5" => "24",
+            _ => null
+        };
+        if (fallbackCanonico != null)
+            return fallbackCanonico;
+
         throw new FiscalValidationException($"Medio de pago '{medioPago}' no configurado en MapaMediosPago.");
+    }
+
+    private bool TryLookupMapaMedioPago(string clave, out string? codigo)
+    {
+        if (_options.MapaMediosPago.TryGetValue(clave, out codigo))
+            return true;
+
+        foreach (var kv in _options.MapaMediosPago)
+        {
+            if (string.Equals(kv.Key?.Trim(), clave, StringComparison.OrdinalIgnoreCase))
+            {
+                codigo = kv.Value;
+                return true;
+            }
+        }
+        codigo = null;
+        return false;
     }
 
     private static bool EsMedioDivisaIgtf(string codigo2Dig)
