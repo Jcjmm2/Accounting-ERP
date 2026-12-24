@@ -1,5 +1,6 @@
 import { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
+import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../Services/Fiscal/FiscalAgentClient';
 
 // =============================================================================
 // ArqueoCaja.jsx — Módulo unificado de Apertura, Caja Chica, Cortes X/Z (solo
@@ -89,6 +90,18 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
   // Cortes X / Z (solo Máquina Fiscal)
   const [reporte, setReporte] = useState(null);
   const [reporteZ, setReporteZ] = useState(null);
+  const [reportesZGuardados, setReportesZGuardados] = useState([]);
+  const [ultimoTicketX, setUltimoTicketX] = useState(null);
+  const [ultimoZRegistrado, setUltimoZRegistrado] = useState(null);
+  const [ejecutandoHka80, setEjecutandoHka80] = useState(false);
+  const [modalConfirmZ, setModalConfirmZ] = useState(false);
+  const [modalAnuladaMaq, setModalAnuladaMaq] = useState(false);
+  const [formAnuladaMaq, setFormAnuladaMaq] = useState({
+    numeroFactura: '',
+    numeroReporteZ: '',
+    fechaVenta: new Date().toISOString().slice(0, 10),
+    motivo: 'Anulación física en máquina fiscal'
+  });
 
   // Arqueo / cierre y liquidación a bancos
   const [cuentasCaja, setCuentasCaja] = useState([]);
@@ -132,10 +145,16 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         fetch(`${API_URL}/Clientes?empresaId=${empresaId}`, { headers: headers() }).catch(() => null),
         fetch(`${API_URL}/Anticipos?empresaId=${empresaId}`, { headers: headers() }).catch(() => null),
         esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-diario${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null),
-        esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-z${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null)
+        esMaquinaFiscal ? fetch(`${API_URL}/Ventas/reporte-z${qsEmpresa}`, { headers: headers() }) : Promise.resolve(null),
+        esMaquinaFiscal ? fetch(`${API_URL}/ReportesZ${qsEmpresa}`, { headers: headers() }).catch(() => null) : Promise.resolve(null)
       ];
 
-      const [estadoRes, movsRes, ctasRes, bancosRes, clientesRes, anticiposRes, reporteRes, reporteZRes] = await Promise.all(peticiones);
+      const [estadoRes, movsRes, ctasRes, bancosRes, clientesRes, anticiposRes, reporteRes, reporteZRes, zHistRes] = await Promise.all(peticiones);
+
+      if (zHistRes?.ok) {
+        const dz = await zHistRes.json();
+        setReportesZGuardados(Array.isArray(dz) ? dz : (dz?.$values || []));
+      }
 
       const abierta = estadoRes?.ok ? Boolean(await estadoRes.json()) : false;
       setCajaAbierta(abierta);
@@ -755,10 +774,36 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
 
       {esMaquinaFiscal && pestana === 'reporte' && (
         <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
             <span style={{ fontSize: '0.78rem', color: C.mute }}>Corte X del turno · tasa {fmtBs(num(tasa))} Bs/$</span>
-            <button onClick={cargarDatos} style={bEstilo(C.azul)}>🔄 Refrescar</button>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                disabled={ejecutandoHka80}
+                onClick={async () => {
+                  setEjecutandoHka80(true);
+                  try {
+                    const rx = await FiscalAgentClient.emitirReporteX(cfgAgenteDesdeEmpresa(empresaActiva));
+                    setUltimoTicketX(rx);
+                    alert(`✅ Reporte X (I0X) impreso en HKA80 ${rx.serialMaquina || ''}.`);
+                  } catch (err) {
+                    alert(`❌ Error emitiendo Reporte X en HKA80: ${err?.message || ''}`);
+                  } finally {
+                    setEjecutandoHka80(false);
+                  }
+                }}
+                style={bEstilo(C.verde)}
+              >
+                {ejecutandoHka80 ? '⏳ Imprimiendo…' : '📊 Emitir Reporte X (Informativo)'}
+              </button>
+              <button onClick={cargarDatos} style={bEstilo(C.azul)}>🔄 Refrescar</button>
+            </div>
           </div>
+          {ultimoTicketX && (
+            <div style={{ background: '#052e16', border: '1px solid ' + C.verde, borderRadius: '8px', padding: '8px 10px', marginBottom: '8px', fontSize: '0.78rem', color: '#a7f3d0' }}>
+              <b>Último Reporte X (HKA80):</b> Serial {ultimoTicketX.serialMaquina} · Último Z #{ultimoTicketX.ultimoZ} · Facturas hoy: {ultimoTicketX.facturasHoy} · Total máquina: {fmtBs(ultimoTicketX.totalDiarioBs)} Bs.
+            </div>
+          )}
           <div style={{ background: C.panel2, border: '1px solid ' + C.border, borderRadius: '8px', padding: '10px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
             <div><div style={{ fontSize: '0.68rem', color: C.mute }}>Total vendido USD</div><div style={{ fontWeight: 'bold' }}>${fmt2(reporte?.totalVendidoUSD)}</div></div>
             <div><div style={{ fontSize: '0.68rem', color: C.mute }}>Total vendido Bs</div><div style={{ fontWeight: 'bold' }}>{fmtBs(reporte?.totalVendidoVES)}</div></div>
@@ -770,6 +815,213 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
 
       {esMaquinaFiscal && pestana === 'reportez' && (
         <div>
+          <div style={{ background: C.panel2, border: '1px solid #1e3a8a', borderRadius: '8px', padding: '12px', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+              <div>
+                <div style={{ fontWeight: 'bold', color: C.azul, fontSize: '0.9rem' }}>🖨️ Cierres de Máquina Fiscal (HKA80)</div>
+                <div style={{ fontSize: '0.74rem', color: C.mute }}>
+                  Serial configurado: <b>{empresaActiva?.serialMaquinaFiscal || 'Z7C7016811'}</b>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={ejecutandoHka80}
+                  onClick={async () => {
+                    setEjecutandoHka80(true);
+                    try {
+                      const rx = await FiscalAgentClient.emitirReporteX(cfgAgenteDesdeEmpresa(empresaActiva));
+                      setUltimoTicketX(rx);
+                      alert(`✅ Reporte X impreso en HKA80 (${rx.serialMaquina}).`);
+                    } catch (err) {
+                      alert(`❌ Error en Reporte X: ${err?.message || ''}`);
+                    } finally {
+                      setEjecutandoHka80(false);
+                    }
+                  }}
+                  style={bEstilo(C.azul)}
+                >
+                  📊 Emitir Reporte X (Informativo)
+                </button>
+                <button
+                  type="button"
+                  disabled={ejecutandoHka80}
+                  onClick={() => setModalConfirmZ(true)}
+                  style={bEstilo(C.ambar)}
+                >
+                  🔒 Emitir Reporte Z (Cierre Fiscal Diario)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalAnuladaMaq(true)}
+                  style={bEstilo(C.rojo)}
+                >
+                  ⚠️ Registrar factura anulada en máquina
+                </button>
+              </div>
+            </div>
+
+            {ultimoZRegistrado && (
+              <div style={{ background: '#052e16', border: '1px solid ' + C.verde, borderRadius: '6px', padding: '10px', fontSize: '0.78rem', color: '#a7f3d0', marginTop: '8px' }}>
+                <b>Cuadre HKA80 vs. Tyted POS (Z #{ultimoZRegistrado.numeroZ}):</b>{' '}
+                Máquina HKA80: <b>{fmtBs(ultimoZRegistrado.totalVentasDiariasBs)} Bs.</b> ·
+                Tyted POS: <b>{fmtBs(ultimoZRegistrado.totalErpBs)} Bs.</b> ·
+                Diferencia: <b style={{ color: Math.abs(num(ultimoZRegistrado.diferenciaBs)) < 0.05 ? '#34d399' : '#fca5a5' }}>{fmtBs(ultimoZRegistrado.diferenciaBs)} Bs.</b>
+              </div>
+            )}
+
+            {reportesZGuardados.length > 0 && (
+              <div style={{ marginTop: '10px', overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.74rem' }}>
+                  <thead>
+                    <tr style={{ color: C.mute, textAlign: 'left', borderBottom: '1px solid ' + C.border }}>
+                      <th style={{ padding: '4px' }}>Z #</th>
+                      <th style={{ padding: '4px' }}>Serial</th>
+                      <th style={{ padding: '4px' }}>Fecha</th>
+                      <th style={{ padding: '4px', textAlign: 'right' }}>Total HKA80</th>
+                      <th style={{ padding: '4px', textAlign: 'right' }}>Total Tyted</th>
+                      <th style={{ padding: '4px', textAlign: 'right' }}>Dif. (Bs.)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reportesZGuardados.slice(0, 8).map((rz) => (
+                      <tr key={rz.id} style={{ borderTop: '1px solid ' + C.border }}>
+                        <td style={{ padding: '4px', fontWeight: 'bold' }}>{rz.numeroZ}</td>
+                        <td style={{ padding: '4px' }}>{rz.serialMaquinaFiscal}</td>
+                        <td style={{ padding: '4px' }}>{new Date(rz.fechaReporte).toLocaleDateString('es-VE')}</td>
+                        <td style={{ padding: '4px', textAlign: 'right' }}>{fmtBs(rz.totalVentasDiariasBs)}</td>
+                        <td style={{ padding: '4px', textAlign: 'right' }}>{fmtBs(rz.totalErpBs)}</td>
+                        <td style={{ padding: '4px', textAlign: 'right', color: Math.abs(num(rz.diferenciaBs)) < 0.05 ? C.verde : C.rojo, fontWeight: 'bold' }}>
+                          {fmtBs(rz.diferenciaBs)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {modalConfirmZ && (
+            <div style={{ background: '#451a03', border: '1px solid ' + C.ambar, borderRadius: '8px', padding: '12px', marginBottom: '12px', fontSize: '0.8rem' }}>
+              <div style={{ fontWeight: 'bold', color: '#fde68a', marginBottom: '6px' }}>
+                ⚠️ Confirmación Obligatoria de Cierre Fiscal Diario (I0Z)
+              </div>
+              <p style={{ margin: '0 0 10px 0', color: '#fef3c7' }}>
+                El Reporte Z reinicia los acumuladores diarios de la máquina fiscal HKA80 y cierra la jornada tributaria. ¿Confirma ejecutar <b>I0Z</b> ahora?
+              </p>
+              <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                <button type="button" onClick={() => setModalConfirmZ(false)} style={bEstilo('#94a3b8')}>Cancelar</button>
+                <button
+                  type="button"
+                  disabled={ejecutandoHka80}
+                  onClick={async () => {
+                    setEjecutandoHka80(true);
+                    try {
+                      const rzAgente = await FiscalAgentClient.emitirReporteZ(true, cfgAgenteDesdeEmpresa(empresaActiva));
+                      const resApi = await fetch(`${API_URL}/ReportesZ`, {
+                        method: 'POST',
+                        headers: headers(),
+                        body: JSON.stringify({
+                          empresaId,
+                          serialMaquinaFiscal: rzAgente.serialMaquina || empresaActiva?.serialMaquinaFiscal || 'Z7C7016811',
+                          numeroZ: String(rzAgente.numeroZ).padStart(4, '0'),
+                          cantidadFacturas: num(rzAgente.facturasDelDia),
+                          totalVentasDiariasBs: num(rzAgente.totalDiarioBs)
+                        })
+                      });
+                      const guardado = await resApi.json().catch(() => ({}));
+                      if (!resApi.ok) {
+                        alert(`Reporte Z emitido en HKA80 (#${rzAgente.numeroZ}), pero falló guardado en Tyted: ${guardado?.message || ''}`);
+                      } else {
+                        setUltimoZRegistrado(guardado);
+                        alert(`✅ Cierre Fiscal Z #${guardado.numeroZ} registrado en Tyted.`);
+                      }
+                      setModalConfirmZ(false);
+                      await cargarDatos();
+                    } catch (err) {
+                      alert(`❌ Error ejecutando Reporte Z: ${err?.message || ''}`);
+                    } finally {
+                      setEjecutandoHka80(false);
+                    }
+                  }}
+                  style={bEstilo(C.verde)}
+                >
+                  {ejecutandoHka80 ? '⏳ Ejecutando I0Z…' : '✅ Confirmar y Emitir Z'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {modalAnuladaMaq && (
+            <div style={{ background: '#2d1215', border: '1px solid ' + C.rojo, borderRadius: '8px', padding: '12px', marginBottom: '12px', fontSize: '0.8rem', display: 'grid', gap: '8px' }}>
+              <div style={{ fontWeight: 'bold', color: '#fecaca' }}>⚠️ Registrar Factura Anulada en Máquina Fiscal (0,00 Bs.)</div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                <input
+                  value={formAnuladaMaq.numeroFactura}
+                  onChange={(e) => setFormAnuladaMaq((p) => ({ ...p, numeroFactura: e.target.value }))}
+                  placeholder="N° Ticket (ej. 00002761) *"
+                  style={inputEstilo}
+                />
+                <input
+                  value={formAnuladaMaq.numeroReporteZ}
+                  onChange={(e) => setFormAnuladaMaq((p) => ({ ...p, numeroReporteZ: e.target.value }))}
+                  placeholder="N° Reporte Z (opc.)"
+                  style={inputEstilo}
+                />
+                <input
+                  type="date"
+                  value={formAnuladaMaq.fechaVenta}
+                  onChange={(e) => setFormAnuladaMaq((p) => ({ ...p, fechaVenta: e.target.value }))}
+                  style={inputEstilo}
+                />
+              </div>
+              <input
+                value={formAnuladaMaq.motivo}
+                onChange={(e) => setFormAnuladaMaq((p) => ({ ...p, motivo: e.target.value }))}
+                placeholder="Motivo de anulación"
+                style={inputEstilo}
+              />
+              <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                <button type="button" onClick={() => setModalAnuladaMaq(false)} style={bEstilo('#94a3b8')}>Cancelar</button>
+                <button
+                  type="button"
+                  disabled={ejecutandoHka80}
+                  onClick={async () => {
+                    if (!formAnuladaMaq.numeroFactura.trim()) { alert('Ingrese el N° de ticket fiscal anulado.'); return; }
+                    setEjecutandoHka80(true);
+                    try {
+                      const res = await fetch(`${API_URL}/Ventas/registrar-anulada-fiscal`, {
+                        method: 'POST',
+                        headers: headers(),
+                        body: JSON.stringify({
+                          empresaId,
+                          numeroFactura: formAnuladaMaq.numeroFactura.trim(),
+                          serialMaquinaFiscal: empresaActiva?.serialMaquinaFiscal || null,
+                          numeroReporteZ: formAnuladaMaq.numeroReporteZ.trim() || null,
+                          fechaVenta: formAnuladaMaq.fechaVenta ? `${formAnuladaMaq.fechaVenta}T12:00:00` : null,
+                          motivo: formAnuladaMaq.motivo.trim()
+                        })
+                      });
+                      const d = await res.json().catch(() => ({}));
+                      if (!res.ok) { alert(d?.message || 'No se pudo registrar.'); return; }
+                      alert(`✅ Ticket anulado #${d.numeroFactura} registrado en 0,00 Bs. para el Libro de Ventas.`);
+                      setModalAnuladaMaq(false);
+                      setFormAnuladaMaq((p) => ({ ...p, numeroFactura: '', numeroReporteZ: '' }));
+                    } catch {
+                      alert('Error de conexión al registrar ticket anulado.');
+                    } finally {
+                      setEjecutandoHka80(false);
+                    }
+                  }}
+                  style={bEstilo(C.verde)}
+                >
+                  {ejecutandoHka80 ? '⏳ Guardando…' : '💾 Guardar Anulada (0,00 Bs.)'}
+                </button>
+              </div>
+            </div>
+          )}
+
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
             <span style={{ fontSize: '0.78rem', color: C.mute }}>Corte Z del día · {reporteZ?.fecha ? new Date(reporteZ.fecha).toLocaleDateString('es-VE') : ''}</span>
             <button onClick={cargarDatos} style={bEstilo(C.azul)}>🔄 Refrescar</button>

@@ -145,9 +145,19 @@ namespace Tyted.API.Models
         [StringLength(2)]
         public string TipoTransaccion { get; set; } = "01";
 
-        /// <summary>N° de Control del documento fiscal (factura del emisor).</summary>
+        /// <summary>N° de Control del documento fiscal (factura del emisor). Null en MAQUINA_FISCAL.</summary>
         [StringLength(20)]
         public string? NumeroControl { get; set; }
+
+        // --- TRAZABILIDAD DE MÁQUINA FISCAL (HKA80 / FISCAT) ---
+        [StringLength(20)]
+        public string? SerialMaquinaFiscal { get; set; }
+
+        [StringLength(10)]
+        public string? NumeroReporteZ { get; set; }
+
+        [NotMapped]
+        public string? NumeroFacturaFiscal { get; set; }
 
         /// <summary>Comprobante contable generado por el motor de asientos (integración administrativo-contable).</summary>
         public int? AsientoContableId { get; set; }

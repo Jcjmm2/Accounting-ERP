@@ -1741,6 +1741,10 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("ApiKeyAgenteFiscal")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<string>("Direccion")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -1765,12 +1769,19 @@ namespace Tyted.API.Migrations
                     b.Property<string>("LeyendaFactura")
                         .HasColumnType("text");
 
+                    b.Property<string>("MapaMediosPagoFiscalJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("MomentoRetencionIslrDefecto")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
                         .HasMaxLength(25)
                         .HasColumnType("character varying(25)")
                         .HasDefaultValue("ABONO_EN_CUENTA");
+
+                    b.Property<string>("PuertoComFiscal")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<string>("RIF")
                         .IsRequired()
@@ -1781,6 +1792,10 @@ namespace Tyted.API.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<string>("SerialMaquinaFiscal")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<decimal>("TasaRetencionIvaDefecto")
                         .HasColumnType("decimal(18, 4)");
@@ -1800,6 +1815,11 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasDefaultValue("CONTABLE");
+
+                    b.Property<string>("UrlAgenteFiscal")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.HasKey("Id");
 
@@ -3701,6 +3721,96 @@ namespace Tyted.API.Migrations
                     b.ToTable("Proveedores");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.ReporteZFiscal", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<decimal>("Base16Bs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("Base31Bs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("Base8Bs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int>("CantidadFacturas")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("DiferenciaBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("FacturaDesde")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("FacturaHasta")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime>("FechaRegistroUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime>("FechaReporte")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<decimal>("Iva16Bs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("Iva31Bs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("Iva8Bs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("NotaCreditoDesde")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("NotaCreditoHasta")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("NumeroZ")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("SerialMaquinaFiscal")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<decimal>("TotalErpBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("TotalExentoBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("TotalIgtfBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal>("TotalVentasDiariasBs")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<int>("UsuarioId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId", "SerialMaquinaFiscal", "NumeroZ")
+                        .IsUnique();
+
+                    b.ToTable("ReportesZFiscales");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.ResumenVentaFiscal", b =>
                 {
                     b.Property<int>("Id")
@@ -4558,6 +4668,10 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(80)
                         .HasColumnType("character varying(80)");
 
+                    b.Property<string>("NumeroReporteZ")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
                     b.Property<string>("ObservacionAnulacion")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -4584,6 +4698,10 @@ namespace Tyted.API.Migrations
 
                     b.Property<decimal>("RebajaCxcUSD")
                         .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("SerialMaquinaFiscal")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<string>("Serie")
                         .HasMaxLength(20)

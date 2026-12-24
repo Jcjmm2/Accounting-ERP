@@ -54,6 +54,8 @@ namespace Tyted.API.Models.DTOs
         public string? TipoAjuste { get; set; }
         public string NumeroFactura { get; set; } = string.Empty;
         public string? NumeroControl { get; set; }
+        public string? SerialMaquinaFiscal { get; set; }
+        public string? NumeroReporteZ { get; set; }
         public DateTime FechaVenta { get; set; }
         public decimal TotalMonedaBase { get; set; }
         public decimal TotalMonedaExt { get; set; }
@@ -89,6 +91,8 @@ namespace Tyted.API.Models.DTOs
         public string EstadoFiscal { get; set; } = "EMITIDA";
         public string NumeroFactura { get; set; } = string.Empty;
         public string? NumeroControl { get; set; }
+        public string? SerialMaquinaFiscal { get; set; }
+        public string? NumeroReporteZ { get; set; }
         public DateTime FechaVenta { get; set; }
         public decimal TasaDeCambio { get; set; }
         public bool EmisionResumidaClinica { get; set; }
@@ -146,6 +150,9 @@ namespace Tyted.API.Models.DTOs
         public string TipoAjuste { get; set; } = "ANULACION_TOTAL"; // ANULACION_TOTAL | ANULACION_PARCIAL | DESCUENTO | CARGO_ADICIONAL | REVERSO_NC | DIFERENCIAL_CAMBIARIO
         public string MotivoAjuste { get; set; } = string.Empty;
         public string? NumeroControl { get; set; }
+        public string? NumeroFacturaFiscal { get; set; }
+        public string? SerialMaquinaFiscal { get; set; }
+        public string? NumeroReporteZ { get; set; }
         public string? FormatoEmision { get; set; }
         public decimal? TasaDeCambio { get; set; }
         public bool EsDiferencialCambiario { get; set; }

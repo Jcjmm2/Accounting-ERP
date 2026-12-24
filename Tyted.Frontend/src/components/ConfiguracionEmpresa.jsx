@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import { contabilidadApi, mensajeErrorApi } from '../Services/Contabilidad/ContabilidadApi';
+import FiscalAgentClient from '../Services/Fiscal/FiscalAgentClient';
 
 // ---------------------------------------------------------------------------
 // HELPERS DE PERIODOS (fuera del componente)
@@ -46,6 +47,21 @@ const calcularRangoMesEnPadre = (padre, mesNumero) => {
   };
 };
 
+const MAPA_MEDIOS_HKA80_DEFECTO = {
+    EFECTIVO_BS: '01',
+    CHEQUE: '02',
+    TARJETA_DEBITO: '03',
+    TARJETA_CREDITO: '04',
+    BIOPAGO: '05',
+    CREDITO: '06',
+    TRANSFERENCIA: '09',
+    PAGO_MOVIL: '09',
+    DESCUENTO: '10',
+    CASHEA: '11',
+    EFECTIVO_USD: '20',
+    ZELLE: '21'
+};
+
 const ConfiguracionEmpresa = () => {
     // 1. Extraemos el contexto global para gobernar toda la app
     const { 
@@ -73,8 +89,17 @@ const ConfiguracionEmpresa = () => {
         formatoEmision: 'FORMA_LIBRE',
         habilitarCashea: false,
         momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
-        incluirFechaOperacionXml: false
+        incluirFechaOperacionXml: false,
+        urlAgenteFiscal: 'http://localhost:5180',
+        apiKeyAgenteFiscal: '',
+        serialMaquinaFiscal: '',
+        puertoComFiscal: 'COM3',
+        mapaMediosPagoFiscalJson: JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2)
     });
+
+    const [probandoHka80, setProbandoHka80] = useState(false);
+    const [estadoHka80, setEstadoHka80] = useState(null);
+    const [errorHka80, setErrorHka80] = useState('');
 
     // Estado para crear una NUEVA Empresa
     const [nuevaEmpresa, setNuevaEmpresa] = useState({
@@ -85,7 +110,12 @@ const ConfiguracionEmpresa = () => {
         formatoEmision: 'FORMA_LIBRE',
         habilitarCashea: false,
         momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
-        incluirFechaOperacionXml: false
+        incluirFechaOperacionXml: false,
+        urlAgenteFiscal: 'http://localhost:5180',
+        apiKeyAgenteFiscal: '',
+        serialMaquinaFiscal: '',
+        puertoComFiscal: 'COM3',
+        mapaMediosPagoFiscalJson: JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2)
     });
 
     // --- Configuración de Imprenta Digital (TFHKA v2.3) ---
@@ -165,8 +195,15 @@ const ConfiguracionEmpresa = () => {
                     ? true
                     : Boolean(empresaActiva.habilitarCashea),
                 momentoRetencionIslrDefecto: empresaActiva.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA',
-                incluirFechaOperacionXml: Boolean(empresaActiva.incluirFechaOperacionXml)
+                incluirFechaOperacionXml: Boolean(empresaActiva.incluirFechaOperacionXml),
+                urlAgenteFiscal: empresaActiva.urlAgenteFiscal || 'http://localhost:5180',
+                apiKeyAgenteFiscal: empresaActiva.apiKeyAgenteFiscal || '',
+                serialMaquinaFiscal: empresaActiva.serialMaquinaFiscal || '',
+                puertoComFiscal: empresaActiva.puertoComFiscal || 'COM3',
+                mapaMediosPagoFiscalJson: empresaActiva.mapaMediosPagoFiscalJson || JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2)
             });
+            setEstadoHka80(null);
+            setErrorHka80('');
             cargarConfigImprentaDigital(empresaActiva.id);
         }
     }, [empresaActiva]);
@@ -685,7 +722,8 @@ const ConfiguracionEmpresa = () => {
                 alert("✅ Datos de la empresa actualizados correctamente.");
                 await refrescarContextoContable();
             } else {
-                alert("❌ No fue posible actualizar la empresa.");
+                const errTxt = await res.text().catch(() => '');
+                alert(`❌ No fue posible actualizar la empresa. ${errTxt}`);
             }
         } catch (error) {
             console.error("Error al guardar empresa:", error);
@@ -1129,6 +1167,108 @@ const ConfiguracionEmpresa = () => {
                             💾 Actualizar Empresa Activa
                         </button>
                     </form>
+
+                    {/* Sección 1A-MaquinaFiscal: Configuración Máquina Fiscal (Tyted.FiscalAgent / HKA80) */}
+                    {empresaEdit.formatoEmision === 'MAQUINA_FISCAL' && (
+                        <div style={{ borderTop: '1px solid #334155', marginTop: '18px', paddingTop: '14px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                                <h4 style={{ margin: 0, color: '#60a5fa', fontSize: '0.95rem' }}>🖨️ Configuración Máquina Fiscal (HKA80)</h4>
+                                <button
+                                    type="button"
+                                    disabled={probandoHka80}
+                                    onClick={async () => {
+                                        setProbandoHka80(true);
+                                        setErrorHka80('');
+                                        setEstadoHka80(null);
+                                        try {
+                                            const est = await FiscalAgentClient.obtenerEstado({
+                                                urlAgente: empresaEdit.urlAgenteFiscal,
+                                                apiKey: empresaEdit.apiKeyAgenteFiscal
+                                            });
+                                            setEstadoHka80(est);
+                                        } catch (err) {
+                                            setErrorHka80(err?.message || 'Sin conexión con Tyted.FiscalAgent.');
+                                        } finally {
+                                            setProbandoHka80(false);
+                                        }
+                                    }}
+                                    style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}
+                                >
+                                    {probandoHka80 ? '⏳ Probando…' : '🔌 Probar Conexión HKA80'}
+                                </button>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #1e3a8a' }}>
+                                <div>
+                                    <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>URL Agente Local:</label>
+                                    <input
+                                        value={empresaEdit.urlAgenteFiscal || ''}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, urlAgenteFiscal: e.target.value })}
+                                        placeholder="http://localhost:5180"
+                                        style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                                    />
+                                </div>
+                                <div>
+                                    <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>API Key Local (X-Fiscal-Key):</label>
+                                    <input
+                                        type="password"
+                                        value={empresaEdit.apiKeyAgenteFiscal || ''}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, apiKeyAgenteFiscal: e.target.value })}
+                                        placeholder="Opcional"
+                                        style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                                    />
+                                </div>
+                                <div>
+                                    <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Serial Registrado (ej. Z7C7016811):</label>
+                                    <input
+                                        value={empresaEdit.serialMaquinaFiscal || ''}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, serialMaquinaFiscal: e.target.value.toUpperCase() })}
+                                        placeholder="Z7C7016811"
+                                        style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                                    />
+                                </div>
+                                <div>
+                                    <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Puerto COM:</label>
+                                    <input
+                                        value={empresaEdit.puertoComFiscal || 'COM3'}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, puertoComFiscal: e.target.value.toUpperCase() })}
+                                        placeholder="COM3"
+                                        style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                                    />
+                                </div>
+
+                                <div style={{ gridColumn: '1 / -1' }}>
+                                    <label style={{ fontSize: '0.72rem', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>
+                                        Mapeo de Medios de Pago (01 Efectivo Bs, 03 Débito, 04 Crédito, 05 Biopago, 06 Crédito CxC, 09 Transf./PM, 11 Cashea, 20 Efectivo USD (*), 21 Zelle (*) — Bloqueado 07 para divisas IGTF):
+                                    </label>
+                                    <textarea
+                                        rows={4}
+                                        value={empresaEdit.mapaMediosPagoFiscalJson || ''}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, mapaMediosPagoFiscalJson: e.target.value })}
+                                        style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #334155', color: '#cbd5e1', fontSize: '0.75rem', fontFamily: 'monospace', boxSizing: 'border-box' }}
+                                    />
+                                </div>
+
+                                {errorHka80 && (
+                                    <div style={{ gridColumn: '1 / -1', background: '#450a0a', border: '1px solid #ef4444', borderRadius: '6px', padding: '8px', fontSize: '0.78rem', color: '#fecaca' }}>
+                                        🔴 {errorHka80}
+                                    </div>
+                                )}
+                                {estadoHka80 && (
+                                    <div style={{ gridColumn: '1 / -1', background: '#052e16', border: '1px solid #10b981', borderRadius: '6px', padding: '10px', fontSize: '0.78rem', color: '#a7f3d0', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '6px' }}>
+                                        <div><b>RIF:</b> {estadoHka80.s1?.rif || '—'}</div>
+                                        <div><b>Serial:</b> {estadoHka80.s1?.serial || '—'}</div>
+                                        <div><b>Últ. Factura:</b> {estadoHka80.s1?.ultimaFactura || '—'}</div>
+                                        <div><b>Último Z:</b> {estadoHka80.s1?.ultimoZ ?? '—'}</div>
+                                        <div style={{ gridColumn: '1 / -1' }}>
+                                            <b>Estado ENQ:</b> {estadoHka80.enq?.descripcionEstado || '—'} · <b>Error/Papel/Tapa:</b> {estadoHka80.enq?.descripcionError || 'OK'}
+                                            {estadoHka80.dryRun && <span style={{ marginLeft: '8px', color: '#fbbf24' }}>(Modo DryRun)</span>}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
 
                     {/* Sección 1A-Digital: Configuración Segura de Imprenta Digital (TFHKA v2.3) */}
                     {empresaEdit.formatoEmision === 'DIGITAL' && (
