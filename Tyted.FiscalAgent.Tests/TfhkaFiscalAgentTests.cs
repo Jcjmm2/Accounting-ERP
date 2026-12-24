@@ -419,4 +419,109 @@ public class TfhkaFiscalAgentTests
         Assert.Contains("/api/fiscal/anular-abierto", content.Content);
         Assert.Contains("Destrabar Documento Abierto (7)", content.Content);
     }
+
+    // -------------------------------------------------------------------------
+    // 9. MEDIOS DE PAGO ERP (_VES/_BS, PUNTO_VENTA) Y PAGO CON VUELTO EN HKA80
+    // -------------------------------------------------------------------------
+    [Fact]
+    public async Task ResolverMediosPago_EfectivoVesYEquivalentes_ResuelvenCorrectamenteYBloquean07()
+    {
+        var opts = Options.Create(new FiscalPrinterOptions
+        {
+            DryRun = true,
+            RifEsperado = "J095186938",
+            SerialEsperado = "Z7C7016811",
+            MapaMediosPago = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["EFECTIVO_BS"] = "01",
+                ["TARJETA_DEBITO"] = "03",
+                ["TRANSFERENCIA"] = "09",
+                ["EFECTIVO_USD"] = "07" // Simular mala configuración de 07
+            }
+        });
+        using var client = new TfhkaSerialClient(opts);
+
+        Assert.Equal("01", client.ResolverCodigoMedioPago("EFECTIVO_VES"));
+        Assert.Equal("01", client.ResolverCodigoMedioPago("efectivo_ves"));
+        Assert.Equal("01", client.ResolverCodigoMedioPago("EFECTIVO_BS"));
+        Assert.Equal("03", client.ResolverCodigoMedioPago("PUNTO_VENTA"));
+        Assert.Equal("09", client.ResolverCodigoMedioPago("TRANSFERENCIA_VES"));
+        Assert.Equal("09", client.ResolverCodigoMedioPago("PAGO_MOVIL_VES"));
+        Assert.Equal("05", client.ResolverCodigoMedioPago("BIOPAGO"));
+        Assert.Equal("11", client.ResolverCodigoMedioPago("CASHEA"));
+
+        Assert.Throws<FiscalValidationException>(() => client.ResolverCodigoMedioPago("EFECTIVO_USD"));
+        Assert.Throws<FiscalValidationException>(() => client.ResolverCodigoMedioPago("07"));
+
+        // Emisión completa en DryRun usando EFECTIVO_VES
+        var controller = new FiscalController(client, opts);
+        var resFac = await controller.EmitirFactura(new FacturaFiscalRequest
+        {
+            ClienteRif = "V-15222333",
+            ClienteNombre = "MARIA RODRIGUEZ",
+            Items = [new RenglonFiscalDto { Descripcion = "PRODUCTO", Cantidad = 1m, PrecioUnitarioBs = 949.00m, AlicuotaIva = 16m }],
+            Pagos = [new PagoFiscalDto { MedioPago = "EFECTIVO_VES", MontoBs = 1100.84m }]
+        }, CancellationToken.None);
+        var ok = Assert.IsType<OkObjectResult>(resFac);
+        var doc = JsonDocument.Parse(JsonSerializer.Serialize(ok.Value, JsonCamel)).RootElement;
+        Assert.True(doc.GetProperty("ok").GetBoolean());
+    }
+
+    [Fact]
+    public async Task PagoUnicoEfectivoConVuelto_Envia201YManejaFallbackSiNak()
+    {
+        // Caso 1: HKA80 acepta comando 201000000120000 (vuelto sobre 1.100,81 Bs.)
+        var mockOk = new MockSerialTransport();
+        var s1Trama = ConstruirRespuestaReal(
+            "S101\n00000000000110081\n00002760\n00005\n00000003\n00000\n00000014\n00001\n00000042\n00002\n0001\n0709\nJ-095186938\nZ7C7016811\n143025\n241226\n");
+        var s2ConTotal = ConstruirRespuestaReal(
+            "S2 0000000094897\n 0000000015184\n 0000000110081\n1\n 0000000110081\n0000\n000001\n");
+
+        // Secuencia: ENQ reposo, S1 antes, iR, iS, renglón, S2 antes de pago, 201000000120000 -> ACK, ENQ cerrado, EsperarReposo ENQ, S1 despues
+        mockOk.EnqueueBytes(0x60, 0x40);
+        mockOk.EnqueueBytes(s1Trama);
+        mockOk.EnqueueBytes(TfhkaProtocol.ACK, TfhkaProtocol.ACK, TfhkaProtocol.ACK);
+        mockOk.EnqueueBytes(s2ConTotal);
+        mockOk.EnqueueBytes(TfhkaProtocol.ACK); // acepta 201000000120000
+        mockOk.EnqueueBytes(0x60, 0x40); // ya cerró (DocumentoAbierto = false)
+        mockOk.EnqueueBytes(0x60, 0x40); // EsperarReposo
+        mockOk.EnqueueBytes(s1Trama);
+
+        var opts = Options.Create(new FiscalPrinterOptions { DryRun = false, RifEsperado = "J095186938", SerialEsperado = "Z7C7016811" });
+        using var clientOk = new TfhkaSerialClient(opts, _ => mockOk);
+        var ctrlOk = new FiscalController(clientOk, opts);
+
+        var resOk = await ctrlOk.EmitirFactura(new FacturaFiscalRequest
+        {
+            ClienteRif = "V15222333",
+            ClienteNombre = "MARIA RODRIGUEZ",
+            Items = [new RenglonFiscalDto { Descripcion = "ITEM", Cantidad = 1m, PrecioUnitarioBs = 948.97m, AlicuotaIva = 16m }],
+            Pagos = [new PagoFiscalDto { MedioPago = "EFECTIVO_VES", MontoBs = 1200.00m }]
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(resOk);
+        Assert.Contains(mockOk.TxFrames, f => System.Text.Encoding.ASCII.GetString(f).Contains("201000000120000"));
+
+        // Caso 2: Si impresora responde NAK a 201..., hace fallback transparente a 101 (FormatearPagoTotal)
+        var mockNak = new MockSerialTransport();
+        mockNak.EnqueueBytes(0x60, 0x40);
+        mockNak.EnqueueBytes(s1Trama);
+        mockNak.EnqueueBytes(TfhkaProtocol.ACK, TfhkaProtocol.ACK, TfhkaProtocol.ACK);
+        mockNak.EnqueueBytes(s2ConTotal);
+        mockNak.EnqueueBytes(TfhkaProtocol.NAK, 0x61, 0x40); // NAK a 201 + ENQ interno
+        mockNak.EnqueueBytes(TfhkaProtocol.ACK); // acepta fallback 101
+        mockNak.EnqueueBytes(0x60, 0x40);
+        mockNak.EnqueueBytes(s1Trama);
+
+        using var clientNak = new TfhkaSerialClient(opts, _ => mockNak);
+        var ctrlNak = new FiscalController(clientNak, opts);
+        var resNak = await ctrlNak.EmitirFactura(new FacturaFiscalRequest
+        {
+            ClienteRif = "V15222333",
+            ClienteNombre = "MARIA RODRIGUEZ",
+            Items = [new RenglonFiscalDto { Descripcion = "ITEM", Cantidad = 1m, PrecioUnitarioBs = 948.97m, AlicuotaIva = 16m }],
+            Pagos = [new PagoFiscalDto { MedioPago = "EFECTIVO_VES", MontoBs = 1200.00m }]
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(resNak);
+        Assert.Contains(mockNak.TxFrames, f => System.Text.Encoding.ASCII.GetString(f).Contains("101"));
+    }
 }

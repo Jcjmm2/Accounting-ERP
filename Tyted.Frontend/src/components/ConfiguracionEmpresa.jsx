@@ -51,17 +51,28 @@ const calcularRangoMesEnPadre = (padre, mesNumero) => {
 
 const MAPA_MEDIOS_HKA80_DEFECTO = {
     EFECTIVO_BS: '01',
+    EFECTIVO_VES: '01',
     CHEQUE: '02',
     TARJETA_DEBITO: '03',
+    PUNTO_VENTA: '03',
+    PUNTO_BDV: '03',
+    PUNTO_BANCAMIGA: '03',
     TARJETA_CREDITO: '04',
     BIOPAGO: '05',
     CREDITO: '06',
     TRANSFERENCIA: '09',
+    TRANSFERENCIA_VES: '09',
+    TRANSFERENCIA_BS: '09',
     PAGO_MOVIL: '09',
+    PAGO_MOVIL_VES: '09',
+    PAGO_MOVIL_BS: '09',
     DESCUENTO: '10',
     CASHEA: '11',
     EFECTIVO_USD: '20',
-    ZELLE: '21'
+    ZELLE: '21',
+    DIVISA_3: '22',
+    DIVISA_4: '23',
+    DIVISA_5: '24'
 };
 
 const ConfiguracionEmpresa = () => {
