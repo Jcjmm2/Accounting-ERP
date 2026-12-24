@@ -1858,6 +1858,64 @@ namespace Tyted.API.Migrations
                     b.ToTable("EmpresaConfigs");
                 });
 
+            modelBuilder.Entity("Tyted.API.Models.EstacionCaja", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Activa")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ApiKeyAgente")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("CodigoEstacion")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<int>("EmpresaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Nombre")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("PuertoComDetectado")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("SerialMaquinaFiscal")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("TipoEstacion")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("UltimaVerificacionUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("UrlAgenteFiscal")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EmpresaId", "CodigoEstacion")
+                        .IsUnique();
+
+                    b.ToTable("EstacionesCaja");
+                });
+
             modelBuilder.Entity("Tyted.API.Models.ExtractoBancarioLinea", b =>
                 {
                     b.Property<int>("Id")

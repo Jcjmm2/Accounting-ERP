@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.IO.Ports;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
 using Tyted.FiscalAgent.Models;
 
@@ -26,6 +28,8 @@ public sealed class TfhkaSerialClient : IDisposable
 {
     private readonly FiscalPrinterOptions _options;
     private readonly Func<FiscalPrinterOptions, ITfhkaSerialTransport> _transportFactory;
+    private readonly Func<string[]> _portNamesProvider;
+    private readonly string _appSettingsPath;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private ITfhkaSerialTransport? _transport;
 
@@ -50,10 +54,257 @@ public sealed class TfhkaSerialClient : IDisposable
 
     public TfhkaSerialClient(
         IOptions<FiscalPrinterOptions> options,
-        Func<FiscalPrinterOptions, ITfhkaSerialTransport>? transportFactory = null)
+        Func<FiscalPrinterOptions, ITfhkaSerialTransport>? transportFactory = null,
+        Func<string[]>? portNamesProvider = null,
+        string? appSettingsPath = null)
     {
         _options = options.Value;
         _transportFactory = transportFactory ?? (opts => new SerialPortTransport(opts));
+        _portNamesProvider = portNamesProvider ?? SerialPort.GetPortNames;
+        _appSettingsPath = string.IsNullOrWhiteSpace(appSettingsPath)
+            ? Path.Combine(AppContext.BaseDirectory, "appsettings.json")
+            : appSettingsPath;
+    }
+
+    public string[] ObtenerPuertosDisponibles()
+    {
+        var raw = _portNamesProvider() ?? [];
+        return raw
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(p => p.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public string PuertoComActual => _options.PuertoCom;
+
+    public async Task<object> AutodetectarComAsync(bool aplicarSiEncuentra = true, CancellationToken ct = default)
+    {
+        await _lock.WaitAsync(ct);
+        try
+        {
+            if (_options.DryRun)
+            {
+                var s1Sim = await ConsultarS1InternoAsync(ct);
+                if (aplicarSiEncuentra)
+                    PersistirConfiguracionEnArchivo();
+                return new
+                {
+                    encontrado = true,
+                    dryRun = true,
+                    aplicado = aplicarSiEncuentra,
+                    puertoCom = _options.PuertoCom,
+                    rif = s1Sim.Rif,
+                    rifNormalizado = s1Sim.RifNormalizado,
+                    serial = s1Sim.Serial,
+                    ultimaFactura = s1Sim.UltimaFactura,
+                    ultimoZ = s1Sim.UltimoZ,
+                    puertosProbados = new[] { _options.PuertoCom }
+                };
+            }
+
+            var puertos = ObtenerPuertosDisponibles().ToList();
+            if (!string.IsNullOrWhiteSpace(_options.PuertoCom))
+            {
+                var idxActual = puertos.FindIndex(p => string.Equals(p, _options.PuertoCom, StringComparison.OrdinalIgnoreCase));
+                if (idxActual > 0)
+                {
+                    var actual = puertos[idxActual];
+                    puertos.RemoveAt(idxActual);
+                    puertos.Insert(0, actual);
+                }
+                else if (idxActual < 0)
+                {
+                    puertos.Insert(0, _options.PuertoCom.Trim().ToUpperInvariant());
+                }
+            }
+
+            // Cerrar cualquier conexión abierta antes de sondear puertos serie secuencialmente
+            CerrarTransporteActual();
+            var probados = new List<string>(puertos.Count);
+
+            foreach (var puerto in puertos)
+            {
+                ct.ThrowIfCancellationRequested();
+                probados.Add(puerto);
+
+                var probeOpts = new FiscalPrinterOptions
+                {
+                    PuertoCom = puerto,
+                    BaudRate = _options.BaudRate,
+                    ComandoTimeoutMs = 1200,
+                    EsperaLargaTimeoutMs = 2000,
+                    RifEsperado = _options.RifEsperado,
+                    SerialEsperado = _options.SerialEsperado
+                };
+
+                try
+                {
+                    var (enq, s1) = await Task.Run(() =>
+                    {
+                        using var probePort = _transportFactory(probeOpts);
+                        probePort.Open();
+                        var enqResp = ConsultarEnqSincrono(probePort, 1200);
+                        var rawS1 = ConsultarTramaSincrona(probePort, "S1", 1200);
+                        var s1Resp = TfhkaProtocol.ParsearS1(rawS1);
+                        return (enqResp, s1Resp);
+                    }, ct);
+
+                    if (!string.IsNullOrWhiteSpace(s1.Serial))
+                    {
+                        if (aplicarSiEncuentra)
+                        {
+                            _options.PuertoCom = puerto;
+                            PersistirConfiguracionEnArchivo();
+                            CerrarTransporteActual();
+                        }
+
+                        return new
+                        {
+                            encontrado = true,
+                            dryRun = false,
+                            aplicado = aplicarSiEncuentra,
+                            puertoCom = puerto,
+                            rif = s1.Rif,
+                            rifNormalizado = s1.RifNormalizado,
+                            serial = s1.Serial,
+                            ultimaFactura = s1.UltimaFactura,
+                            ultimoZ = s1.UltimoZ,
+                            enq,
+                            puertosProbados = probados
+                        };
+                    }
+                }
+                catch
+                {
+                    // Puerto inactivo, ocupado o no corresponde a una impresora TFHKA; continuar
+                }
+            }
+
+            return new
+            {
+                encontrado = false,
+                dryRun = false,
+                aplicado = false,
+                puertoCom = _options.PuertoCom,
+                puertosProbados = probados,
+                message = "No se detectó una impresora fiscal HKA80 respondiendo en los puertos COM disponibles."
+            };
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    public async Task<object> ActualizarConfiguracionAsync(ActualizarConfiguracionFiscalRequest req, CancellationToken ct = default)
+    {
+        if (req == null)
+            throw new FiscalValidationException("Debe enviar los parámetros de configuración.");
+
+        if (req.PuertoCom == null && req.RifEsperado == null && req.SerialEsperado == null && !req.DryRun.HasValue)
+            throw new FiscalValidationException("Debe indicar al menos un parámetro a actualizar (PuertoCom, RifEsperado, SerialEsperado o DryRun).");
+
+        if (req.PuertoCom != null)
+        {
+            var comNorm = req.PuertoCom.Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(comNorm) || comNorm.Length > 20 || !comNorm.All(c => char.IsLetterOrDigit(c) || c is '-' or '_'))
+                throw new FiscalValidationException($"Puerto COM inválido: '{req.PuertoCom}'.");
+        }
+
+        await _lock.WaitAsync(ct);
+        try
+        {
+            bool reiniciarPuerto = false;
+
+            if (req.PuertoCom != null)
+            {
+                var nuevoCom = req.PuertoCom.Trim().ToUpperInvariant();
+                if (!string.Equals(_options.PuertoCom, nuevoCom, StringComparison.OrdinalIgnoreCase))
+                    reiniciarPuerto = true;
+                _options.PuertoCom = nuevoCom;
+            }
+
+            if (req.RifEsperado != null)
+                _options.RifEsperado = TfhkaProtocol.NormalizarRif(req.RifEsperado);
+
+            if (req.SerialEsperado != null)
+                _options.SerialEsperado = req.SerialEsperado.Trim().ToUpperInvariant();
+
+            if (req.DryRun.HasValue)
+            {
+                if (_options.DryRun != req.DryRun.Value)
+                    reiniciarPuerto = true;
+                _options.DryRun = req.DryRun.Value;
+            }
+
+            if (reiniciarPuerto)
+                CerrarTransporteActual();
+
+            PersistirConfiguracionEnArchivo();
+
+            return new
+            {
+                ok = true,
+                puertoCom = _options.PuertoCom,
+                rifEsperado = _options.RifEsperado,
+                serialEsperado = _options.SerialEsperado,
+                dryRun = _options.DryRun,
+                archivoConfigurado = File.Exists(_appSettingsPath)
+            };
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private void CerrarTransporteActual()
+    {
+        if (_transport != null)
+        {
+            try { _transport.Close(); } catch { /* ignore */ }
+            try { _transport.Dispose(); } catch { /* ignore */ }
+            _transport = null;
+        }
+    }
+
+    private void PersistirConfiguracionEnArchivo()
+    {
+        if (string.IsNullOrWhiteSpace(_appSettingsPath))
+            return;
+
+        var dir = Path.GetDirectoryName(_appSettingsPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
+        JsonObject root;
+        if (File.Exists(_appSettingsPath))
+        {
+            var raw = File.ReadAllText(_appSettingsPath);
+            root = JsonNode.Parse(raw) as JsonObject ?? new JsonObject();
+        }
+        else
+        {
+            root = new JsonObject();
+        }
+
+        if (root[FiscalPrinterOptions.SectionName] is not JsonObject sec)
+        {
+            sec = new JsonObject();
+            root[FiscalPrinterOptions.SectionName] = sec;
+        }
+
+        sec["PuertoCom"] = _options.PuertoCom;
+        sec["RifEsperado"] = _options.RifEsperado;
+        sec["SerialEsperado"] = _options.SerialEsperado;
+        sec["DryRun"] = _options.DryRun;
+
+        var jsonOut = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        var tmpPath = $"{_appSettingsPath}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmpPath, jsonOut);
+        File.Move(tmpPath, _appSettingsPath, overwrite: true);
     }
 
     public async Task<object> GetEstadoAsync(CancellationToken ct = default)
@@ -525,43 +776,7 @@ public sealed class TfhkaSerialClient : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             var port = AsegurarPuertoAbierto();
-            port.DiscardInBuffer();
-            port.Write([TfhkaProtocol.ENQ], 0, 1);
-
-            var buf = new List<byte>(5);
-            int first = port.ReadByte(_options.ComandoTimeoutMs);
-            if (first < 0)
-                throw new FiscalProtocolException("Timeout esperando respuesta a ENQ (0x05).");
-
-            if (first == TfhkaProtocol.STX)
-            {
-                buf.Add((byte)first);
-                while (true)
-                {
-                    int b = port.ReadByte(_options.ComandoTimeoutMs);
-                    if (b < 0) throw new FiscalProtocolException("Timeout leyendo trama ENQ.");
-                    buf.Add((byte)b);
-                    if (b == TfhkaProtocol.ETX)
-                    {
-                        int lrc = port.ReadByte(_options.ComandoTimeoutMs);
-                        if (lrc < 0) throw new FiscalProtocolException("Timeout leyendo LRC de ENQ.");
-                        buf.Add((byte)lrc);
-                        break;
-                    }
-                    if (buf.Count > 16)
-                        throw new FiscalProtocolException("Trama ENQ excedió longitud máxima esperada.");
-                }
-
-                if (!TfhkaProtocol.IntentarExtraerPayload(buf.ToArray(), out var payload) || payload.Length < 2)
-                    throw new FiscalProtocolException("Error de LRC o formato en respuesta ENQ.");
-
-                return TfhkaProtocol.ParsearEnq(payload[0], payload[1]);
-            }
-
-            int second = port.ReadByte(_options.ComandoTimeoutMs);
-            if (second < 0)
-                throw new FiscalProtocolException("Respuesta ENQ incompleta.");
-            return TfhkaProtocol.ParsearEnq((byte)first, (byte)second);
+            return ConsultarEnqSincrono(port, _options.ComandoTimeoutMs);
         }, ct);
     }
 
@@ -685,74 +900,90 @@ public sealed class TfhkaSerialClient : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             var port = AsegurarPuertoAbierto();
-            var trama = TfhkaProtocol.ConstruirTrama(comando);
-            port.DiscardInBuffer();
-            port.Write(trama, 0, trama.Length);
-
-            int first = port.ReadByte(_options.ComandoTimeoutMs);
-            if (first == TfhkaProtocol.ACK)
-                first = port.ReadByte(_options.ComandoTimeoutMs);
-
-            if (first == TfhkaProtocol.NAK)
-            {
-                EnqEstado? enqNak = null;
-                try { enqNak = ConsultarEnqSincrono(port); } catch { /* best-effort */ }
-                throw new FiscalProtocolException(
-                    $"Impresora rechazó consulta '{comando}' (NAK). Error: {enqNak?.ErrorHex} ({enqNak?.DescripcionError}).",
-                    enqNak);
-            }
-
-            if (first != TfhkaProtocol.STX)
-                throw new FiscalProtocolException($"Se esperaba STX (0x02) en respuesta a '{comando}', se recibió 0x{first:X2}.");
-
-            var buf = new List<byte>(256) { (byte)first };
-            while (true)
-            {
-                int b = port.ReadByte(_options.ComandoTimeoutMs);
-                if (b < 0) throw new FiscalProtocolException($"Stream cerrado leyendo respuesta a '{comando}'.");
-                buf.Add((byte)b);
-                if (b == TfhkaProtocol.ETX)
-                {
-                    int lrc = port.ReadByte(_options.ComandoTimeoutMs);
-                    if (lrc < 0) throw new FiscalProtocolException($"Faltó LRC al final de '{comando}'.");
-                    buf.Add((byte)lrc);
-                    break;
-                }
-                if (buf.Count > 2048)
-                    throw new FiscalProtocolException($"Respuesta a '{comando}' excedió el tamaño máximo.");
-            }
-
-            var bytes = buf.ToArray();
-            if (!TfhkaProtocol.IntentarExtraerPayload(bytes, out _))
-                throw new FiscalProtocolException($"LRC inválido en respuesta de '{comando}'.");
-
-            return bytes;
+            return ConsultarTramaSincrona(port, comando, _options.ComandoTimeoutMs);
         }, ct);
     }
 
-    private EnqEstado ConsultarEnqSincrono(ITfhkaSerialTransport port)
+    private byte[] ConsultarTramaSincrona(ITfhkaSerialTransport port, string comando, int timeoutMs)
     {
+        var trama = TfhkaProtocol.ConstruirTrama(comando);
+        port.DiscardInBuffer();
+        port.Write(trama, 0, trama.Length);
+
+        int first = port.ReadByte(timeoutMs);
+        if (first == TfhkaProtocol.ACK)
+            first = port.ReadByte(timeoutMs);
+
+        if (first == TfhkaProtocol.NAK)
+        {
+            EnqEstado? enqNak = null;
+            try { enqNak = ConsultarEnqSincrono(port, timeoutMs); } catch { /* best-effort */ }
+            throw new FiscalProtocolException(
+                $"Impresora rechazó consulta '{comando}' (NAK). Error: {enqNak?.ErrorHex} ({enqNak?.DescripcionError}).",
+                enqNak);
+        }
+
+        if (first != TfhkaProtocol.STX)
+            throw new FiscalProtocolException($"Se esperaba STX (0x02) en respuesta a '{comando}', se recibió 0x{first:X2}.");
+
+        var buf = new List<byte>(256) { (byte)first };
+        while (true)
+        {
+            int b = port.ReadByte(timeoutMs);
+            if (b < 0) throw new FiscalProtocolException($"Stream cerrado leyendo respuesta a '{comando}'.");
+            buf.Add((byte)b);
+            if (b == TfhkaProtocol.ETX)
+            {
+                int lrc = port.ReadByte(timeoutMs);
+                if (lrc < 0) throw new FiscalProtocolException($"Faltó LRC al final de '{comando}'.");
+                buf.Add((byte)lrc);
+                break;
+            }
+            if (buf.Count > 2048)
+                throw new FiscalProtocolException($"Respuesta a '{comando}' excedió el tamaño máximo.");
+        }
+
+        var bytes = buf.ToArray();
+        if (!TfhkaProtocol.IntentarExtraerPayload(bytes, out _))
+            throw new FiscalProtocolException($"LRC inválido en respuesta de '{comando}'.");
+
+        return bytes;
+    }
+
+    private EnqEstado ConsultarEnqSincrono(ITfhkaSerialTransport port, int? timeoutMs = null)
+    {
+        int to = timeoutMs ?? _options.ComandoTimeoutMs;
         port.DiscardInBuffer();
         port.Write([TfhkaProtocol.ENQ], 0, 1);
-        int first = port.ReadByte(_options.ComandoTimeoutMs);
+        int first = port.ReadByte(to);
+        if (first < 0)
+            throw new FiscalProtocolException("Timeout esperando respuesta a ENQ (0x05).");
+
         if (first == TfhkaProtocol.STX)
         {
             var buf = new List<byte>(5) { (byte)first };
             while (true)
             {
-                int b = port.ReadByte(_options.ComandoTimeoutMs);
+                int b = port.ReadByte(to);
+                if (b < 0) throw new FiscalProtocolException("Timeout leyendo trama ENQ.");
                 buf.Add((byte)b);
                 if (b == TfhkaProtocol.ETX)
                 {
-                    buf.Add((byte)port.ReadByte(_options.ComandoTimeoutMs));
+                    int lrc = port.ReadByte(to);
+                    if (lrc < 0) throw new FiscalProtocolException("Timeout leyendo LRC de ENQ.");
+                    buf.Add((byte)lrc);
                     break;
                 }
-                if (buf.Count > 16) break;
+                if (buf.Count > 16)
+                    throw new FiscalProtocolException("Trama ENQ excedió longitud máxima esperada.");
             }
-            if (TfhkaProtocol.IntentarExtraerPayload(buf.ToArray(), out var p) && p.Length >= 2)
-                return TfhkaProtocol.ParsearEnq(p[0], p[1]);
+            if (!TfhkaProtocol.IntentarExtraerPayload(buf.ToArray(), out var p) || p.Length < 2)
+                throw new FiscalProtocolException("Error de LRC o formato en respuesta ENQ.");
+            return TfhkaProtocol.ParsearEnq(p[0], p[1]);
         }
-        int second = port.ReadByte(_options.ComandoTimeoutMs);
+        int second = port.ReadByte(to);
+        if (second < 0)
+            throw new FiscalProtocolException("Respuesta ENQ incompleta.");
         return TfhkaProtocol.ParsearEnq((byte)first, (byte)second);
     }
 

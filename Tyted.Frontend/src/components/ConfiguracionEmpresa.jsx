@@ -2,6 +2,8 @@ import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import { contabilidadApi, mensajeErrorApi } from '../Services/Contabilidad/ContabilidadApi';
 import FiscalAgentClient from '../Services/Fiscal/FiscalAgentClient';
+import { obtenerEstacionLocal } from '../Services/Fiscal/EstacionLocalStorage';
+import ConfigurarCajaModal from './Fiscal/ConfigurarCajaModal';
 
 // ---------------------------------------------------------------------------
 // HELPERS DE PERIODOS (fuera del componente)
@@ -100,6 +102,8 @@ const ConfiguracionEmpresa = () => {
     const [probandoHka80, setProbandoHka80] = useState(false);
     const [estadoHka80, setEstadoHka80] = useState(null);
     const [errorHka80, setErrorHka80] = useState('');
+    const [mostrarAsistenteCaja, setMostrarAsistenteCaja] = useState(false);
+    const [estacionLocalInfo, setEstacionLocalInfo] = useState(() => obtenerEstacionLocal(empresaActiva?.id));
 
     // Estado para crear una NUEVA Empresa
     const [nuevaEmpresa, setNuevaEmpresa] = useState({
@@ -1172,30 +1176,46 @@ const ConfiguracionEmpresa = () => {
                     {empresaEdit.formatoEmision === 'MAQUINA_FISCAL' && (
                         <div style={{ borderTop: '1px solid #334155', marginTop: '18px', paddingTop: '14px' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
-                                <h4 style={{ margin: 0, color: '#60a5fa', fontSize: '0.95rem' }}>🖨️ Configuración Máquina Fiscal (HKA80)</h4>
-                                <button
-                                    type="button"
-                                    disabled={probandoHka80}
-                                    onClick={async () => {
-                                        setProbandoHka80(true);
-                                        setErrorHka80('');
-                                        setEstadoHka80(null);
-                                        try {
-                                            const est = await FiscalAgentClient.obtenerEstado({
-                                                urlAgente: empresaEdit.urlAgenteFiscal,
-                                                apiKey: empresaEdit.apiKeyAgenteFiscal
-                                            });
-                                            setEstadoHka80(est);
-                                        } catch (err) {
-                                            setErrorHka80(err?.message || 'Sin conexión con Tyted.FiscalAgent.');
-                                        } finally {
-                                            setProbandoHka80(false);
-                                        }
-                                    }}
-                                    style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}
-                                >
-                                    {probandoHka80 ? '⏳ Probando…' : '🔌 Probar Conexión HKA80'}
-                                </button>
+                                <div>
+                                    <h4 style={{ margin: 0, color: '#60a5fa', fontSize: '0.95rem' }}>🖨️ Configuración Máquina Fiscal (HKA80)</h4>
+                                    <small style={{ color: estacionLocalInfo?.modoPc === 'CAJA_FISCAL' ? '#34d399' : '#94a3b8', fontSize: '0.73rem' }}>
+                                        {estacionLocalInfo?.modoPc === 'CAJA_FISCAL'
+                                            ? `🟢 Esta PC: Caja Fiscal "${estacionLocalInfo.nombreCaja || 'POS'}" (${estacionLocalInfo.puertoCom || 'COM'})`
+                                            : '💻 Esta PC: Modo Oficina (sin impresora local)'}
+                                    </small>
+                                </div>
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setMostrarAsistenteCaja(true)}
+                                        style={{ background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}
+                                    >
+                                        🖥️ Configurar Estación de Caja POS
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={probandoHka80}
+                                        onClick={async () => {
+                                            setProbandoHka80(true);
+                                            setErrorHka80('');
+                                            setEstadoHka80(null);
+                                            try {
+                                                const est = await FiscalAgentClient.obtenerEstado({
+                                                    urlAgente: empresaEdit.urlAgenteFiscal,
+                                                    apiKey: empresaEdit.apiKeyAgenteFiscal
+                                                });
+                                                setEstadoHka80(est);
+                                            } catch (err) {
+                                                setErrorHka80(err?.message || 'Sin conexión con Tyted.FiscalAgent.');
+                                            } finally {
+                                                setProbandoHka80(false);
+                                            }
+                                        }}
+                                        style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}
+                                    >
+                                        {probandoHka80 ? '⏳ Probando…' : '🔌 Probar Conexión HKA80'}
+                                    </button>
+                                </div>
                             </div>
 
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', background: '#0f172a', padding: '12px', borderRadius: '8px', border: '1px solid #1e3a8a' }}>
@@ -1772,6 +1792,24 @@ const ConfiguracionEmpresa = () => {
                     </div>
                 </div>
             )}
+
+            <ConfigurarCajaModal
+                abierto={mostrarAsistenteCaja}
+                onCerrar={() => setMostrarAsistenteCaja(false)}
+                empresaActiva={{ ...empresaActiva, ...empresaEdit }}
+                API_URL={API_URL}
+                onEstacionActualizada={(nueva) => {
+                    setEstacionLocalInfo(nueva);
+                    if (nueva?.modoPc === 'CAJA_FISCAL') {
+                        setEmpresaEdit((prev) => ({
+                            ...prev,
+                            urlAgenteFiscal: nueva.urlAgente || prev.urlAgenteFiscal,
+                            puertoComFiscal: nueva.puertoCom || prev.puertoComFiscal,
+                            serialMaquinaFiscal: nueva.serialMaquina || prev.serialMaquinaFiscal
+                        }));
+                    }
+                }}
+            />
         </div>
     );
 };

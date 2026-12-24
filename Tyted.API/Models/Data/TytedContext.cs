@@ -96,6 +96,8 @@ namespace Tyted.API.Data
 public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; set; } = default!;
         /// <summary>Cierres diarios Z recibidos desde Tyted.FiscalAgent (HKA80).</summary>
         public DbSet<ReporteZFiscal> ReportesZFiscales { get; set; } = default!;
+        /// <summary>Estaciones de Caja POS vinculadas a cada empresa (modo CAJA_FISCAL u OFICINA).</summary>
+        public DbSet<EstacionCaja> EstacionesCaja { get; set; } = default!;
         /// <summary>Maestro de Máquinas Fiscales por empresa (autocompletado de cierre Z).</summary>
         public DbSet<MaquinaFiscal> MaquinasFiscales { get; set; } = default!;
         /// <summary>Conceptos de operación (GASTO/VENTA/COMPRA) por empresa: puente al plan de cuentas.</summary>
@@ -788,6 +790,11 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
             modelBuilder.Entity<ReporteZFiscal>(entity =>
             {
                 entity.HasIndex(r => new { r.EmpresaId, r.SerialMaquinaFiscal, r.NumeroZ }).IsUnique();
+            });
+
+            modelBuilder.Entity<EstacionCaja>(entity =>
+            {
+                entity.HasIndex(e => new { e.EmpresaId, e.CodigoEstacion }).IsUnique();
             });
 
             // 3. CONFIGURACIÓN DE RELACIONES Y SEEDING (Omitido para brevedad, mantener igual)

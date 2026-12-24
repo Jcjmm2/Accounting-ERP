@@ -275,4 +275,148 @@ public class TfhkaFiscalAgentTests
         PnaMiddleware.ApplyPrivateNetworkAccessHeaders(ctxSinPna);
         Assert.False(ctxSinPna.Response.Headers.ContainsKey("Access-Control-Allow-Private-Network"));
     }
+
+    // -------------------------------------------------------------------------
+    // 8. AUTODETECCIÓN COM (DRYRUN + MOCK SERIAL), CONFIG EN VIVO Y /DIAGNOSTICO
+    // -------------------------------------------------------------------------
+    [Fact]
+    public async Task AutodetectarCom_DryRunYMock_DetectaPuertoYActualizaAppSettings()
+    {
+        var tmpJson = Path.Combine(Path.GetTempPath(), $"tyted_fa_cfg_{Guid.NewGuid():N}.json");
+        File.WriteAllText(tmpJson, """{ "Urls": "http://localhost:5180", "FiscalPrinter": { "PuertoCom": "COM1", "DryRun": true } }""");
+
+        try
+        {
+            var optsDry = Options.Create(new FiscalPrinterOptions
+            {
+                DryRun = true,
+                PuertoCom = "COM3",
+                RifEsperado = "J095186938",
+                SerialEsperado = "Z7C7016811"
+            });
+            using var clientDry = new TfhkaSerialClient(optsDry, appSettingsPath: tmpJson);
+            var ctrlDry = new FiscalController(clientDry, optsDry);
+
+            var resDry = Assert.IsType<OkObjectResult>(
+                await ctrlDry.AutodetectarCom(new AutodetectarComRequest { AplicarSiEncuentra = true }, CancellationToken.None));
+            var jsonDry = JsonDocument.Parse(JsonSerializer.Serialize(resDry.Value, JsonCamel)).RootElement;
+            Assert.True(jsonDry.GetProperty("encontrado").GetBoolean());
+            Assert.Equal("COM3", jsonDry.GetProperty("puertoCom").GetString());
+            Assert.Equal("Z7C7016811", jsonDry.GetProperty("serial").GetString());
+
+            // Ahora con transporte mock: COM1 falla, COM5 responde ENQ + S1
+            var mockCom5 = new MockSerialTransport();
+            mockCom5.EnqueueBytes(0x60, 0x40); // ENQ reposo
+            mockCom5.EnqueueBytes(ConstruirRespuestaReal(
+                "S101\n00000000000000000\n00002765\n00000\n00000003\n00000\n00000014\n00000\n00000042\n00000\n0001\n0711\nJ-095186938\nZ7C7016811\n101500\n241226\n"));
+
+            var mockFail = new MockSerialTransport(); // Cola vacía -> TimeoutException al leer ENQ
+
+            var optsReal = Options.Create(new FiscalPrinterOptions
+            {
+                DryRun = false,
+                PuertoCom = "COM1",
+                RifEsperado = "J095186938",
+                SerialEsperado = "Z7C7016811"
+            });
+
+            using var clientMock = new TfhkaSerialClient(
+                optsReal,
+                transportFactory: o => o.PuertoCom == "COM5" ? mockCom5 : mockFail,
+                portNamesProvider: () => ["COM1", "COM5"],
+                appSettingsPath: tmpJson);
+            var ctrlMock = new FiscalController(clientMock, optsReal);
+
+            var puertosRes = Assert.IsType<OkObjectResult>(ctrlMock.GetPuertos());
+            var jsonPuertos = JsonDocument.Parse(JsonSerializer.Serialize(puertosRes.Value, JsonCamel)).RootElement;
+            Assert.Equal(2, jsonPuertos.GetProperty("puertos").GetArrayLength());
+
+            var detectRes = Assert.IsType<OkObjectResult>(
+                await ctrlMock.AutodetectarCom(new AutodetectarComRequest { AplicarSiEncuentra = true }, CancellationToken.None));
+            var jsonDetect = JsonDocument.Parse(JsonSerializer.Serialize(detectRes.Value, JsonCamel)).RootElement;
+            Assert.True(jsonDetect.GetProperty("encontrado").GetBoolean());
+            Assert.Equal("COM5", jsonDetect.GetProperty("puertoCom").GetString());
+            Assert.Equal("00002765", jsonDetect.GetProperty("ultimaFactura").GetString());
+
+            var jsonPersistido = JsonDocument.Parse(File.ReadAllText(tmpJson)).RootElement;
+            Assert.Equal("COM5", jsonPersistido.GetProperty("FiscalPrinter").GetProperty("PuertoCom").GetString());
+            Assert.Equal("http://localhost:5180", jsonPersistido.GetProperty("Urls").GetString());
+        }
+        finally
+        {
+            if (File.Exists(tmpJson)) File.Delete(tmpJson);
+        }
+    }
+
+    [Fact]
+    public async Task ActualizarConfiguracion_ValidaOrigenPermitidoYPersisteEnArchivo()
+    {
+        var tmpJson = Path.Combine(Path.GetTempPath(), $"tyted_fa_upd_{Guid.NewGuid():N}.json");
+        File.WriteAllText(tmpJson, """{ "Urls": "http://localhost:5180", "FiscalPrinter": { "PuertoCom": "COM3", "DryRun": false } }""");
+
+        try
+        {
+            var opts = Options.Create(new FiscalPrinterOptions
+            {
+                DryRun = false,
+                PuertoCom = "COM3",
+                RifEsperado = "J095186938",
+                OrigenesPermitidos = ["https://tyted.net"]
+            });
+            using var client = new TfhkaSerialClient(opts, appSettingsPath: tmpJson);
+            var ctrl = new FiscalController(client, opts);
+
+            // Origen no permitido -> 403
+            var ctxMal = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+            ctxMal.Request.Headers.Origin = "https://sitio-no-autorizado.example";
+            ctrl.ControllerContext = new ControllerContext { HttpContext = ctxMal };
+
+            var resForbidden = await ctrl.ActualizarConfiguracion(
+                new ActualizarConfiguracionFiscalRequest { PuertoCom = "COM7" },
+                CancellationToken.None);
+            var obj403 = Assert.IsType<ObjectResult>(resForbidden);
+            Assert.Equal(403, obj403.StatusCode);
+
+            // Origen permitido -> 200 y persiste
+            var ctxOk = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+            ctxOk.Request.Headers.Origin = "https://tyted.net";
+            ctrl.ControllerContext = new ControllerContext { HttpContext = ctxOk };
+
+            var resOk = Assert.IsType<OkObjectResult>(
+                await ctrl.ActualizarConfiguracion(new ActualizarConfiguracionFiscalRequest
+                {
+                    PuertoCom = "COM6",
+                    RifEsperado = "J-50193407-0",
+                    SerialEsperado = "Z7C7999999",
+                    DryRun = true
+                }, CancellationToken.None));
+
+            var body = JsonDocument.Parse(JsonSerializer.Serialize(resOk.Value, JsonCamel)).RootElement;
+            Assert.Equal("COM6", body.GetProperty("puertoCom").GetString());
+            Assert.Equal("J501934070", body.GetProperty("rifEsperado").GetString());
+            Assert.True(body.GetProperty("dryRun").GetBoolean());
+
+            var fp = JsonDocument.Parse(File.ReadAllText(tmpJson)).RootElement.GetProperty("FiscalPrinter");
+            Assert.Equal("COM6", fp.GetProperty("PuertoCom").GetString());
+            Assert.Equal("J501934070", fp.GetProperty("RifEsperado").GetString());
+            Assert.Equal("Z7C7999999", fp.GetProperty("SerialEsperado").GetString());
+            Assert.True(fp.GetProperty("DryRun").GetBoolean());
+        }
+        finally
+        {
+            if (File.Exists(tmpJson)) File.Delete(tmpJson);
+        }
+    }
+
+    [Fact]
+    public void DiagnosticoController_RetornaHtmlConControlesDeSoporte()
+    {
+        var ctrl = new DiagnosticoController();
+        var content = Assert.IsType<ContentResult>(ctrl.Index());
+        Assert.Equal("text/html; charset=utf-8", content.ContentType);
+        Assert.Contains("/api/fiscal/estado", content.Content);
+        Assert.Contains("/api/fiscal/autodetectar-com", content.Content);
+        Assert.Contains("/api/fiscal/anular-abierto", content.Content);
+        Assert.Contains("Destrabar Documento Abierto (7)", content.Content);
+    }
 }
