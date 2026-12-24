@@ -246,6 +246,38 @@ namespace Tyted.API.Controllers
             else if (string.Equals(empresa.TipoPerfil, "CONTABLE", StringComparison.OrdinalIgnoreCase))
                 empresa.HabilitarCashea = false;
 
+            empresa.UrlAgenteFiscal = string.IsNullOrWhiteSpace(empresa.UrlAgenteFiscal)
+                ? "http://localhost:5180"
+                : empresa.UrlAgenteFiscal.Trim().TrimEnd('/');
+            empresa.PuertoComFiscal = string.IsNullOrWhiteSpace(empresa.PuertoComFiscal)
+                ? "COM3"
+                : empresa.PuertoComFiscal.Trim().ToUpperInvariant();
+            empresa.SerialMaquinaFiscal = string.IsNullOrWhiteSpace(empresa.SerialMaquinaFiscal)
+                ? null
+                : empresa.SerialMaquinaFiscal.Trim().ToUpperInvariant();
+
+            if (!string.IsNullOrWhiteSpace(empresa.MapaMediosPagoFiscalJson))
+            {
+                try
+                {
+                    var mapa = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(empresa.MapaMediosPagoFiscalJson);
+                    if (mapa != null)
+                    {
+                        foreach (var kv in mapa)
+                        {
+                            var k = (kv.Key ?? string.Empty).Trim().ToUpperInvariant();
+                            var v = (kv.Value ?? string.Empty).Trim().PadLeft(2, '0');
+                            if ((k.Contains("USD") || k.Contains("ZELLE") || k.Contains("DIVISA")) && v == "07")
+                                return BadRequest("El medio fiscal '07' (Divisas sin (*)) está bloqueado para pagos en divisas; use '20'–'24'.");
+                        }
+                    }
+                }
+                catch
+                {
+                    return BadRequest("MapaMediosPagoFiscalJson debe ser un objeto JSON válido.");
+                }
+            }
+
             if (empresa.Id <= 0)
                 return BadRequest("Debe indicar una empresa existente.");
 

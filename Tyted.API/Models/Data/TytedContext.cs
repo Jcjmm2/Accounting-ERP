@@ -94,6 +94,8 @@ namespace Tyted.API.Data
         /// <summary>Resúmenes de la máquina fiscal (cierre Z) del Libro de Ventas SENIAT.</summary>
         public DbSet<ResumenVentaFiscal> ResumenesVentasFiscales { get; set; } = default!;
 public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; set; } = default!;
+        /// <summary>Cierres diarios Z recibidos desde Tyted.FiscalAgent (HKA80).</summary>
+        public DbSet<ReporteZFiscal> ReportesZFiscales { get; set; } = default!;
         /// <summary>Maestro de Máquinas Fiscales por empresa (autocompletado de cierre Z).</summary>
         public DbSet<MaquinaFiscal> MaquinasFiscales { get; set; } = default!;
         /// <summary>Conceptos de operación (GASTO/VENTA/COMPRA) por empresa: puente al plan de cuentas.</summary>
@@ -781,6 +783,11 @@ public DbSet<ResumenVentaFiscalDetalle> ResumenesVentasFiscalesDetalles { get; s
                     .WithMany()
                     .HasForeignKey(d => d.VentaId)
                     .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<ReporteZFiscal>(entity =>
+            {
+                entity.HasIndex(r => new { r.EmpresaId, r.SerialMaquinaFiscal, r.NumeroZ }).IsUnique();
             });
 
             // 3. CONFIGURACIÓN DE RELACIONES Y SEEDING (Omitido para brevedad, mantener igual)

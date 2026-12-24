@@ -58,6 +58,7 @@ namespace Tyted.API.Models.DTOs
 
         public string NumeroFactura { get; set; } = string.Empty;
         public string NumeroControl { get; set; } = string.Empty;
+        public string SerialMaquinaFiscal { get; set; } = string.Empty;
         public string NumeroZ { get; set; } = string.Empty;
         public string FacturaDesde { get; set; } = string.Empty;
         public string FacturaHasta { get; set; } = string.Empty;

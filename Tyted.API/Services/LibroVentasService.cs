@@ -145,7 +145,9 @@ namespace Tyted.API.Services
                     NumeroFactura = (esNc || esNd) ? string.Empty : numDocNormal,
                     NumeroNotaCredito = esNc ? numDocNormal : string.Empty,
                     NumeroNotaDebito = esNd ? numDocNormal : string.Empty,
-                    NumeroControl = v.NumeroControl ?? string.Empty,
+                    NumeroControl = !string.IsNullOrWhiteSpace(v.SerialMaquinaFiscal) ? string.Empty : (v.NumeroControl ?? string.Empty),
+                    SerialMaquinaFiscal = v.SerialMaquinaFiscal ?? string.Empty,
+                    NumeroZ = v.NumeroReporteZ ?? string.Empty,
                     TipoDocumento = tipoTransSeniat,
                     // Regla estricta: en filas de documentos las columnas de retención siempre van vacías/0.00
                     NumeroFacturaAfectada = numFacturaAfectada,

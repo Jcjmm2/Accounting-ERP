@@ -31,7 +31,6 @@ namespace Tyted.API.Services
 
         public async Task<Venta> RegistrarVentaAsync(Venta venta, int usuarioId = 1)
         {
-            venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId, "POS");
             if (venta.FechaVenta == default)
                 venta.FechaVenta = DateHelper.GetVenezuelaTime();
             venta.TipoMoneda = "USD";
@@ -55,6 +54,46 @@ namespace Tyted.API.Services
                     .AsNoTracking()
                     .FirstOrDefaultAsync(e => e.Id == venta.EmpresaId);
                 var esEmpresaClinica = string.Equals(empresa?.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase);
+
+                var formatoInicial = !string.IsNullOrWhiteSpace(venta.FormatoEmision)
+                    ? venta.FormatoEmision.Trim().ToUpperInvariant()
+                    : (!string.IsNullOrWhiteSpace(empresa?.FormatoEmision) ? empresa.FormatoEmision.Trim().ToUpperInvariant() : "FORMA_LIBRE");
+                var contieneTercerosInicial = venta.ContieneTerceros || venta.Detalles.Any(d => d.EsCuentaDeTerceros);
+                if (contieneTercerosInicial && formatoInicial == "MAQUINA_FISCAL")
+                    formatoInicial = "FORMA_LIBRE";
+
+                if (formatoInicial == "MAQUINA_FISCAL")
+                {
+                    var serialMaq = !string.IsNullOrWhiteSpace(venta.SerialMaquinaFiscal)
+                        ? venta.SerialMaquinaFiscal.Trim().ToUpperInvariant()
+                        : empresa?.SerialMaquinaFiscal?.Trim().ToUpperInvariant();
+
+                    var numFiscal = !string.IsNullOrWhiteSpace(venta.NumeroFacturaFiscal)
+                        ? venta.NumeroFacturaFiscal.Trim()
+                        : (!string.IsNullOrWhiteSpace(venta.NumeroFactura) ? venta.NumeroFactura.Trim() : null);
+
+                    venta.NumeroFactura = !string.IsNullOrWhiteSpace(numFiscal)
+                        ? numFiscal
+                        : await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId, "POS");
+                    venta.SerialMaquinaFiscal = serialMaq;
+                    venta.NumeroControl = null;
+
+                    if (!string.IsNullOrWhiteSpace(serialMaq))
+                    {
+                        var dupMaq = await _context.Ventas
+                            .AsNoTracking()
+                            .AnyAsync(v => v.EmpresaId == venta.EmpresaId
+                                && v.SerialMaquinaFiscal == serialMaq
+                                && (v.TipoDocumento == "FAC" || string.IsNullOrEmpty(v.TipoDocumento))
+                                && v.NumeroFactura == venta.NumeroFactura);
+                        if (dupMaq)
+                            throw new InvalidOperationException($"La factura fiscal #{venta.NumeroFactura} del serial {serialMaq} ya fue registrada en esta empresa.");
+                    }
+                }
+                else
+                {
+                    venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId, "POS");
+                }
 
                 // --- RE-FACTURACIÓN VINCULADA A NC CON DEVOLUCIÓN A CAJA + POLÍTICA DE TASA ---
                 venta.UsaTasaHistoricaOrigen = venta.UsaTasaHistoricaOrigen || venta.UsarTasaHistoricaOrigen;
@@ -2134,9 +2173,14 @@ namespace Tyted.API.Services
                     throw new InvalidOperationException($"Estado fiscal inválido en factura origen ({estadoOrigen}).");
                 }
 
-                // Validar unicidad de NumeroControl dentro de la empresa (comparte talonario Forma Libre)
+                var formatoNota = string.IsNullOrWhiteSpace(dto.FormatoEmision)
+                    ? facturaOrigen.FormatoEmision
+                    : dto.FormatoEmision.Trim().ToUpperInvariant();
+                var esMaquinaFiscalNota = string.Equals(formatoNota, "MAQUINA_FISCAL", StringComparison.OrdinalIgnoreCase);
+
+                // Validar unicidad de NumeroControl dentro de la empresa (comparte talonario Forma Libre; omitido en MAQUINA_FISCAL)
                 string? numeroControlNorm = null;
-                if (!string.IsNullOrWhiteSpace(dto.NumeroControl))
+                if (!esMaquinaFiscalNota && !string.IsNullOrWhiteSpace(dto.NumeroControl))
                 {
                     numeroControlNorm = dto.NumeroControl.Trim();
                     var controlDuplicado = await _context.Ventas
@@ -2628,19 +2672,46 @@ namespace Tyted.API.Services
                 if (tipoDoc == "NC" && totalUsd > saldos.SaldoDisponibleUSD + 0.02m)
                     throw new InvalidOperationException($"Control anti-sobregiro: el monto de la Nota de Crédito (${totalUsd:N2}) supera el saldo disponible de la factura (${saldos.SaldoDisponibleUSD:N2}).");
 
-                var correlativo = await _correlativoService.GenerarSiguienteNumeroDocumento(
-                    dto.EmpresaId,
-                    tipoDoc,
-                    facturaOrigen.Origen);
+                var formatoNotaFinal = string.IsNullOrWhiteSpace(dto.FormatoEmision)
+                    ? facturaOrigen.FormatoEmision
+                    : dto.FormatoEmision.Trim().ToUpperInvariant();
+                var esMaqFinal = string.Equals(formatoNotaFinal, "MAQUINA_FISCAL", StringComparison.OrdinalIgnoreCase);
+
+                string numeroNotaFinal;
+                string? serialMaqNota = null;
+                if (esMaqFinal)
+                {
+                    serialMaqNota = !string.IsNullOrWhiteSpace(dto.SerialMaquinaFiscal)
+                        ? dto.SerialMaquinaFiscal.Trim().ToUpperInvariant()
+                        : facturaOrigen.SerialMaquinaFiscal;
+                    numeroNotaFinal = !string.IsNullOrWhiteSpace(dto.NumeroFacturaFiscal)
+                        ? dto.NumeroFacturaFiscal.Trim()
+                        : await _correlativoService.GenerarSiguienteNumeroDocumento(dto.EmpresaId, tipoDoc, facturaOrigen.Origen);
+                    numeroControlNorm = null;
+
+                    if (!string.IsNullOrWhiteSpace(serialMaqNota))
+                    {
+                        var dupNota = await _context.Ventas.AsNoTracking().AnyAsync(v =>
+                            v.EmpresaId == dto.EmpresaId
+                            && v.SerialMaquinaFiscal == serialMaqNota
+                            && v.TipoDocumento == tipoDoc
+                            && v.NumeroFactura == numeroNotaFinal);
+                        if (dupNota)
+                            throw new InvalidOperationException($"El documento {tipoDoc} #{numeroNotaFinal} del serial {serialMaqNota} ya existe en esta empresa.");
+                    }
+                }
+                else
+                {
+                    numeroNotaFinal = await _correlativoService.GenerarSiguienteNumeroDocumento(
+                        dto.EmpresaId,
+                        tipoDoc,
+                        facturaOrigen.Origen);
+                }
 
                 var fechaEmision = DateHelper.GetVenezuelaTime();
                 var emisionResumidaMirror = tipoDoc == "NC"
                     && tipoAjuste == "ANULACION_TOTAL"
                     && facturaOrigen.EmisionResumidaClinica;
-
-                var formatoNota = string.IsNullOrWhiteSpace(dto.FormatoEmision)
-                    ? facturaOrigen.FormatoEmision
-                    : dto.FormatoEmision.Trim().ToUpperInvariant();
 
                 string? serieNota = facturaOrigen.Serie;
                 if (string.Equals(formatoNota, "DIGITAL", StringComparison.OrdinalIgnoreCase))
@@ -2690,8 +2761,10 @@ namespace Tyted.API.Services
                     EsDiferencialCambiario = esDiferencialCambiario,
                     EstadoFiscal = "EMITIDA",
                     TipoTransaccion = "02", // Complemento / Ajuste SENIAT (nunca 03)
-                    NumeroFactura = correlativo,
+                    NumeroFactura = numeroNotaFinal,
                     NumeroControl = numeroControlNorm,
+                    SerialMaquinaFiscal = serialMaqNota,
+                    NumeroReporteZ = string.IsNullOrWhiteSpace(dto.NumeroReporteZ) ? null : dto.NumeroReporteZ.Trim(),
                     Origen = facturaOrigen.Origen,
                     FormatoEmision = formatoNota,
                     EstadoTimbradoDigital = string.Equals(formatoNota, "DIGITAL", StringComparison.OrdinalIgnoreCase) ? "PENDIENTE" : "NO_APLICA",
@@ -3730,6 +3803,349 @@ namespace Tyted.API.Services
                     .Where(x => x.d.EsCuentaDeTerceros)
                     .Sum(x => SignoDoc(x.v) * x.d.TotalLineaMonedaExt), 2)
             };
+        }
+
+        // =========================================================================
+        // MODO MÁQUINA FISCAL: PRE-VALIDACIÓN 2 PASOS + ANULADA EN MÁQUINA
+        // =========================================================================
+        public async Task<PrevalidacionFiscalResultDto> PrevalidarVentaFiscalAsync(
+            Venta venta,
+            int usuarioId,
+            string? usuarioNombre = null)
+        {
+            if (venta == null || venta.EmpresaId <= 0)
+                throw new InvalidOperationException("EmpresaId es obligatorio para pre-validar la venta.");
+            if (venta.Detalles == null || !venta.Detalles.Any())
+                throw new InvalidOperationException("No hay artículos en la venta.");
+
+            var empresa = await _context.Empresa
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == venta.EmpresaId)
+                ?? throw new InvalidOperationException("Empresa no encontrada.");
+
+            var cliente = await _context.Clientes
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == venta.ClienteId && c.EmpresaId == venta.EmpresaId)
+                ?? throw new InvalidOperationException("El cliente fiscal seleccionado no es válido para esta empresa.");
+
+            if (string.IsNullOrWhiteSpace(cliente.Rif))
+                throw new InvalidOperationException("El cliente seleccionado no posee RIF o Cédula válida.");
+
+            var fechaRef = venta.FechaVenta == default ? DateHelper.GetVenezuelaTime() : venta.FechaVenta;
+            await _context.ValidarPeriodoAbiertoParaDocumentoAsync(venta.EmpresaId, fechaRef, "pre-validar la venta");
+
+            if (!venta.EsCredito)
+            {
+                var sesion = venta.CajaSesionId.HasValue && venta.CajaSesionId.Value > 0
+                    ? await _context.CajaSesiones.AsNoTracking().FirstOrDefaultAsync(s => s.Id == venta.CajaSesionId.Value && s.EmpresaId == venta.EmpresaId && s.IsAbierta)
+                    : await _context.CajaSesiones.AsNoTracking()
+                        .OrderByDescending(s => s.FechaApertura)
+                        .FirstOrDefaultAsync(s => s.IsAbierta && s.EmpresaId == venta.EmpresaId
+                            && (string.IsNullOrWhiteSpace(usuarioNombre) || s.Usuario == usuarioNombre));
+                if (sesion == null)
+                    throw new InvalidOperationException("No hay un turno de caja abierto para emitir la factura en Máquina Fiscal.");
+            }
+
+            decimal tasaBcv = venta.TasaDeCambio > 0m
+                ? venta.TasaDeCambio
+                : (venta.TasaDia.GetValueOrDefault() > 0m ? venta.TasaDia.GetValueOrDefault() : 1m);
+            var tasasIva = await _context.TasasIVA.AsNoTracking().ToDictionaryAsync(t => t.IdTasaIVA, t => t.Porcentaje);
+
+            var itemsAgente = new List<PrevalidacionFiscalItemDto>();
+            decimal subtotalBaseUsd = 0m;
+            decimal subtotalBaseBs = 0m;
+            decimal ivaBs = 0m;
+
+            foreach (var d in venta.Detalles)
+            {
+                var codigo = d.CodigoProd?.Trim() ?? string.Empty;
+                var prod = await _context.Productos.AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.CodigoProd == codigo && p.EmpresaId == venta.EmpresaId)
+                    ?? throw new InvalidOperationException($"Producto {codigo} no existe.");
+                var uni = await _context.ProductosUnidad.AsNoTracking()
+                    .FirstOrDefaultAsync(u => u.IdProductoUnidad == d.IdProductoUnidad && u.CodigoProd == codigo)
+                    ?? throw new InvalidOperationException($"Unidad de medida inválida para {codigo}.");
+
+                var cantReal = d.Cantidad * uni.CantidadEquivalente;
+                if (prod.ControlaInventario && prod.StockActual < cantReal)
+                    throw new InvalidOperationException($"Stock insuficiente para {prod.Descripcion}. Disponible: {prod.StockActual} (Requerido: {cantReal}).");
+
+                var pctIva = d.TasaIVA > 0m
+                    ? d.TasaIVA
+                    : (tasasIva.TryGetValue(prod.IdTasaIVA, out var pctProd) ? pctProd : 0m);
+
+                var pUnitUsd = d.PrecioUnitarioMonedaBase;
+                var pUnitSinIvaBs = Math.Round(pUnitUsd * tasaBcv, 2, MidpointRounding.AwayFromZero);
+                var subLineaBs = Math.Round(pUnitSinIvaBs * d.Cantidad, 2, MidpointRounding.AwayFromZero);
+                var ivaLineaBs = pctIva > 0m ? Math.Round(subLineaBs * (pctIva / 100m), 2, MidpointRounding.AwayFromZero) : 0m;
+
+                subtotalBaseUsd += Math.Round(pUnitUsd * d.Cantidad, 2, MidpointRounding.AwayFromZero);
+                subtotalBaseBs += subLineaBs;
+                ivaBs += ivaLineaBs;
+
+                var desc = !string.IsNullOrWhiteSpace(d.DescripcionSnapshot) ? d.DescripcionSnapshot.Trim() : prod.Descripcion;
+                itemsAgente.Add(new PrevalidacionFiscalItemDto
+                {
+                    CodigoProd = codigo,
+                    Descripcion = desc,
+                    Cantidad = d.Cantidad,
+                    PrecioUnitarioBs = pUnitSinIvaBs,
+                    AlicuotaIva = pctIva,
+                    PrecioIncluyeIva = false
+                });
+            }
+
+            subtotalBaseBs = Math.Round(subtotalBaseBs, 2, MidpointRounding.AwayFromZero);
+            ivaBs = Math.Round(ivaBs, 2, MidpointRounding.AwayFromZero);
+            var totalConIvaBs = Math.Round(subtotalBaseBs + ivaBs, 2, MidpointRounding.AwayFromZero);
+            var totalConIvaUsd = Math.Round(totalConIvaBs / (tasaBcv > 0m ? tasaBcv : 1m), 2, MidpointRounding.AwayFromZero);
+
+            var calcIgtf = IgtfHelper.Calcular(
+                empresa.TipoContribuyente,
+                venta.ExonerarIgtf,
+                totalConIvaUsd,
+                totalConIvaBs,
+                tasaBcv,
+                venta.Pagos,
+                venta.TotalAplicadoAnticiposUSD);
+
+            var mapa = ResolverMapaMediosPagoEmpresa(empresa.MapaMediosPagoFiscalJson);
+            var pagosAgente = new List<PrevalidacionFiscalPagoDto>();
+            if (venta.EsCredito)
+            {
+                pagosAgente.Add(new PrevalidacionFiscalPagoDto
+                {
+                    MedioPago = "CREDITO",
+                    CodigoFiscal = mapa.TryGetValue("CREDITO", out var codCred) ? codCred : "06",
+                    MontoBs = totalConIvaBs,
+                    MontoUsd = totalConIvaUsd
+                });
+            }
+            else if (venta.Pagos != null && venta.Pagos.Count > 0)
+            {
+                foreach (var p in venta.Pagos)
+                {
+                    var key = (p.MetodoPago ?? "EFECTIVO_BS").Trim().ToUpperInvariant();
+                    var codigoFiscal = mapa.TryGetValue(key, out var mapped) ? mapped : ResolverFallbackCodigoFiscal(key);
+                    if ((key.Contains("USD") || key.Contains("ZELLE") || key.Contains("DIVISA")) && codigoFiscal == "07")
+                        throw new InvalidOperationException("El código fiscal '07' (Divisas sin (*)) está bloqueado para divisas con IGTF; use '20'–'24'.");
+
+                    var mUsd = p.MontoMonedaBase > 0m ? p.MontoMonedaBase : Math.Round(p.MontoMonedaExt / tasaBcv, 2, MidpointRounding.AwayFromZero);
+                    var mBs = p.MontoMonedaExt > 0m ? p.MontoMonedaExt : Math.Round(mUsd * tasaBcv, 2, MidpointRounding.AwayFromZero);
+
+                    pagosAgente.Add(new PrevalidacionFiscalPagoDto
+                    {
+                        MedioPago = key,
+                        CodigoFiscal = codigoFiscal,
+                        MontoBs = Math.Round(mBs, 2, MidpointRounding.AwayFromZero),
+                        MontoUsd = Math.Round(mUsd, 2, MidpointRounding.AwayFromZero),
+                        Referencia = p.Referencia
+                    });
+                }
+            }
+            else
+            {
+                pagosAgente.Add(new PrevalidacionFiscalPagoDto
+                {
+                    MedioPago = "EFECTIVO_BS",
+                    CodigoFiscal = "01",
+                    MontoBs = totalConIvaBs,
+                    MontoUsd = totalConIvaUsd
+                });
+            }
+
+            var rifEmpNorm = new string((empresa.RIF ?? string.Empty).Trim().ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+            var infoLineas = new List<string>
+            {
+                $"Tasa BCV: {tasaBcv:0.0000} Bs/$",
+                $"Ref. Total USD: ${totalConIvaUsd:0.00}"
+            };
+            if (!string.IsNullOrWhiteSpace(cliente.Direccion))
+                infoLineas.Add($"Dir: {cliente.Direccion}");
+            if (!string.IsNullOrWhiteSpace(venta.NumeroOrdenCashea))
+                infoLineas.Add($"Cashea: {venta.NumeroOrdenCashea}");
+
+            return new PrevalidacionFiscalResultDto
+            {
+                Ok = true,
+                PayloadAgente = new PrevalidacionPayloadAgenteDto
+                {
+                    RifEmpresaEsperado = rifEmpNorm,
+                    ClienteRif = cliente.Rif,
+                    ClienteNombre = cliente.Nombre,
+                    LineasInformativas = infoLineas,
+                    Items = itemsAgente,
+                    Pagos = pagosAgente
+                },
+                Resumen = new PrevalidacionFiscalResumenDto
+                {
+                    SubtotalBaseBs = subtotalBaseBs,
+                    IvaBs = ivaBs,
+                    TotalConIvaBs = totalConIvaBs,
+                    BaseIgtfBs = calcIgtf.BaseIgtfMonedaExt,
+                    IgtfBs = calcIgtf.MontoIgtfMonedaExt,
+                    TotalAPagarBs = calcIgtf.TotalAPagarMonedaExt,
+                    TasaDeCambio = tasaBcv,
+                    SerialMaquinaEsperado = empresa.SerialMaquinaFiscal ?? string.Empty,
+                    UrlAgenteFiscal = string.IsNullOrWhiteSpace(empresa.UrlAgenteFiscal) ? "http://localhost:5180" : empresa.UrlAgenteFiscal
+                }
+            };
+        }
+
+        public async Task<Venta> RegistrarAnuladaMaquinaFiscalAsync(
+            RegistrarAnuladaMaquinaFiscalDto dto,
+            int usuarioId,
+            string usuarioNombre)
+        {
+            if (dto == null || dto.EmpresaId <= 0)
+                throw new InvalidOperationException("EmpresaId es obligatorio.");
+            if (string.IsNullOrWhiteSpace(dto.NumeroFactura))
+                throw new InvalidOperationException("NumeroFactura es obligatorio para registrar la factura anulada en máquina fiscal.");
+
+            var empresa = await _context.Empresa.AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == dto.EmpresaId)
+                ?? throw new InvalidOperationException("Empresa no encontrada.");
+
+            var serial = !string.IsNullOrWhiteSpace(dto.SerialMaquinaFiscal)
+                ? dto.SerialMaquinaFiscal.Trim().ToUpperInvariant()
+                : (empresa.SerialMaquinaFiscal?.Trim().ToUpperInvariant() ?? string.Empty);
+
+            var numeroFac = dto.NumeroFactura.Trim();
+            var fecha = dto.FechaVenta ?? DateHelper.GetVenezuelaTime();
+            await _context.ValidarPeriodoAbiertoParaDocumentoAsync(dto.EmpresaId, fecha, "registrar factura anulada en máquina fiscal");
+
+            var existe = await _context.Ventas.AsNoTracking().AnyAsync(v =>
+                v.EmpresaId == dto.EmpresaId
+                && v.SerialMaquinaFiscal == serial
+                && (v.TipoDocumento == "FAC" || string.IsNullOrEmpty(v.TipoDocumento))
+                && v.NumeroFactura == numeroFac);
+            if (existe)
+                throw new InvalidOperationException($"El ticket #{numeroFac} del serial {serial} ya está registrado en esta empresa.");
+
+            int clienteId;
+            if (dto.ClienteId.HasValue && dto.ClienteId.Value > 0 && await _context.Clientes.AnyAsync(c => c.Id == dto.ClienteId.Value && c.EmpresaId == dto.EmpresaId))
+            {
+                clienteId = dto.ClienteId.Value;
+            }
+            else
+            {
+                var cliEventual = await _context.Clientes.AsNoTracking()
+                    .Where(c => c.EmpresaId == dto.EmpresaId)
+                    .OrderByDescending(c => c.Rif == "V000000000" || c.Nombre.Contains("EVENTUAL"))
+                    .ThenBy(c => c.Id)
+                    .FirstOrDefaultAsync();
+                if (cliEventual != null)
+                {
+                    clienteId = cliEventual.Id;
+                }
+                else
+                {
+                    var nuevo = new Cliente
+                    {
+                        EmpresaId = dto.EmpresaId,
+                        Nombre = "CLIENTE EVENTUAL",
+                        Rif = "V000000000",
+                        TipoIdentificacion = "CI",
+                        Direccion = "CIUDAD"
+                    };
+                    _context.Clientes.Add(nuevo);
+                    await _context.SaveChangesAsync();
+                    clienteId = nuevo.Id;
+                }
+            }
+
+            var ventaAnulada = new Venta
+            {
+                EmpresaId = dto.EmpresaId,
+                ClienteId = clienteId,
+                FechaVenta = fecha,
+                NumeroFactura = numeroFac,
+                NumeroControl = null,
+                SerialMaquinaFiscal = string.IsNullOrWhiteSpace(serial) ? null : serial,
+                NumeroReporteZ = string.IsNullOrWhiteSpace(dto.NumeroReporteZ) ? null : dto.NumeroReporteZ.Trim(),
+                TipoDocumento = "FAC",
+                TipoTransaccion = "03",
+                IsAnulada = true,
+                EstadoFiscal = "ANULADA_FISICA",
+                ObservacionAnulacion = string.IsNullOrWhiteSpace(dto.Motivo) ? "Factura anulada físicamente en máquina fiscal." : dto.Motivo.Trim(),
+                FormatoEmision = "MAQUINA_FISCAL",
+                Origen = "POS",
+                TipoMoneda = "USD",
+                TasaDeCambio = 0m,
+                TasaDia = 0m,
+                SubtotalMonedaBase = 0m,
+                IvaMonedaBase = 0m,
+                TotalMonedaBase = 0m,
+                SubtotalMonedaExt = 0m,
+                IvaMonedaExt = 0m,
+                TotalMonedaExt = 0m,
+                TotalAPagarMonedaBase = 0m,
+                TotalAPagarMonedaExt = 0m,
+                TotalUSD = 0m,
+                TotalVES = 0m,
+                EsCredito = false,
+                CajaSesionId = null,
+                Usuario = string.IsNullOrWhiteSpace(usuarioNombre) ? "CAJA" : usuarioNombre
+            };
+
+            _context.Ventas.Add(ventaAnulada);
+            await _context.SaveChangesAsync();
+            return ventaAnulada;
+        }
+
+        private static Dictionary<string, string> ResolverMapaMediosPagoEmpresa(string? json)
+        {
+            var def = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["EFECTIVO_BS"] = "01",
+                ["EFECTIVO_VES"] = "01",
+                ["CHEQUE"] = "02",
+                ["TARJETA_DEBITO"] = "03",
+                ["PUNTO_VENTA"] = "03",
+                ["PUNTO_BDV"] = "03",
+                ["PUNTO_BANCAMIGA"] = "03",
+                ["TARJETA_CREDITO"] = "04",
+                ["BIOPAGO"] = "05",
+                ["CREDITO"] = "06",
+                ["TRANSFERENCIA"] = "09",
+                ["PAGO_MOVIL"] = "09",
+                ["DESCUENTO"] = "10",
+                ["CASHEA"] = "11",
+                ["EFECTIVO_USD"] = "20",
+                ["ZELLE"] = "21",
+                ["DIVISA_3"] = "22",
+                ["DIVISA_4"] = "23",
+                ["DIVISA_5"] = "24"
+            };
+
+            if (string.IsNullOrWhiteSpace(json)) return def;
+            try
+            {
+                var custom = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+                if (custom != null)
+                {
+                    foreach (var kv in custom)
+                    {
+                        if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                            def[kv.Key.Trim().ToUpperInvariant()] = kv.Value.Trim().PadLeft(2, '0');
+                    }
+                }
+            }
+            catch { /* fallback al mapa estándar */ }
+            return def;
+        }
+
+        private static string ResolverFallbackCodigoFiscal(string metodo)
+        {
+            if (metodo.Contains("EFECTIVO_USD") || metodo.Contains("METAL")) return "20";
+            if (metodo.Contains("ZELLE")) return "21";
+            if (metodo.Contains("CASHEA")) return "11";
+            if (metodo.Contains("TRANSFER") || metodo.Contains("PAGO_MOVIL")) return "09";
+            if (metodo.Contains("BIOPAGO")) return "05";
+            if (metodo.Contains("CREDITO") && metodo.Contains("TARJETA")) return "04";
+            if (metodo.Contains("PUNTO") || metodo.Contains("DEBITO")) return "03";
+            if (metodo.Contains("CHEQUE")) return "02";
+            return "01";
         }
         
     }

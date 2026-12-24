@@ -68,6 +68,22 @@ namespace Tyted.API.Models
         /// <summary>Si es true, incluye la etiqueta opcional &lt;FechaOperacion&gt; en DetalleRetencion del XML ISLR SENIAT.</summary>
         public bool IncluirFechaOperacionXml { get; set; } = false;
 
+        // --- CONFIGURACIÓN DE MÁQUINA FISCAL LOCAL (Tyted.FiscalAgent / HKA80) ---
+        [Required, StringLength(200)]
+        public string UrlAgenteFiscal { get; set; } = "http://localhost:5180";
+
+        [StringLength(200)]
+        public string? ApiKeyAgenteFiscal { get; set; }
+
+        [StringLength(20)]
+        public string? SerialMaquinaFiscal { get; set; }
+
+        [StringLength(20)]
+        public string? PuertoComFiscal { get; set; } = "COM3";
+
+        /// <summary>Mapeo JSON de medios Tyted → códigos HKA80 (01..24). Bloqueado '07' para divisas IGTF.</summary>
+        public string? MapaMediosPagoFiscalJson { get; set; }
+
         // Opcional: Para el pie de página de facturas
         public string? LeyendaFactura { get; set; }
     }

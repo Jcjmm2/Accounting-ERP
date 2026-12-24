@@ -35,6 +35,7 @@ import {
   construirRefacturacionDesdeNC
 } from '../Utils/posCore';
 import { imprimirFacturaClinica, obtenerYImprimirDocumentoClinico } from '../Utils/impresionClinica';
+import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../Services/Fiscal/FiscalAgentClient';
 
 const C = {
   bg: '#0b1220', panel: '#1e293b', panel2: '#0f172a', border: '#334155',
@@ -54,6 +55,12 @@ const bEstilo = (bg) => ({
 });
 
 const esClienteEventual = (c) => (c ? esClienteEventualDoc(c.rif, c.nombre) : false);
+
+const siguienteNumeroFiscal = (ult) => {
+  const s = String(ult || '').trim();
+  if (!/^\d+$/.test(s)) return '00000001';
+  return String(Number(s) + 1).padStart(s.length, '0');
+};
 
 export default function FacturacionPOS() {
   const { tasa, API_URL, empresaActiva, user } = useContext(ConfigContext);
@@ -127,6 +134,61 @@ export default function FacturacionPOS() {
   const [numeroControlInicial, setNumeroControlInicial] = useState('');
   const [ultimoControlEmitido, setUltimoControlEmitido] = useState('');
   const [controlConfirmado, setControlConfirmado] = useState(false);
+
+  // --- Máquina Fiscal (HKA80 / Tyted.FiscalAgent) ---
+  const esMaquinaFiscal = String(modoEmision || '').toUpperCase() === 'MAQUINA_FISCAL';
+  const [estadoMaquina, setEstadoMaquina] = useState(null);
+  const [errorMaquina, setErrorMaquina] = useState('');
+  const [cargandoEstadoMaquina, setCargandoEstadoMaquina] = useState(false);
+  const [pendientesFiscalQueue, setPendientesFiscalQueue] = useState([]);
+  const [reintentandoPendienteId, setReintentandoPendienteId] = useState(null);
+
+  const claveColaFiscal = empresaId > 0 ? `tyted_pos_maquina_fiscal_pendientes_${empresaId}` : '';
+
+  const guardarColaLocal = (lista) => {
+    setPendientesFiscalQueue(lista);
+    if (!claveColaFiscal) return;
+    try {
+      if (lista.length === 0) localStorage.removeItem(claveColaFiscal);
+      else localStorage.setItem(claveColaFiscal, JSON.stringify(lista));
+    } catch { /* ignore storage quota */ }
+  };
+
+  useEffect(() => {
+    if (!claveColaFiscal) { setPendientesFiscalQueue([]); return; }
+    try {
+      const raw = localStorage.getItem(claveColaFiscal);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setPendientesFiscalQueue(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setPendientesFiscalQueue([]);
+    }
+  }, [claveColaFiscal]);
+
+  const consultarEstadoMaquinaFiscal = async () => {
+    if (!esMaquinaFiscal || !empresaId) return;
+    setCargandoEstadoMaquina(true);
+    setErrorMaquina('');
+    try {
+      const est = await FiscalAgentClient.obtenerEstado(cfgAgenteDesdeEmpresa(empresaActiva));
+      setEstadoMaquina(est);
+    } catch (e) {
+      setEstadoMaquina(null);
+      setErrorMaquina(e?.message || 'Sin conexión');
+    } finally {
+      setCargandoEstadoMaquina(false);
+    }
+  };
+
+  useEffect(() => {
+    if (esMaquinaFiscal && empresaId > 0) {
+      consultarEstadoMaquinaFiscal();
+    } else {
+      setEstadoMaquina(null);
+      setErrorMaquina('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [esMaquinaFiscal, empresaId, empresaActiva?.urlAgenteFiscal, empresaActiva?.apiKeyAgenteFiscal]);
 
   useEffect(() => {
     if (empresaActiva?.formatoEmision) {
@@ -648,52 +710,113 @@ export default function FacturacionPOS() {
 
     setEnviando(true);
     try {
-      const res = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
-      if (!res.ok) {
-        alert(`Error al registrar factura: ${await res.text()}`);
-        return;
-      }
-      const ventaCreada = await res.json();
-      const esDigitalVenta = String(ventaCreada?.formatoEmision || modoEmision).toUpperCase() === 'DIGITAL';
-      if (esDigitalVenta) {
-        const vId = ventaCreada?.ventaId ?? ventaCreada?.id;
-        if (String(ventaCreada?.estadoTimbradoDigital || '').toUpperCase() === 'TIMBRADO' && vId) {
-          abrirPdfDigitalOficial({ API_URL, headers, empresaId, ventaId: vId }).catch((e) => {
-            alert(`Factura timbrada (Control ${ventaCreada?.numeroControl || '—'}), pero no se pudo abrir el PDF oficial: ${e?.message || ''}`);
-          });
+      if (esMaquinaFiscal) {
+        // Flujo seguro en 2 pasos: 1) Pre-validar en Tyted -> 2) Imprimir en HKA80 -> 3) Guardar en Tyted con cola de respaldo
+        const resPre = await fetch(API_URL + '/Ventas/prevalidar-fiscal', {
+          method: 'POST',
+          headers: headers(),
+          body: JSON.stringify(payload)
+        });
+        if (!resPre.ok) {
+          alert(`Pre-validación fallida: ${await resPre.text()}`);
+          return;
         }
-        setModalPostDigital(ventaCreada);
-      } else {
-        imprimirFacturaClinica([{
-          venta: ventaCreada,
-          lote: {
-            ...loteCalculado,
-            baseIgtfUSD: igtfResumen.baseIgtfUSD,
-            baseIgtfBs: igtfResumen.baseIgtfBs,
-            montoIgtfUSD: igtfResumen.montoIgtfUSD,
-            montoIgtfBs: igtfResumen.montoIgtfBs
-          },
-          controlAsignado,
-          pagosLote: asignados,
-          aplicacionesLote: apps,
-          financiadoLoteUSD: esCredito ? totalBase : financiadoUSD,
-          numeroOrdenCasheaLote: esCashea ? numeroOrdenCashea.trim() : null
-        }], {
-          cliente: clienteSeleccionado,
-          tasaDeCambio: tasaVal,
-          esCredito,
-          esMixto,
-          esCashea,
-          financiadorTipo,
-          formatoEmision: modoEmision,
-          emisionResumida: false
-        }, cuentasBancarias);
-      }
+        const preval = await resPre.json();
 
-      if (modoEmision === 'FORMA_LIBRE' && esControlValido) {
-        setUltimoControlEmitido(controlAsignado || '');
-        setNumeroControlInicial(incrementarControl(controlAsignado, 1));
-        setControlConfirmado(false);
+        let impresionRes;
+        try {
+          impresionRes = await FiscalAgentClient.imprimirFactura(preval.payloadAgente, cfgAgenteDesdeEmpresa(empresaActiva));
+        } catch (errHka) {
+          alert(`❌ Error en impresora fiscal HKA80: ${errHka?.message || 'No se pudo imprimir el ticket.'}`);
+          return;
+        }
+
+        const payloadVentaMaq = {
+          ...payload,
+          numeroControl: null,
+          numeroFactura: impresionRes.numeroFacturaFiscal,
+          numeroFacturaFiscal: impresionRes.numeroFacturaFiscal,
+          serialMaquinaFiscal: impresionRes.serialMaquina || empresaActiva?.serialMaquinaFiscal || null,
+          numeroReporteZ: impresionRes.numeroReporteZ != null ? String(impresionRes.numeroReporteZ) : null
+        };
+
+        const itemCola = {
+          idLocal: `mf-${Date.now()}`,
+          numeroFacturaFiscal: impresionRes.numeroFacturaFiscal,
+          serialMaquina: payloadVentaMaq.serialMaquinaFiscal,
+          fecha: new Date().toISOString(),
+          payloadVenta: payloadVentaMaq
+        };
+        const nuevaCola = [...pendientesFiscalQueue, itemCola];
+        guardarColaLocal(nuevaCola);
+
+        try {
+          const resSave = await fetch(API_URL + '/Ventas', {
+            method: 'POST',
+            headers: headers(),
+            body: JSON.stringify(payloadVentaMaq)
+          });
+          if (!resSave.ok) {
+            const errTxt = await resSave.text();
+            alert(`⚠️ Factura fiscal #${impresionRes.numeroFacturaFiscal} impresa en HKA80, pero el servidor respondió error (${errTxt}). Quedó en cola para reintentar.`);
+            return;
+          }
+          const ventaCreada = await resSave.json();
+          guardarColaLocal(nuevaCola.filter((x) => x.idLocal !== itemCola.idLocal));
+          await consultarEstadoMaquinaFiscal();
+          alert(`✅ Factura fiscal #${ventaCreada.numeroFactura} emitida en HKA80 y guardada en Tyted.`);
+        } catch {
+          alert(`⚠️ Factura fiscal #${impresionRes.numeroFacturaFiscal} impresa en HKA80, pero falló la conexión con Tyted. Use el banner rojo para reintentar guardado en servidor.`);
+          return;
+        }
+      } else {
+        const res = await fetch(API_URL + '/Ventas', { method: 'POST', headers: headers(), body: JSON.stringify(payload) });
+        if (!res.ok) {
+          alert(`Error al registrar factura: ${await res.text()}`);
+          return;
+        }
+        const ventaCreada = await res.json();
+        const esDigitalVenta = String(ventaCreada?.formatoEmision || modoEmision).toUpperCase() === 'DIGITAL';
+        if (esDigitalVenta) {
+          const vId = ventaCreada?.ventaId ?? ventaCreada?.id;
+          if (String(ventaCreada?.estadoTimbradoDigital || '').toUpperCase() === 'TIMBRADO' && vId) {
+            abrirPdfDigitalOficial({ API_URL, headers, empresaId, ventaId: vId }).catch((e) => {
+              alert(`Factura timbrada (Control ${ventaCreada?.numeroControl || '—'}), pero no se pudo abrir el PDF oficial: ${e?.message || ''}`);
+            });
+          }
+          setModalPostDigital(ventaCreada);
+        } else {
+          imprimirFacturaClinica([{
+            venta: ventaCreada,
+            lote: {
+              ...loteCalculado,
+              baseIgtfUSD: igtfResumen.baseIgtfUSD,
+              baseIgtfBs: igtfResumen.baseIgtfBs,
+              montoIgtfUSD: igtfResumen.montoIgtfUSD,
+              montoIgtfBs: igtfResumen.montoIgtfBs
+            },
+            controlAsignado,
+            pagosLote: asignados,
+            aplicacionesLote: apps,
+            financiadoLoteUSD: esCredito ? totalBase : financiadoUSD,
+            numeroOrdenCasheaLote: esCashea ? numeroOrdenCashea.trim() : null
+          }], {
+            cliente: clienteSeleccionado,
+            tasaDeCambio: tasaVal,
+            esCredito,
+            esMixto,
+            esCashea,
+            financiadorTipo,
+            formatoEmision: modoEmision,
+            emisionResumida: false
+          }, cuentasBancarias);
+        }
+
+        if (modoEmision === 'FORMA_LIBRE' && esControlValido) {
+          setUltimoControlEmitido(controlAsignado || '');
+          setNumeroControlInicial(incrementarControl(controlAsignado, 1));
+          setControlConfirmado(false);
+        }
       }
 
       setCarrito([]);
@@ -716,6 +839,28 @@ export default function FacturacionPOS() {
     }
   };
 
+  const reintentarGuardarPendiente = async (itemCola) => {
+    setReintentandoPendienteId(itemCola.idLocal);
+    try {
+      const res = await fetch(API_URL + '/Ventas', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify(itemCola.payloadVenta)
+      });
+      if (!res.ok) {
+        alert(`No se pudo guardar #${itemCola.numeroFacturaFiscal}: ${await res.text()}`);
+        return;
+      }
+      const restante = pendientesFiscalQueue.filter((x) => x.idLocal !== itemCola.idLocal);
+      guardarColaLocal(restante);
+      alert(`✅ Factura fiscal #${itemCola.numeroFacturaFiscal} sincronizada correctamente con Tyted.`);
+    } catch {
+      alert('Sigue sin conexión con el servidor Tyted.');
+    } finally {
+      setReintentandoPendienteId(null);
+    }
+  };
+
   if (cargando) {
     return <div style={{ padding: '40px', textAlign: 'center', color: C.mute }}>⏳ Cargando Punto de Venta Comercial…</div>;
   }
@@ -728,10 +873,34 @@ export default function FacturacionPOS() {
           <h2 style={{ margin: 0, fontSize: '1.1rem', color: C.azul }}>
             🛒 Facturación POS Comercial — {empresaActiva?.razonSocial || empresaActiva?.nombre}
           </h2>
-          <div style={{ fontSize: '0.76rem', color: C.mute }}>
-            Tasa BCV: <b style={{ color: C.ambar }}>{num(tasa).toFixed(4)} Bs./$</b> · Emisión:{' '}
-            <b style={{ color: modoEmision === 'DIGITAL' ? C.verde : C.azul }}>{modoEmision}</b> · Caja:{' '}
-            <b style={{ color: cajaAbierta ? C.verde : C.rojo }}>{cajaAbierta ? 'ABIERTA' : 'CERRADA'}</b>
+          <div style={{ fontSize: '0.76rem', color: C.mute, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span>
+              Tasa BCV: <b style={{ color: C.ambar }}>{num(tasa).toFixed(4)} Bs./$</b> · Emisión:{' '}
+              <b style={{ color: modoEmision === 'DIGITAL' ? C.verde : C.azul }}>{modoEmision}</b> · Caja:{' '}
+              <b style={{ color: cajaAbierta ? C.verde : C.rojo }}>{cajaAbierta ? 'ABIERTA' : 'CERRADA'}</b>
+            </span>
+            {esMaquinaFiscal && (
+              <span style={{
+                background: estadoMaquina ? '#052e16' : '#450a0a',
+                border: '1px solid ' + (estadoMaquina ? C.verde : C.rojo),
+                color: estadoMaquina ? '#a7f3d0' : '#fecaca',
+                padding: '2px 8px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 'bold',
+                display: 'inline-flex', alignItems: 'center', gap: '6px'
+              }}>
+                {cargandoEstadoMaquina
+                  ? '⏳ Verificando HKA80…'
+                  : estadoMaquina
+                    ? `🟢 HKA80 ${estadoMaquina.s1?.serial || empresaActiva?.serialMaquinaFiscal || ''} · Lista (Próx. #${siguienteNumeroFiscal(estadoMaquina.s1?.ultimaFactura)})`
+                    : `🔴 Agente Fiscal sin conexión${errorMaquina ? ` (${errorMaquina})` : ''}`}
+                <button
+                  type="button"
+                  onClick={consultarEstadoMaquinaFiscal}
+                  style={{ background: 'transparent', border: 'none', color: '#93c5fd', cursor: 'pointer', fontSize: '0.72rem', padding: 0, textDecoration: 'underline' }}
+                >
+                  Reintentar
+                </button>
+              </span>
+            )}
           </div>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -775,6 +944,29 @@ export default function FacturacionPOS() {
           setClaveSupTasa('');
         }}
       />
+
+      {pendientesFiscalQueue.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' }}>
+          {pendientesFiscalQueue.map((item) => (
+            <div key={item.idLocal} style={{
+              background: '#7f1d1d', border: '1px solid #ef4444', borderRadius: '8px', padding: '10px 14px',
+              display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px'
+            }}>
+              <span style={{ fontSize: '0.82rem', fontWeight: 'bold', color: '#fecaca' }}>
+                ⚠️ Factura fiscal #{item.numeroFacturaFiscal} impresa pero pendiente de guardar en Tyted
+              </span>
+              <button
+                type="button"
+                disabled={reintentandoPendienteId === item.idLocal}
+                onClick={() => reintentarGuardarPendiente(item)}
+                style={{ background: '#fbbf24', color: '#0b1220', border: 'none', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.78rem' }}
+              >
+                {reintentandoPendienteId === item.idLocal ? '⏳ Guardando…' : '🔁 Reintentar guardado en servidor'}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Grilla principal */}
       <div style={{ display: 'grid', gridTemplateColumns: '1.45fr 1fr', gap: '14px', alignItems: 'start' }}>
@@ -1037,7 +1229,7 @@ export default function FacturacionPOS() {
             </div>
           )}
 
-          {modoEmision === 'FORMA_LIBRE' && (
+          {modoEmision === 'FORMA_LIBRE' && !esMaquinaFiscal && (
             <div style={{ background: C.panel2, borderRadius: '8px', padding: '8px', border: '1px solid ' + C.border, fontSize: '0.78rem', display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <input value={numeroControlInicial} onChange={(e) => setNumeroControlInicial(e.target.value)} placeholder="N° Control preimpreso (ej. 00-000001)" style={inputEstilo} />
               {ultimoControlEmitido && <span style={{ color: C.dim }}>Último emitido: {ultimoControlEmitido}</span>}
@@ -1218,6 +1410,7 @@ export default function FacturacionPOS() {
           API_URL={API_URL}
           headers={headers}
           modoEmision={modoEmision}
+          empresaActiva={empresaActiva}
           numeroControlInicial={numeroControlInicial}
           tasaActualBcv={tasa}
           esSupervisor={esSupervisor}

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { obtenerYImprimirDocumentoClinico } from '../../Utils/impresionClinica';
 import { formatearDocumentoVisual } from '../../Utils/identificacionFiscal';
 import SelectorCuentaContable from '../Common/SelectorCuentaContable';
+import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../../Services/Fiscal/FiscalAgentClient';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const fmt2 = (v) => num(v).toFixed(2);
@@ -27,6 +28,7 @@ export default function ModalNotasYAnulacion({
   API_URL,
   headers,
   modoEmision,
+  empresaActiva = null,
   numeroControlInicial,
   tasaActualBcv,
   esSupervisor,
@@ -152,7 +154,8 @@ export default function ModalNotasYAnulacion({
   if (!abierto || !venta) return null;
 
   const esDigitalVenta = String(venta?.formatoEmision || modoEmision || '').toUpperCase() === 'DIGITAL';
-  const esFormaLibre = !esDigitalVenta && modoEmision === 'FORMA_LIBRE';
+  const esMaquinaFiscalNota = String(venta?.formatoEmision || modoEmision || '').toUpperCase() === 'MAQUINA_FISCAL';
+  const esFormaLibre = !esDigitalVenta && !esMaquinaFiscalNota && modoEmision === 'FORMA_LIBRE';
   const esControlValido = !esFormaLibre || /^\d{2}-\d{6,8}$/.test(String(numeroControl || '').trim());
   const notasNcRevertibles = (saldos?.notasPrevias || []).filter((n) => n.tipoDocumento === 'NC' && !n.fueRevertida);
 
@@ -325,7 +328,7 @@ export default function ModalNotasYAnulacion({
         tipoAjuste,
         motivoAjuste: motivo.trim(),
         numeroControl: esFormaLibre ? String(numeroControl || '').trim() : null,
-        formatoEmision: modoEmision,
+        formatoEmision: esMaquinaFiscalNota ? 'MAQUINA_FISCAL' : modoEmision,
         tasaDeCambio: (modo === 'ND' && (tipoAjuste === 'CARGO_ADICIONAL' || tipoAjuste === 'DIFERENCIAL_CAMBIARIO')) ? num(tasaNd) : null,
         usarTasaHistoricaOrigen: (modo === 'ND' && tipoAjuste === 'CARGO_ADICIONAL') ? Boolean(usarTasaHistoricaOrigen) : null,
         esDiferencialCambiario: modo === 'ND' && tipoAjuste === 'DIFERENCIAL_CAMBIARIO',
@@ -338,6 +341,79 @@ export default function ModalNotasYAnulacion({
         claveSupervisor: requiereSupervisorNc && claveSupervisor ? claveSupervisor : null,
         lineas: lineasPayload
       };
+
+      if (esMaquinaFiscalNota) {
+        const tasaNota = num(tasaNd) > 0 ? num(tasaNd) : (num(saldos?.tasaDeCambio) > 0 ? num(saldos?.tasaDeCambio) : 1);
+        const itemsMaq = [];
+        if (modo === 'NC' && tipoAjuste === 'ANULACION_TOTAL') {
+          for (const d of (saldos?.detalles || [])) {
+            const cant = num(d.cantidadDisponible);
+            const subBs = num(d.subtotalDisponibleBs);
+            if (cant > 0 && subBs > 0) {
+              itemsMaq.push({
+                descripcion: d.descripcion || 'ITEM',
+                cantidad: cant,
+                precioUnitarioBs: Math.round((subBs / cant) * 100) / 100,
+                alicuotaIva: num(d.tasaIVA),
+                precioIncluyeIva: false
+              });
+            }
+          }
+        } else if (modo === 'NC') {
+          for (const l of lineasPayload) {
+            const dOrig = (saldos?.detalles || []).find((x) => x.idDetalle === l.detalleOrigenId);
+            if (!dOrig) continue;
+            const cant = num(l.cantidad) > 0 ? num(l.cantidad) : 1;
+            let pBs = Math.round(num(dOrig.precioUnitarioBs) * 100) / 100;
+            if (l.porcentajeDescuento) pBs = Math.round(num(dOrig.subtotalDisponibleBs) * (num(l.porcentajeDescuento) / 100) * 100) / 100;
+            else if (l.montoAjusteUSD) pBs = Math.round(num(l.montoAjusteUSD) * num(saldos?.tasaDeCambio || tasaNota) * 100) / 100;
+            itemsMaq.push({
+              descripcion: dOrig.descripcion || 'AJUSTE NC',
+              cantidad: cant,
+              precioUnitarioBs: pBs,
+              alicuotaIva: num(dOrig.tasaIVA),
+              precioIncluyeIva: false
+            });
+          }
+        } else if (modo === 'ND' && tipoAjuste === 'CARGO_ADICIONAL') {
+          for (const l of lineasNd) {
+            itemsMaq.push({
+              descripcion: l.descripcion || 'CARGO ND',
+              cantidad: num(l.cantidad) || 1,
+              precioUnitarioBs: Math.round(num(l.precioUnitarioUSD) * tasaNota * 100) / 100,
+              alicuotaIva: 16,
+              precioIncluyeIva: false
+            });
+          }
+        } else {
+          itemsMaq.push({
+            descripcion: motivo.trim() || `${modo} FISCAL`,
+            cantidad: 1,
+            precioUnitarioBs: Math.round(num(saldos?.saldoDisponibleBs || 1) * 100) / 100,
+            alicuotaIva: 0,
+            precioIncluyeIva: false
+          });
+        }
+
+        const payloadAgenteNota = {
+          rifEmpresaEsperado: String(empresaActiva?.rif || '').replace(/[^A-Z0-9]/gi, '').toUpperCase(),
+          facturaAfectada: String(saldos?.numeroFactura || venta?.numeroFactura || ''),
+          fechaFacturaAfectada: String(saldos?.fechaVenta || venta?.fechaVenta || '').slice(0, 10),
+          serialFacturaAfectada: saldos?.serialMaquinaFiscal || empresaActiva?.serialMaquinaFiscal || null,
+          clienteRif: saldos?.clienteRif || venta?.cliente?.rif || 'V000000000',
+          clienteNombre: saldos?.clienteNombre || venta?.cliente?.nombre || 'CLIENTE',
+          items: itemsMaq
+        };
+
+        const cfgAgente = cfgAgenteDesdeEmpresa(empresaActiva);
+        const resMaq = modo === 'NC'
+          ? await FiscalAgentClient.imprimirNotaCredito(payloadAgenteNota, cfgAgente)
+          : await FiscalAgentClient.imprimirNotaDebito(payloadAgenteNota, cfgAgente);
+
+        payload.numeroFacturaFiscal = resMaq.numeroDocumentoFiscal;
+        payload.serialMaquinaFiscal = resMaq.serialMaquina || payloadAgenteNota.serialFacturaAfectada;
+        payload.numeroReporteZ = resMaq.numeroReporteZ != null ? String(resMaq.numeroReporteZ) : null;
+      }
 
       const res = await fetch(`${API_URL}/Ventas/notas-ajuste`, {
         method: 'POST',
@@ -352,7 +428,9 @@ export default function ModalNotasYAnulacion({
 
       const nuevaNotaId = data?.id ?? data?.ventaId;
       const esDigitalNota = String(data?.formatoEmision || modoEmision || '').toUpperCase() === 'DIGITAL';
-      if (esDigitalNota) {
+      if (esMaquinaFiscalNota) {
+        alert(`✅ ${modo === 'NC' ? 'Nota de Crédito' : 'Nota de Débito'} N° ${data.numeroFactura} impresa en HKA80 y guardada en Tyted.`);
+      } else if (esDigitalNota) {
         const estDig = String(data?.estadoTimbradoDigital || 'PENDIENTE').toUpperCase();
         if (estDig === 'TIMBRADO' && nuevaNotaId) {
           try {

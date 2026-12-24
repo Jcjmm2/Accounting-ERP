@@ -258,7 +258,8 @@ namespace Tyted.API.Controllers
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(venta.NumeroControl))
+            var esMaquinaFiscalPost = string.Equals(venta.FormatoEmision?.Trim(), "MAQUINA_FISCAL", StringComparison.OrdinalIgnoreCase);
+            if (!esMaquinaFiscalPost && !string.IsNullOrWhiteSpace(venta.NumeroControl))
             {
                 var controlNorm = venta.NumeroControl.Trim();
                 venta.NumeroControl = controlNorm;
@@ -351,6 +352,50 @@ namespace Tyted.API.Controllers
             catch (InvalidOperationException ex)
             {
                 return BadRequest(ex.Message);
+            }
+        }
+
+        [HttpPost("prevalidar-fiscal")]
+        public async Task<IActionResult> PrevalidarVentaFiscal([FromBody] Venta venta)
+        {
+            if (venta == null || venta.EmpresaId <= 0)
+                return BadRequest(new { message = "EmpresaId es obligatorio." });
+
+            await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador", "FacturacionCaja");
+
+            try
+            {
+                var resultado = await _ventaService.PrevalidarVentaFiscalAsync(
+                    venta,
+                    await ObtenerUsuarioIdAsync(),
+                    ObtenerUsuarioAutenticado());
+                return Ok(resultado);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        [HttpPost("registrar-anulada-fiscal")]
+        public async Task<IActionResult> RegistrarAnuladaFiscal([FromBody] RegistrarAnuladaMaquinaFiscalDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0)
+                return BadRequest(new { message = "EmpresaId es obligatorio." });
+
+            await _access.ValidarAccesoYRolAsync(User, dto.EmpresaId, "AdminEmpresa", "Contador", "FacturacionCaja");
+
+            try
+            {
+                var creada = await _ventaService.RegistrarAnuladaMaquinaFiscalAsync(
+                    dto,
+                    await ObtenerUsuarioIdAsync(),
+                    ObtenerUsuarioAutenticado());
+                return Ok(creada);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
             }
         }
 
