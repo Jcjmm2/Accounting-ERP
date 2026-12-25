@@ -2,6 +2,7 @@ import React, { useState, useEffect, useContext, useCallback, useMemo } from 're
 import { ConfigContext } from '../Context/ConfigContext';
 import { CATALOGO_UNECE_COMUN } from '../Utils/posCore';
 import ModalImportarProductosCsv from './Productos/ModalImportarProductosCsv';
+import ModalEtiquetasProductos from './Productos/ModalEtiquetasProductos';
 
 const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin'];
 
@@ -136,6 +137,12 @@ const Productos = () => {
   const [unidadForm, setUnidadForm] = useState({ idUnidad: 0, nombreUnidad: '', codigoUnece: 'NIU' });
   const [loadingUnidad, setLoadingUnidad] = useState(false);
   const [modalImportarOpen, setModalImportarOpen] = useState(false);
+
+  // Etiquetas de precios / selección persistente
+  const [codigosSeleccionadosEtiquetas, setCodigosSeleccionadosEtiquetas] = useState([]);
+  const [modalEtiquetasOpen, setModalEtiquetasOpen] = useState(false);
+  const [codigosParaModalEtiquetas, setCodigosParaModalEtiquetas] = useState([]);
+  const [ultimoProductoCreado, setUltimoProductoCreado] = useState(null);
 
   // Cambio masivo de precios
   const [preciosEditados, setPreciosEditados] = useState({}); // { [idProductoUnidad]: { precio1, precio2, precio3 } }
@@ -684,9 +691,16 @@ const Productos = () => {
       if (res.ok) {
         let okMsg = 'Guardado exitosamente.';
         try { okMsg = (text ? JSON.parse(text)?.message : null) || okMsg; } catch { /* noop */ }
+        const eraNuevo = Boolean(productoForm.isNew);
+        const codGuardado = payload.codigoProd;
+        const descGuardada = payload.descripcion;
         setModalAbierto(false);
         await cargarProductos();
-        alert(`✅ ${okMsg}`);
+        if (eraNuevo && codGuardado) {
+          setCodigosSeleccionadosEtiquetas((prev) => (prev.includes(codGuardado) ? prev : [...prev, codGuardado]));
+          setUltimoProductoCreado({ codigoProd: codGuardado, descripcion: descGuardada });
+        }
+        alert(`✅ ${okMsg}${eraNuevo ? '\n(Pre-marcado para imprimir etiqueta desde el catálogo).' : ''}`);
       } else {
         const msgError = extraerMensajeError(text, res.status);
         setErrorModal(msgError);
@@ -1023,6 +1037,16 @@ const Productos = () => {
     descargarCsvArchivo(`catalogo_productos_${empresaId}.csv`, filas);
   };
 
+  useEffect(() => {
+    setCodigosSeleccionadosEtiquetas([]);
+    setUltimoProductoCreado(null);
+  }, [empresaId]);
+
+  const setCodigosEtiqueta = useMemo(
+    () => new Set(codigosSeleccionadosEtiquetas),
+    [codigosSeleccionadosEtiquetas]
+  );
+
   if (perfilEmpresa === 'CONTABLE') {
     return (
       <div style={{ padding: '24px', color: '#e2e8f0' }}>
@@ -1057,6 +1081,30 @@ const Productos = () => {
     : (conceptosFiltradosModal.length > 0 ? conceptosFiltradosModal : conceptosOperacionales);
 
   const todasMarcadas = filasPrecios.length > 0 && filasPrecios.every((f) => seleccionMasiva[f.unidad.idProductoUnidad]);
+
+  const todosVisiblesMarcados = productosFiltrados.length > 0
+    && productosFiltrados.every((p) => setCodigosEtiqueta.has(p.codigoProd));
+
+  const toggleSeleccionEtiqueta = (codigoProd) => {
+    setCodigosSeleccionadosEtiquetas((prev) => (
+      prev.includes(codigoProd) ? prev.filter((c) => c !== codigoProd) : [...prev, codigoProd]
+    ));
+  };
+
+  const toggleTodosVisiblesEtiquetas = () => {
+    const visibles = productosFiltrados.map((p) => p.codigoProd);
+    if (todosVisiblesMarcados) {
+      const visSet = new Set(visibles);
+      setCodigosSeleccionadosEtiquetas((prev) => prev.filter((c) => !visSet.has(c)));
+    } else {
+      setCodigosSeleccionadosEtiquetas((prev) => Array.from(new Set([...prev, ...visibles])));
+    }
+  };
+
+  const abrirModalEtiquetas = (codigosOverride = null) => {
+    setCodigosParaModalEtiquetas(Array.isArray(codigosOverride) ? codigosOverride : codigosSeleccionadosEtiquetas);
+    setModalEtiquetasOpen(true);
+  };
 
   return (
     <div style={{ padding: '24px', color: '#e2e8f0', minHeight: '80vh' }}>
@@ -1107,6 +1155,42 @@ const Productos = () => {
           >
             {loading ? '⏳…' : '🔄 Refrescar'}
           </button>
+          {codigosSeleccionadosEtiquetas.length > 0 ? (
+            <>
+              <button
+                type="button"
+                onClick={() => abrirModalEtiquetas()}
+                style={{
+                  background: '#7c3aed', color: '#fff', border: 'none', borderRadius: '8px',
+                  padding: '9px 14px', cursor: 'pointer', fontWeight: 'bold'
+                }}
+              >
+                🏷️ Imprimir Seleccionados ({codigosSeleccionadosEtiquetas.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCodigosSeleccionadosEtiquetas([])}
+                title="Limpiar selección de etiquetas"
+                style={{
+                  background: '#334155', color: '#cbd5e1', border: '1px solid #475569', borderRadius: '8px',
+                  padding: '9px 11px', cursor: 'pointer', fontSize: '0.82rem'
+                }}
+              >
+                ✕ Limpiar selección
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => abrirModalEtiquetas([])}
+              style={{
+                background: '#6d28d9', color: '#fff', border: 'none', borderRadius: '8px',
+                padding: '9px 14px', cursor: 'pointer', fontWeight: 'bold'
+              }}
+            >
+              🏷️ Etiquetas / Habladores
+            </button>
+          )}
           {puedeEditar && (
             <>
               <button
@@ -1155,6 +1239,32 @@ const Productos = () => {
       </div>
 
       {/* KPIs */}
+      {ultimoProductoCreado && (
+        <div style={{
+          ...cardStyle, background: '#052e16', border: '1px solid #10b981', padding: '10px 16px',
+          display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px'
+        }}>
+          <span style={{ fontSize: '0.86rem', color: '#d1fae5' }}>
+            ✅ Producto recién creado: <b>[{ultimoProductoCreado.codigoProd}] {ultimoProductoCreado.descripcion}</b>
+          </span>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              type="button"
+              onClick={() => abrirModalEtiquetas([ultimoProductoCreado.codigoProd])}
+              style={{ background: '#7c3aed', color: '#fff', border: 'none', borderRadius: '7px', padding: '6px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.82rem' }}
+            >
+              🏷️ Imprimir etiqueta de {ultimoProductoCreado.codigoProd}
+            </button>
+            <button
+              type="button"
+              onClick={() => setUltimoProductoCreado(null)}
+              style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '7px', padding: '6px 10px', cursor: 'pointer', fontSize: '0.8rem' }}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '18px' }}>
         <div style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: '10px', padding: '12px 16px' }}>
           <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Total Catálogo</div>
@@ -1209,6 +1319,14 @@ const Productos = () => {
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
                 <thead>
                   <tr style={{ background: '#0f172a' }}>
+                    <th style={{ ...thStyle, width: '32px', textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        title="Seleccionar / desmarcar todos los visibles para etiquetas"
+                        checked={todosVisiblesMarcados}
+                        onChange={toggleTodosVisiblesEtiquetas}
+                      />
+                    </th>
                     <th style={thStyle}>Código</th>
                     <th style={thStyle}>Descripción / Categoría</th>
                     <th style={thStyle}>Naturaleza</th>
@@ -1219,13 +1337,13 @@ const Productos = () => {
                     <th style={{ ...thStyle, textAlign: 'right' }}>P2 ($)</th>
                     <th style={{ ...thStyle, textAlign: 'right' }}>P3 ($)</th>
                     <th style={{ ...thStyle, textAlign: 'right' }}>Ref. Bs (P1)</th>
-                    {puedeEditar && <th style={{ ...thStyle, textAlign: 'center' }}>Acciones</th>}
+                    <th style={{ ...thStyle, textAlign: 'center' }}>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
                   {productosFiltrados.length === 0 ? (
                     <tr>
-                      <td colSpan={puedeEditar ? 11 : 10} style={{ ...tdStyle, textAlign: 'center', color: '#94a3b8', padding: '26px' }}>
+                      <td colSpan={12} style={{ ...tdStyle, textAlign: 'center', color: '#94a3b8', padding: '26px' }}>
                         No se encontraron ítems coincidentes.
                       </td>
                     </tr>
@@ -1240,7 +1358,15 @@ const Productos = () => {
                     const esBajo = natKey === 'PRODUCTO' && Number(p.stockActual || 0) <= Number(p.stockMinimo || 0);
 
                     return (
-                      <tr key={p.codigoProd}>
+                      <tr key={p.codigoProd} style={{ background: setCodigosEtiqueta.has(p.codigoProd) ? 'rgba(124, 58, 237, 0.14)' : 'transparent' }}>
+                        <td style={{ ...tdStyle, textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={setCodigosEtiqueta.has(p.codigoProd)}
+                            onChange={() => toggleSeleccionEtiqueta(p.codigoProd)}
+                            title="Marcar para lote de etiquetas"
+                          />
+                        </td>
                         <td style={{ ...tdStyle, fontFamily: 'monospace' }}>
                           <code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: '4px' }}>{p.codigoProd}</code>
                         </td>
@@ -1278,25 +1404,35 @@ const Productos = () => {
                         <td style={{ ...tdStyle, textAlign: 'right', color: '#60a5fa', fontWeight: 'bold' }}>
                           {tasaCambio > 0 ? fmt(p1 * tasaCambio) : '—'}
                         </td>
-                        {puedeEditar && (
-                          <td style={{ ...tdStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>
-                            <button
-                              type="button"
-                              onClick={() => abrirEditar(p)}
-                              style={{ padding: '5px 10px', fontSize: '0.78rem', background: '#4f46e5', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', marginRight: '5px' }}
-                            >
-                              ✏️ Gestionar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => eliminarProducto(p.codigoProd)}
-                              title="Eliminar ítem"
-                              style={{ padding: '5px 9px', fontSize: '0.78rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer' }}
-                            >
-                              🗑️
-                            </button>
-                          </td>
-                        )}
+                        <td style={{ ...tdStyle, textAlign: 'center', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => abrirModalEtiquetas([p.codigoProd])}
+                            title="Imprimir etiqueta de este producto"
+                            style={{ padding: '5px 9px', fontSize: '0.78rem', background: '#7c3aed', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', marginRight: puedeEditar ? '5px' : '0' }}
+                          >
+                            🏷️
+                          </button>
+                          {puedeEditar && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => abrirEditar(p)}
+                                style={{ padding: '5px 10px', fontSize: '0.78rem', background: '#4f46e5', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', marginRight: '5px' }}
+                              >
+                                ✏️ Gestionar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => eliminarProducto(p.codigoProd)}
+                                title="Eliminar ítem"
+                                style={{ padding: '5px 9px', fontSize: '0.78rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer' }}
+                              >
+                                🗑️
+                              </button>
+                            </>
+                          )}
+                        </td>
                       </tr>
                     );
                   })}
@@ -2294,6 +2430,23 @@ const Productos = () => {
         onImportado={async () => {
           await Promise.all([cargarProductos(), cargarCategorias(), cargarUnidadesMedida()]);
         }}
+        onImprimirEtiquetasImportados={(codigos) => {
+          setCodigosSeleccionadosEtiquetas((prev) => Array.from(new Set([...prev, ...codigos])));
+          abrirModalEtiquetas(codigos);
+        }}
+      />
+
+      <ModalEtiquetasProductos
+        abierto={modalEtiquetasOpen}
+        onCerrar={() => setModalEtiquetasOpen(false)}
+        empresaId={empresaId}
+        empresaActiva={empresaActiva}
+        tasaBcv={tasaCambio}
+        productosTodos={productos}
+        productosFiltrados={productosFiltrados}
+        categorias={categorias}
+        codigosIniciales={codigosParaModalEtiquetas}
+        onActualizarSeleccion={(nuevosCodigos) => setCodigosSeleccionadosEtiquetas(nuevosCodigos)}
       />
     </div>
   );

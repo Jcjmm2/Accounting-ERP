@@ -8,13 +8,59 @@ const escaparCsv = (val) => {
   return s;
 };
 
+const dividirLineaCsv = (linea, sep) => {
+  const out = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < linea.length; i += 1) {
+    const ch = linea[i];
+    if (ch === '"') {
+      if (inQuotes && linea[i + 1] === '"') { cur += '"'; i += 1; }
+      else inQuotes = !inQuotes;
+    } else if (ch === sep && !inQuotes) {
+      out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+};
+
+async function extraerCodigosDeArchivo(file, sepRaw, prefijoRaw) {
+  if (!file) return [];
+  try {
+    const texto = (await file.text()).replace(/^\uFEFF/, '');
+    const sep = sepRaw === '\\t' ? '\t' : (sepRaw || ';');
+    const lineas = texto.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lineas.length < 2) return [];
+    const headers = dividirLineaCsv(lineas[0], sep).map((h) => h.trim().toLowerCase());
+    const idx = headers.findIndex((h) => h === 'codigoprod' || h === 'codigo' || h === 'código');
+    if (idx < 0) return [];
+    const prefijo = String(prefijoRaw || '').trim().toUpperCase();
+    const setCod = new Set();
+    for (let i = 1; i < lineas.length; i += 1) {
+      const cols = dividirLineaCsv(lineas[i], sep);
+      let cod = String(cols[idx] || '').trim().toUpperCase();
+      if (!cod) continue;
+      if (prefijo && !cod.startsWith(prefijo)) cod = `${prefijo}${cod}`;
+      setCod.add(cod);
+    }
+    return Array.from(setCod);
+  } catch {
+    return [];
+  }
+}
+
 export default function ModalImportarProductosCsv({
   abierto,
   onCerrar,
   empresaId,
   API_URL,
   conceptosVenta = [],
-  onImportado
+  onImportado,
+  onImprimirEtiquetasImportados
 }) {
   const [archivo, setArchivo] = useState(null);
   const [modo, setModo] = useState('UPSERT');
@@ -27,6 +73,7 @@ export default function ModalImportarProductosCsv({
   const [cargandoPreview, setCargandoPreview] = useState(false);
   const [confirmando, setConfirmando] = useState(false);
   const [resultado, setResultado] = useState(null);
+  const [importacionExitosa, setImportacionExitosa] = useState(null);
   const [filtroTabla, setFiltroTabla] = useState('TODOS'); // 'TODOS' | 'ERRORES' | 'ADVERTENCIAS'
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -75,10 +122,18 @@ export default function ModalImportarProductosCsv({
       }
 
       setResultado(data);
+      if (dryRun) {
+        setImportacionExitosa(null);
+      }
       if (!dryRun && res.ok && data?.valido) {
-        alert(`✅ Importación completada: ${data.nuevos} nuevo(s), ${data.actualizados} actualizado(s), ${data.omitidos} omitido(s).`);
+        const codigos = await extraerCodigosDeArchivo(archivo, data.separadorDetectado || resultado?.separadorDetectado, prefijoCodigo);
+        setImportacionExitosa({
+          nuevos: data.nuevos || 0,
+          actualizados: data.actualizados || 0,
+          omitidos: data.omitidos || 0,
+          codigos
+        });
         await onImportado?.();
-        onCerrar();
       }
     } catch (e) {
       setErrorMsg(`Error de conexión: ${e?.message || ''}`);
@@ -169,6 +224,7 @@ export default function ModalImportarProductosCsv({
                 onChange={(e) => {
                   setArchivo(e.target.files?.[0] || null);
                   setResultado(null);
+                  setImportacionExitosa(null);
                   setErrorMsg('');
                 }}
                 style={{ ...inputStyle, padding: '5px' }}
@@ -236,8 +292,39 @@ export default function ModalImportarProductosCsv({
           </div>
         )}
 
+        {importacionExitosa && (
+          <div style={{ background: '#052e16', border: '1px solid #10b981', borderRadius: '8px', padding: '14px', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <div style={{ fontSize: '0.86rem', color: '#d1fae5' }}>
+              <b>✅ Importación completada:</b> {importacionExitosa.nuevos} nuevo(s), {importacionExitosa.actualizados} actualizado(s), {importacionExitosa.omitidos} omitido(s).
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {importacionExitosa.codigos.length > 0 && onImprimirEtiquetasImportados && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cods = importacionExitosa.codigos;
+                    setImportacionExitosa(null);
+                    onCerrar();
+                    onImprimirEtiquetasImportados(cods);
+                  }}
+                  style={{ background: '#7c3aed', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 14px', cursor: 'pointer', fontWeight: 'bold' }}
+                >
+                  🏷️ Imprimir etiquetas de los recién importados ({importacionExitosa.codigos.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { setImportacionExitosa(null); onCerrar(); }}
+                style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 14px', cursor: 'pointer', fontWeight: 'bold' }}
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Paso 2: Vista Previa */}
-        {resultado && (
+        {resultado && !importacionExitosa && (
           <div style={cardStyle}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
               <strong style={{ color: '#93c5fd' }}>

@@ -408,6 +408,7 @@ namespace Tyted.API.Services
                 ALTER TABLE "Productos" ADD COLUMN IF NOT EXISTS "GradosAlcohol" numeric(5,2) NULL;
                 ALTER TABLE "Productos" ADD COLUMN IF NOT EXISTS "OrigenEspecie" character varying(15) NULL;
                 ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "EsDocumentoFiscal" boolean NOT NULL DEFAULT TRUE;
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "PermitirFacturarSinStock" boolean NOT NULL DEFAULT FALSE;
                 """;
             context.Database.ExecuteSqlRaw(ddl);
         }

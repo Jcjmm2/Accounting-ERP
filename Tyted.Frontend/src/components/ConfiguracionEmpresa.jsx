@@ -103,6 +103,7 @@ const ConfiguracionEmpresa = () => {
         habilitarCashea: false,
         habilitarModuloLicores: false,
         numeroLicenciaLicores: '',
+        permitirFacturarSinStock: false,
         momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
         incluirFechaOperacionXml: false,
         urlAgenteFiscal: 'http://localhost:5180',
@@ -128,6 +129,7 @@ const ConfiguracionEmpresa = () => {
         habilitarCashea: false,
         habilitarModuloLicores: false,
         numeroLicenciaLicores: '',
+        permitirFacturarSinStock: false,
         momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
         incluirFechaOperacionXml: false,
         urlAgenteFiscal: 'http://localhost:5180',
@@ -217,6 +219,9 @@ const ConfiguracionEmpresa = () => {
                     ? Boolean(empresaActiva.habilitarModuloLicores)
                     : false,
                 numeroLicenciaLicores: empresaActiva.numeroLicenciaLicores || '',
+                permitirFacturarSinStock: String(empresaActiva.tipoPerfil || '').toUpperCase() === 'ERP_COMERCIAL'
+                    ? Boolean(empresaActiva.permitirFacturarSinStock)
+                    : false,
                 momentoRetencionIslrDefecto: empresaActiva.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA',
                 incluirFechaOperacionXml: Boolean(empresaActiva.incluirFechaOperacionXml),
                 urlAgenteFiscal: empresaActiva.urlAgenteFiscal || 'http://localhost:5180',
@@ -771,7 +776,7 @@ const ConfiguracionEmpresa = () => {
             if (res.ok) {
                 const creada = await res.json().catch(() => null);
                 alert("✅ Nueva empresa registrada con éxito.");
-                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0, tipoPerfil: 'CONTABLE', formatoEmision: 'FORMA_LIBRE', habilitarCashea: false });
+                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0, tipoPerfil: 'CONTABLE', formatoEmision: 'FORMA_LIBRE', habilitarCashea: false, habilitarModuloLicores: false, numeroLicenciaLicores: '', permitirFacturarSinStock: false });
                 // Seleccionamos la nueva empresa para que el panel valide de inmediato
                 // si posee plan de cuentas (recién creada, siempre estará vacía).
                 if (creada?.id) localStorage.setItem('empresaActivaId', String(creada.id));
@@ -1097,7 +1102,8 @@ const ConfiguracionEmpresa = () => {
                                     tipoPerfil: perfil,
                                     habilitarCashea: perfil === 'ERP_CLINICA' ? true : (perfil === 'CONTABLE' ? false : empresaEdit.habilitarCashea),
                                     habilitarModuloLicores: perfil === 'ERP_COMERCIAL' ? empresaEdit.habilitarModuloLicores : false,
-                                    numeroLicenciaLicores: perfil === 'ERP_COMERCIAL' ? empresaEdit.numeroLicenciaLicores : ''
+                                    numeroLicenciaLicores: perfil === 'ERP_COMERCIAL' ? empresaEdit.numeroLicenciaLicores : '',
+                                    permitirFacturarSinStock: perfil === 'ERP_COMERCIAL' ? empresaEdit.permitirFacturarSinStock : false
                                 });
                             }}
                             style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
@@ -1144,6 +1150,22 @@ const ConfiguracionEmpresa = () => {
                                         />
                                     </div>
                                 )}
+                            </div>
+                        )}
+
+                        {empresaEdit.tipoPerfil === 'ERP_COMERCIAL' && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '4px', padding: '10px', background: '#451a03', borderRadius: '6px', border: '1px solid #f59e0b' }}>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.8rem', color: '#fde68a', cursor: 'pointer', fontWeight: 'bold' }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(empresaEdit.permitirFacturarSinStock)}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, permitirFacturarSinStock: e.target.checked })}
+                                    />
+                                    <span>⚠️ Permitir facturar sin cantidades en stock (Temporal / Inventario en curso)</span>
+                                </label>
+                                <small style={{ color: '#fcd34d', fontSize: '0.72rem', lineHeight: 1.35 }}>
+                                    Habilítelo únicamente mientras levanta el inventario físico. Permite facturar aunque el producto tenga stock en 0 o insuficiente (generando stock negativo temporal); desactívelo al culminar la toma física.
+                                </small>
                             </div>
                         )}
 
@@ -1521,7 +1543,8 @@ const ConfiguracionEmpresa = () => {
                                         tipoPerfil: perfil,
                                         habilitarCashea: perfil === 'ERP_CLINICA' ? true : (perfil === 'CONTABLE' ? false : nuevaEmpresa.habilitarCashea),
                                         habilitarModuloLicores: perfil === 'ERP_COMERCIAL' ? nuevaEmpresa.habilitarModuloLicores : false,
-                                        numeroLicenciaLicores: perfil === 'ERP_COMERCIAL' ? nuevaEmpresa.numeroLicenciaLicores : ''
+                                        numeroLicenciaLicores: perfil === 'ERP_COMERCIAL' ? nuevaEmpresa.numeroLicenciaLicores : '',
+                                        permitirFacturarSinStock: perfil === 'ERP_COMERCIAL' ? nuevaEmpresa.permitirFacturarSinStock : false
                                     });
                                 }}
                                 style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
@@ -1562,6 +1585,22 @@ const ConfiguracionEmpresa = () => {
                                             style={{ padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #475569', color: '#fff', fontSize: '0.78rem' }}
                                         />
                                     )}
+                                </div>
+                            )}
+
+                            {nuevaEmpresa.tipoPerfil === 'ERP_COMERCIAL' && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', padding: '8px', background: '#451a03', borderRadius: '6px', border: '1px solid #f59e0b' }}>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.78rem', color: '#fde68a', cursor: 'pointer', fontWeight: 'bold' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={Boolean(nuevaEmpresa.permitirFacturarSinStock)}
+                                            onChange={e => setNuevaEmpresa({ ...nuevaEmpresa, permitirFacturarSinStock: e.target.checked })}
+                                        />
+                                        <span>⚠️ Permitir facturar sin cantidades en stock (Temporal / Inventario en curso)</span>
+                                    </label>
+                                    <small style={{ color: '#fcd34d', fontSize: '0.7rem' }}>
+                                        Permite operar temporalmente con stock en 0 o negativo mientras carga su inventario físico inicial.
+                                    </small>
                                 </div>
                             )}
 

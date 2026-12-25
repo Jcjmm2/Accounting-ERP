@@ -1786,6 +1786,9 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<bool>("PermitirFacturarSinStock")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("PuertoComFiscal")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");

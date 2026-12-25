@@ -248,12 +248,14 @@ namespace Tyted.API.Controllers
                 empresa.HabilitarCashea = true;
                 empresa.HabilitarModuloLicores = false;
                 empresa.NumeroLicenciaLicores = null;
+                empresa.PermitirFacturarSinStock = false;
             }
             else if (string.Equals(empresa.TipoPerfil, "CONTABLE", StringComparison.OrdinalIgnoreCase))
             {
                 empresa.HabilitarCashea = false;
                 empresa.HabilitarModuloLicores = false;
                 empresa.NumeroLicenciaLicores = null;
+                empresa.PermitirFacturarSinStock = false;
             }
             else
             {
@@ -303,7 +305,7 @@ namespace Tyted.API.Controllers
                 return NotFound("La empresa no existe.");
             else
             {
-                await _access.ValidarAccesoYRolAsync(User, empresaExistente.Id, "AdminEmpresa");
+                await _access.ValidarAccesoYRolAsync(User, empresaExistente.Id, "AdminEmpresa", "AdministradorSistema", "SuperAdmin");
                 _context.Entry(empresaExistente).CurrentValues.SetValues(empresa);
             }
 
@@ -394,7 +396,7 @@ namespace Tyted.API.Controllers
             {
                 try
                 {
-                    await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa");
+                    await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "AdministradorSistema", "SuperAdmin");
                     puedeCrear = true;
                     break;
                 }
@@ -447,12 +449,14 @@ namespace Tyted.API.Controllers
             empresa.HabilitarCashea = true;
             empresa.HabilitarModuloLicores = false;
             empresa.NumeroLicenciaLicores = null;
+            empresa.PermitirFacturarSinStock = false;
         }
         else if (string.Equals(empresa.TipoPerfil, "CONTABLE", StringComparison.OrdinalIgnoreCase))
         {
             empresa.HabilitarCashea = false;
             empresa.HabilitarModuloLicores = false;
             empresa.NumeroLicenciaLicores = null;
+            empresa.PermitirFacturarSinStock = false;
         }
         else
         {
