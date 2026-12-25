@@ -1763,6 +1763,9 @@ namespace Tyted.API.Migrations
                     b.Property<bool>("HabilitarCashea")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("HabilitarModuloLicores")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IncluirFechaOperacionXml")
                         .HasColumnType("boolean");
 
@@ -1778,6 +1781,10 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(25)
                         .HasColumnType("character varying(25)")
                         .HasDefaultValue("ABONO_EN_CUENTA");
+
+                    b.Property<string>("NumeroLicenciaLicores")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("PuertoComFiscal")
                         .HasMaxLength(20)
@@ -3483,6 +3490,9 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<decimal?>("CapacidadLitros")
+                        .HasColumnType("decimal(18, 4)");
+
                     b.Property<string>("CategoriaFiscalClinica")
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
@@ -3511,6 +3521,10 @@ namespace Tyted.API.Migrations
                         .HasMaxLength(510)
                         .HasColumnType("character varying(510)");
 
+                    b.Property<string>("DescripcionCorta")
+                        .HasMaxLength(36)
+                        .HasColumnType("character varying(36)");
+
                     b.Property<int>("EmpresaId")
                         .HasColumnType("integer");
 
@@ -3525,6 +3539,9 @@ namespace Tyted.API.Migrations
 
                     b.Property<DateTime?>("FechaVencimiento")
                         .HasColumnType("timestamp without time zone");
+
+                    b.Property<decimal?>("GradosAlcohol")
+                        .HasColumnType("decimal(18, 4)");
 
                     b.Property<int>("IdCategoria")
                         .HasColumnType("integer");
@@ -3541,6 +3558,10 @@ namespace Tyted.API.Migrations
                     b.Property<string>("NaturalezaItem")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
+
+                    b.Property<string>("OrigenEspecie")
+                        .HasMaxLength(15)
+                        .HasColumnType("character varying(15)");
 
                     b.Property<bool>("PermiteDesglose")
                         .HasColumnType("boolean");
@@ -3561,6 +3582,10 @@ namespace Tyted.API.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<string>("UnidadCapacidad")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
                     b.HasKey("CodigoProd");
 
@@ -4622,6 +4647,9 @@ namespace Tyted.API.Migrations
                         .HasColumnType("boolean");
 
                     b.Property<bool>("EsDiferencialCambiario")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("EsDocumentoFiscal")
                         .HasColumnType("boolean");
 
                     b.Property<bool>("EsVentaCashea")

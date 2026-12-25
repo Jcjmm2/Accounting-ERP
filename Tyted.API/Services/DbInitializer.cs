@@ -400,6 +400,14 @@ namespace Tyted.API.Services
                     "UltimaVerificacionUtc" timestamp without time zone NULL
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS "IX_EstacionesCaja_EmpresaId_CodigoEstacion" ON "EstacionesCaja" ("EmpresaId", "CodigoEstacion");
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "HabilitarModuloLicores" boolean NOT NULL DEFAULT FALSE;
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "NumeroLicenciaLicores" character varying(50) NULL;
+                ALTER TABLE "Productos" ADD COLUMN IF NOT EXISTS "DescripcionCorta" character varying(36) NULL;
+                ALTER TABLE "Productos" ADD COLUMN IF NOT EXISTS "CapacidadLitros" numeric(10,4) NULL;
+                ALTER TABLE "Productos" ADD COLUMN IF NOT EXISTS "UnidadCapacidad" character varying(10) NULL;
+                ALTER TABLE "Productos" ADD COLUMN IF NOT EXISTS "GradosAlcohol" numeric(5,2) NULL;
+                ALTER TABLE "Productos" ADD COLUMN IF NOT EXISTS "OrigenEspecie" character varying(15) NULL;
+                ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "EsDocumentoFiscal" boolean NOT NULL DEFAULT TRUE;
                 """;
             context.Database.ExecuteSqlRaw(ddl);
         }

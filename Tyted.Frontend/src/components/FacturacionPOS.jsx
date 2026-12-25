@@ -35,6 +35,7 @@ import {
   construirRefacturacionDesdeNC
 } from '../Utils/posCore';
 import { imprimirFacturaClinica, obtenerYImprimirDocumentoClinico } from '../Utils/impresionClinica';
+import { imprimirTicketNoFiscal80mm, construirLineasNoFiscalHka80 } from '../Utils/ticketNoFiscalPrint';
 import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../Services/Fiscal/FiscalAgentClient';
 import { obtenerEstacionLocal } from '../Services/Fiscal/EstacionLocalStorage';
 import ConfigurarCajaModal from './Fiscal/ConfigurarCajaModal';
@@ -139,6 +140,10 @@ export default function FacturacionPOS() {
 
   // --- Máquina Fiscal (HKA80 / Tyted.FiscalAgent) ---
   const esMaquinaFiscal = String(modoEmision || '').toUpperCase() === 'MAQUINA_FISCAL';
+  const esTicketNoFiscal = String(modoEmision || '').toUpperCase() === 'TICKET_NO_FISCAL';
+  const [modalPostNoFiscal, setModalPostNoFiscal] = useState(null);
+  const [anulandoNoFiscalId, setAnulandoNoFiscalId] = useState(null);
+  const [imprimiendoHkaNoFiscal, setImprimiendoHkaNoFiscal] = useState(false);
   const [estacionLocal, setEstacionLocal] = useState(() => obtenerEstacionLocal(empresaId));
   const agenteLocalActivo = esMaquinaFiscal && estacionLocal?.modoPc === 'CAJA_FISCAL';
   const empresaActivaEfectiva = useMemo(() => (
@@ -402,6 +407,7 @@ export default function FacturacionPOS() {
           unidad: u.nombreUnidad || 'UNIDAD',
           cantidadEquivalente: num(u.cantidadEquivalente) || 1,
           descripcion: p.descripcion,
+          descripcionCorta: p.descripcionCorta || null,
           naturalezaItem: p.naturalezaItem || (p.esServicio ? 'SERVICIO' : 'PRODUCTO'),
           esServicio: Boolean(p.esServicio),
           controlaInventario: Boolean(p.controlaInventario),
@@ -439,6 +445,7 @@ export default function FacturacionPOS() {
         idProductoUnidad: op.idProductoUnidad,
         unidad: op.unidad,
         descripcion: op.descripcion,
+        descripcionCorta: op.descripcionCorta || null,
         cantidad: 1,
         precioMonedaBase: op.precioMonedaBase,
         porcentajeIva: op.porcentajeIva,
@@ -571,6 +578,36 @@ export default function FacturacionPOS() {
       alert('Error cargando historial POS.');
     } finally {
       setCargandoHistorial(false);
+    }
+  };
+
+  const anularTicketNoFiscal = async (v) => {
+    const vid = v.id ?? v.ventaId;
+    if (!vid) return;
+    const motivo = window.prompt(
+      `Anular Ticket No Fiscal ${v.numeroFactura}\nIngrese el motivo de anulación (devolverá el stock y reversará caja/asiento sin emitir NC SENIAT):`,
+      'Anulación de control interno'
+    );
+    if (motivo === null) return;
+    if (!motivo.trim()) { alert('Debe indicar un motivo.'); return; }
+    setAnulandoNoFiscalId(vid);
+    try {
+      const res = await fetch(`${API_URL}/Ventas/anular/${vid}`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ empresaId, motivo: motivo.trim() })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data?.message || `No se pudo anular el ticket (HTTP ${res.status}).`);
+        return;
+      }
+      alert(`✅ ${data?.message || 'Ticket no fiscal anulado.'}`);
+      await abrirHistorialPOS();
+    } catch {
+      alert('Error de conexión al anular ticket no fiscal.');
+    } finally {
+      setAnulandoNoFiscalId(null);
     }
   };
 
@@ -865,7 +902,9 @@ export default function FacturacionPOS() {
           return;
         }
         const ventaCreada = await res.json();
-        const esDigitalVenta = String(ventaCreada?.formatoEmision || modoEmision).toUpperCase() === 'DIGITAL';
+        const esNoFiscalVenta = ventaCreada?.esDocumentoFiscal === false
+          || String(ventaCreada?.formatoEmision || modoEmision).toUpperCase() === 'TICKET_NO_FISCAL';
+        const esDigitalVenta = !esNoFiscalVenta && String(ventaCreada?.formatoEmision || modoEmision).toUpperCase() === 'DIGITAL';
         if (esDigitalVenta) {
           const vId = ventaCreada?.ventaId ?? ventaCreada?.id;
           if (String(ventaCreada?.estadoTimbradoDigital || '').toUpperCase() === 'TIMBRADO' && vId) {
@@ -874,6 +913,40 @@ export default function FacturacionPOS() {
             });
           }
           setModalPostDigital(ventaCreada);
+        } else if (esNoFiscalVenta) {
+          const itemsSnapshot = carrito.map((l) => {
+            const pBase = round2(l.precioMonedaBase);
+            const cant = num(l.cantidad);
+            const pUnitBs = round2(pBase * tasaVal);
+            const subBs = round2(pUnitBs * cant);
+            const pct = num(l.porcentajeIva);
+            const ivaBs = pct > 0 ? round2(subBs * (pct / 100)) : 0;
+            return {
+              ...l,
+              precioUnitarioMonedaBase: pBase,
+              precioUnitarioMonedaExt: pUnitBs,
+              subtotalLineaMonedaExt: subBs,
+              ivaLineaMonedaExt: ivaBs,
+              totalLineaMonedaExt: round2(subBs + ivaBs)
+            };
+          });
+          const vueltoBs = round2(Math.max(0, totalPagadoBase - totalAPagarUSD) * tasaVal);
+          const pagosSnapshot = sinInicialCashea ? [] : asignados;
+          imprimirTicketNoFiscal80mm({
+            venta: ventaCreada,
+            empresa: empresaActivaEfectiva,
+            cliente: clienteSeleccionado,
+            items: itemsSnapshot,
+            pagos: pagosSnapshot,
+            vueltoBs
+          });
+          setModalPostNoFiscal({
+            venta: ventaCreada,
+            cliente: clienteSeleccionado,
+            items: itemsSnapshot,
+            pagos: pagosSnapshot,
+            vueltoBs
+          });
         } else {
           imprimirFacturaClinica([{
             venta: ventaCreada,
@@ -965,9 +1038,22 @@ export default function FacturacionPOS() {
           <div style={{ fontSize: '0.76rem', color: C.mute, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <span>
               Tasa BCV: <b style={{ color: C.ambar }}>{num(tasa).toFixed(4)} Bs./$</b> · Emisión:{' '}
-              <b style={{ color: modoEmision === 'DIGITAL' ? C.verde : C.azul }}>{modoEmision}</b> · Caja:{' '}
+              <b style={{ color: modoEmision === 'DIGITAL' ? C.verde : (esTicketNoFiscal ? '#fbbf24' : C.azul) }}>{modoEmision}</b> · Caja:{' '}
               <b style={{ color: cajaAbierta ? C.verde : C.rojo }}>{cajaAbierta ? 'ABIERTA' : 'CERRADA'}</b>
             </span>
+            {esTicketNoFiscal && (
+              <span style={{
+                background: '#451a03',
+                border: '1px solid #d97706',
+                color: '#fde68a',
+                padding: '2px 9px',
+                borderRadius: '999px',
+                fontSize: '0.72rem',
+                fontWeight: 'bold'
+              }}>
+                🧾 Modo Ticket No Fiscal (Control Interno)
+              </span>
+            )}
             {esMaquinaFiscal && agenteLocalActivo && (
               <span
                 role="button"
@@ -1085,7 +1171,7 @@ export default function FacturacionPOS() {
         }}
       />
 
-      {pendientesFiscalQueue.length > 0 && (
+      {!esTicketNoFiscal && pendientesFiscalQueue.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px' }}>
           {pendientesFiscalQueue.map((item) => (
             <div key={item.idLocal} style={{
@@ -1468,7 +1554,11 @@ export default function FacturacionPOS() {
                         const vid = v.id ?? v.ventaId;
                         const tipoDoc = String(v.tipoDocumento || 'FAC').toUpperCase();
                         const est = String(v.estadoFiscal || 'EMITIDA').toUpperCase();
-                        const esDig = String(v.formatoEmision || '').toUpperCase() === 'DIGITAL';
+                        const esNoFiscalDoc = v.esDocumentoFiscal === false
+                          || String(v.formatoEmision || '').toUpperCase() === 'TICKET_NO_FISCAL'
+                          || est === 'NO_FISCAL'
+                          || est === 'ANULADA_NO_FISCAL';
+                        const esDig = !esNoFiscalDoc && String(v.formatoEmision || '').toUpperCase() === 'DIGITAL';
                         const estDig = String(v.estadoTimbradoDigital || (esDig ? 'PENDIENTE' : 'NO_APLICA')).toUpperCase();
                         const badgeDig = badgeEstadoDigital(estDig);
                         const timbradaDig = !esDig || estDig === 'TIMBRADO';
@@ -1488,14 +1578,23 @@ export default function FacturacionPOS() {
                                 <div style={{ fontSize: '0.66rem', color: estDig === 'RECHAZADO' ? C.rojo : C.ambar }}>{v.mensajeTimbradoDigital}</div>
                               )}
                             </td>
-                            <td style={{ padding: '6px' }}>{v.numeroControl || (esDig ? 'PENDIENTE' : 'DIGITAL')}</td>
+                            <td style={{ padding: '6px' }}>{v.numeroControl || (esNoFiscalDoc ? 'NO FISCAL' : (String(v.formatoEmision || '').toUpperCase() === 'MAQUINA_FISCAL' ? 'MAQ. FISCAL' : (esDig ? 'PENDIENTE' : 'DIGITAL')))}</td>
                             <td style={{ padding: '6px' }}>
                               {v.cliente?.nombre}
                               {v.estadoCorreoDigital && <div style={{ fontSize: '0.65rem', color: C.azul }}>✉️ {v.estadoCorreoDigital}</div>}
                             </td>
                             <td style={{ padding: '6px', textAlign: 'right' }}>{fmtBs(v.totalMonedaExt)} Bs.</td>
                             <td style={{ padding: '6px', textAlign: 'center', display: 'flex', gap: '4px', justifyContent: 'center' }}>
-                              {timbradaDig ? (
+                              {esNoFiscalDoc ? (
+                                <button
+                                  type="button"
+                                  onClick={() => imprimirTicketNoFiscal80mm({ venta: v, empresa: empresaActivaEfectiva, cliente: v.cliente, items: v.detalles, pagos: v.pagos })}
+                                  style={{ ...bEstilo(C.ambar), padding: '3px 7px', fontSize: '0.72rem' }}
+                                  title="Reimprimir Ticket No Fiscal (80 mm)"
+                                >
+                                  🖨️ Reimprimir
+                                </button>
+                              ) : timbradaDig ? (
                                 <button type="button" onClick={() => obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: vid, tipo: 'factura', forzarResumen: false }).catch((e) => alert(e.message))} style={{ ...bEstilo(C.azul), padding: '3px 7px', fontSize: '0.72rem' }} title={esDig ? 'PDF oficial TFHKA' : 'Imprimir'}>
                                   {esDig ? '📄 PDF' : '🖨️'}
                                 </button>
@@ -1522,12 +1621,24 @@ export default function FacturacionPOS() {
                                   <button type="button" onClick={() => rastrearCorreoDigital({ API_URL, headers, empresaId, ventaId: vid }).then((r) => alert(`🔎 ${r.estadoCorreo}: ${r.mensaje || ''}`)).catch((e) => alert(e.message))} style={{ ...bEstilo('#475569'), color: '#fff', padding: '3px 6px', fontSize: '0.72rem' }}>🔎</button>
                                 </>
                               )}
-                              {tipoDoc === 'FAC' && !v.isAnulada && est !== 'ANULADA_FISICA' && (
-                                <>
-                                  {est !== 'ANULADA_NC' && <button type="button" onClick={() => setModalNotaAjuste({ modo: 'NC', venta: v })} style={{ ...bEstilo(C.ambar), padding: '3px 7px', fontSize: '0.72rem' }}>➖ NC</button>}
-                                  <button type="button" onClick={() => setModalNotaAjuste({ modo: 'ND', venta: v })} style={{ ...bEstilo('#38bdf8'), padding: '3px 7px', fontSize: '0.72rem' }}>➕ ND</button>
-                                  {est !== 'ANULADA_NC' && <button type="button" onClick={() => setModalNotaAjuste({ modo: 'ANULAR_FISICA', venta: v })} style={{ ...bEstilo(C.rojo), padding: '3px 7px', fontSize: '0.72rem' }}>🚫</button>}
-                                </>
+                              {tipoDoc === 'FAC' && !v.isAnulada && (esNoFiscalDoc ? est !== 'ANULADA_NO_FISCAL' : est !== 'ANULADA_FISICA') && (
+                                esNoFiscalDoc ? (
+                                  <button
+                                    type="button"
+                                    disabled={anulandoNoFiscalId === vid}
+                                    onClick={() => anularTicketNoFiscal(v)}
+                                    style={{ ...bEstilo(C.rojo), padding: '3px 7px', fontSize: '0.72rem' }}
+                                    title="Anular Ticket No Fiscal directamente (devuelve inventario y reversa caja)"
+                                  >
+                                    {anulandoNoFiscalId === vid ? '⏳' : '🚫 Anular Ticket No Fiscal'}
+                                  </button>
+                                ) : (
+                                  <>
+                                    {est !== 'ANULADA_NC' && <button type="button" onClick={() => setModalNotaAjuste({ modo: 'NC', venta: v })} style={{ ...bEstilo(C.ambar), padding: '3px 7px', fontSize: '0.72rem' }}>➖ NC</button>}
+                                    <button type="button" onClick={() => setModalNotaAjuste({ modo: 'ND', venta: v })} style={{ ...bEstilo('#38bdf8'), padding: '3px 7px', fontSize: '0.72rem' }}>➕ ND</button>
+                                    {est !== 'ANULADA_NC' && <button type="button" onClick={() => setModalNotaAjuste({ modo: 'ANULAR_FISICA', venta: v })} style={{ ...bEstilo(C.rojo), padding: '3px 7px', fontSize: '0.72rem' }}>🚫</button>}
+                                  </>
+                                )
                               )}
                             </td>
                           </tr>
@@ -1591,6 +1702,74 @@ export default function FacturacionPOS() {
             await abrirHistorialPOS();
           }}
         />
+      )}
+
+      {modalPostNoFiscal && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 230 }}>
+          <div style={{ background: C.panel, border: '1px solid #d97706', borderRadius: '12px', padding: '20px', width: '480px', maxWidth: '95vw' }}>
+            <h3 style={{ margin: '0 0 8px 0', color: '#fbbf24' }}>
+              🧾 Ticket No Fiscal Registrado · {modalPostNoFiscal.venta?.numeroFactura}
+            </h3>
+            <div style={{ fontSize: '0.82rem', color: C.mute, marginBottom: '10px', lineHeight: 1.5 }}>
+              <div>Cliente: <b style={{ color: C.text }}>{modalPostNoFiscal.cliente?.nombre || 'CONSUMIDOR FINAL'}</b></div>
+              <div>
+                Total: <b style={{ color: C.verde }}>{fmtBs(modalPostNoFiscal.venta?.totalAPagarMonedaExt || modalPostNoFiscal.venta?.totalMonedaExt)} Bs.</b>
+                {' '}· Ref. USD: <b>${num(modalPostNoFiscal.venta?.totalAPagarMonedaBase || modalPostNoFiscal.venta?.totalMonedaBase).toFixed(2)}</b>
+              </div>
+              {num(modalPostNoFiscal.vueltoBs) > 0.01 && (
+                <div>Vuelto entregado: <b style={{ color: C.ambar }}>{fmtBs(modalPostNoFiscal.vueltoBs)} Bs.</b></div>
+              )}
+              <div style={{ fontSize: '0.74rem', color: '#fde68a', marginTop: '4px' }}>
+                Control interno: descontó inventario y registró caja/contabilidad sin afectar el Libro de Ventas SENIAT.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => imprimirTicketNoFiscal80mm({
+                  venta: modalPostNoFiscal.venta,
+                  empresa: empresaActivaEfectiva,
+                  cliente: modalPostNoFiscal.cliente,
+                  items: modalPostNoFiscal.items,
+                  pagos: modalPostNoFiscal.pagos,
+                  vueltoBs: modalPostNoFiscal.vueltoBs
+                })}
+                style={{ ...bEstilo(C.ambar), flex: 1 }}
+              >
+                🖨️ Reimprimir 80 mm
+              </button>
+              {estacionLocal?.modoPc === 'CAJA_FISCAL' && (
+                <button
+                  type="button"
+                  disabled={imprimiendoHkaNoFiscal}
+                  onClick={async () => {
+                    setImprimiendoHkaNoFiscal(true);
+                    try {
+                      const lineas = construirLineasNoFiscalHka80({
+                        venta: modalPostNoFiscal.venta,
+                        empresa: empresaActivaEfectiva,
+                        cliente: modalPostNoFiscal.cliente,
+                        items: modalPostNoFiscal.items,
+                        pagos: modalPostNoFiscal.pagos,
+                        vueltoBs: modalPostNoFiscal.vueltoBs
+                      });
+                      await FiscalAgentClient.imprimirNoFiscal(lineas, cfgAgenteDesdeEmpresa(empresaActivaEfectiva, estacionLocal));
+                      alert('✅ Ticket no fiscal impreso en rollo HKA80.');
+                    } catch (e) {
+                      alert(`❌ Error al imprimir en HKA80: ${e?.message || 'No se pudo conectar con Tyted.FiscalAgent'}`);
+                    } finally {
+                      setImprimiendoHkaNoFiscal(false);
+                    }
+                  }}
+                  style={{ ...bEstilo('#0284c7'), color: '#fff', flex: 1 }}
+                >
+                  {imprimiendoHkaNoFiscal ? '⏳ Imprimiendo…' : '🧾 Imprimir en rollo HKA80 (No Fiscal)'}
+                </button>
+              )}
+              <button type="button" onClick={() => setModalPostNoFiscal(null)} style={{ ...bEstilo('#475569'), color: '#fff' }}>Cerrar</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {modalPostDigital && (

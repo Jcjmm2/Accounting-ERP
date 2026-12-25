@@ -197,9 +197,12 @@ namespace Tyted.API.Models
 
         public bool EsDiferencialCambiario { get; set; } = false;
 
-        /// <summary>EMITIDA | ANULADA_FISICA | ANULADA_NC</summary>
+        /// <summary>EMITIDA | ANULADA_FISICA | ANULADA_NC | NO_FISCAL | ANULADA_NO_FISCAL</summary>
         [Required, StringLength(20)]
         public string EstadoFiscal { get; set; } = "EMITIDA";
+
+        /// <summary>False para ventas emitidas en modo TICKET_NO_FISCAL (control interno sin Libro de Ventas SENIAT).</summary>
+        public bool EsDocumentoFiscal { get; set; } = true;
 
         public bool ConfirmacionRetencionFisica { get; set; } = false;
 

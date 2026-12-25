@@ -15,6 +15,32 @@ namespace Tyted.API.Services
         public Task<string> GenerarSiguienteNumeroVenta(int empresaId, string? origen = null)
             => GenerarSiguienteNumeroDocumento(empresaId, "FAC", origen);
 
+        public async Task<string> GenerarSiguienteNumeroNoFiscal(int empresaId)
+        {
+            var numeros = await _context.Ventas
+                .AsNoTracking()
+                .Where(v => v.EmpresaId == empresaId
+                    && (!v.EsDocumentoFiscal
+                        || v.FormatoEmision == "TICKET_NO_FISCAL"
+                        || v.NumeroFactura.StartsWith("NF-")))
+                .Select(v => v.NumeroFactura)
+                .ToListAsync();
+
+            var ultimo = numeros
+                .Select(n =>
+                {
+                    if (string.IsNullOrWhiteSpace(n)) return 0;
+                    var s = n.Trim();
+                    if (s.StartsWith("NF-", StringComparison.OrdinalIgnoreCase))
+                        s = s[3..];
+                    return int.TryParse(s, out var val) ? val : 0;
+                })
+                .DefaultIfEmpty(0)
+                .Max();
+
+            return $"NF-{(ultimo + 1):D8}";
+        }
+
         public async Task<string> GenerarSiguienteNumeroDocumento(
             int empresaId,
             string tipoDocumento = "FAC",
@@ -26,6 +52,8 @@ namespace Tyted.API.Services
 
             var query = _context.Ventas
                 .Where(v => v.EmpresaId == empresaId
+                    && v.EsDocumentoFiscal
+                    && v.FormatoEmision != "TICKET_NO_FISCAL"
                     && (v.TipoDocumento == tipoNorm
                         || (tipoNorm == "FAC" && (v.TipoDocumento == null || v.TipoDocumento == ""))));
 

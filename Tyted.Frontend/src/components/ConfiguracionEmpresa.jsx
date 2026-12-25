@@ -101,6 +101,8 @@ const ConfiguracionEmpresa = () => {
         tipoPerfil: 'CONTABLE',
         formatoEmision: 'FORMA_LIBRE',
         habilitarCashea: false,
+        habilitarModuloLicores: false,
+        numeroLicenciaLicores: '',
         momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
         incluirFechaOperacionXml: false,
         urlAgenteFiscal: 'http://localhost:5180',
@@ -124,6 +126,8 @@ const ConfiguracionEmpresa = () => {
         tipoPerfil: 'CONTABLE',
         formatoEmision: 'FORMA_LIBRE',
         habilitarCashea: false,
+        habilitarModuloLicores: false,
+        numeroLicenciaLicores: '',
         momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
         incluirFechaOperacionXml: false,
         urlAgenteFiscal: 'http://localhost:5180',
@@ -209,6 +213,10 @@ const ConfiguracionEmpresa = () => {
                 habilitarCashea: String(empresaActiva.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA'
                     ? true
                     : Boolean(empresaActiva.habilitarCashea),
+                habilitarModuloLicores: String(empresaActiva.tipoPerfil || '').toUpperCase() === 'ERP_COMERCIAL'
+                    ? Boolean(empresaActiva.habilitarModuloLicores)
+                    : false,
+                numeroLicenciaLicores: empresaActiva.numeroLicenciaLicores || '',
                 momentoRetencionIslrDefecto: empresaActiva.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA',
                 incluirFechaOperacionXml: Boolean(empresaActiva.incluirFechaOperacionXml),
                 urlAgenteFiscal: empresaActiva.urlAgenteFiscal || 'http://localhost:5180',
@@ -1087,7 +1095,9 @@ const ConfiguracionEmpresa = () => {
                                 setEmpresaEdit({
                                     ...empresaEdit,
                                     tipoPerfil: perfil,
-                                    habilitarCashea: perfil === 'ERP_CLINICA' ? true : (perfil === 'CONTABLE' ? false : empresaEdit.habilitarCashea)
+                                    habilitarCashea: perfil === 'ERP_CLINICA' ? true : (perfil === 'CONTABLE' ? false : empresaEdit.habilitarCashea),
+                                    habilitarModuloLicores: perfil === 'ERP_COMERCIAL' ? empresaEdit.habilitarModuloLicores : false,
+                                    numeroLicenciaLicores: perfil === 'ERP_COMERCIAL' ? empresaEdit.numeroLicenciaLicores : ''
                                 });
                             }}
                             style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
@@ -1111,6 +1121,32 @@ const ConfiguracionEmpresa = () => {
                             </label>
                         )}
 
+                        {empresaEdit.tipoPerfil === 'ERP_COMERCIAL' && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px', padding: '10px', background: '#0f172a', borderRadius: '6px', border: '1px solid #d97706' }}>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.8rem', color: '#fde68a', cursor: 'pointer', fontWeight: 'bold' }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(empresaEdit.habilitarModuloLicores)}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, habilitarModuloLicores: e.target.checked })}
+                                    />
+                                    <span>🍾 Módulo Especializado de Licores / Bodegón</span>
+                                </label>
+                                {empresaEdit.habilitarModuloLicores && (
+                                    <div>
+                                        <label style={{ fontSize: '0.74rem', color: '#fcd34d' }}>N° Licencia de Expendio de Licores:</label>
+                                        <input
+                                            type="text"
+                                            maxLength={50}
+                                            placeholder="Ej. LIC-EXP-2026-0045"
+                                            value={empresaEdit.numeroLicenciaLicores || ''}
+                                            onChange={e => setEmpresaEdit({ ...empresaEdit, numeroLicenciaLicores: e.target.value })}
+                                            style={{ width: '100%', padding: '7px', borderRadius: '6px', background: '#1e293b', border: '1px solid #475569', color: '#fff', fontSize: '0.82rem', marginTop: '3px', boxSizing: 'border-box' }}
+                                        />
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
                         <label style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '6px' }}>Formato de Emisión Fiscal:</label>
                         <select
                             value={empresaEdit.formatoEmision || 'FORMA_LIBRE'}
@@ -1120,7 +1156,15 @@ const ConfiguracionEmpresa = () => {
                             <option value="FORMA_LIBRE">🧾 Forma Libre Preimpresa (Art. 33 PA 0071)</option>
                             <option value="DIGITAL">💻 Facturación Digital / Imprenta Digital</option>
                             <option value="MAQUINA_FISCAL">🖨️ Máquina Fiscal (Corte X / Corte Z)</option>
+                            {empresaEdit.tipoPerfil === 'ERP_COMERCIAL' && (
+                                <option value="TICKET_NO_FISCAL">🧾 Ticket No Fiscal (Control Interno / Sin Libro de Ventas)</option>
+                            )}
                         </select>
+                        {empresaEdit.formatoEmision === 'TICKET_NO_FISCAL' && (
+                            <div style={{ fontSize: '0.74rem', color: '#fde68a', background: '#451a03', border: '1px solid #d97706', borderRadius: '6px', padding: '7px 10px', marginTop: '2px' }}>
+                                ⚠️ Las ventas descuentan inventario y cuadran caja, pero <b>NO</b> se emiten en la impresora fiscal ni se incluyen en el Libro de Ventas SENIAT. (Sus parámetros guardados de HKA80 se conservan intactos si decide activar Máquina Fiscal más adelante).
+                            </div>
+                        )}
 
                         {/* --- CLASIFICACIÓN FISCAL SENIAT --- */}
                         <label style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '6px' }}>Calificación Fiscal SENIAT:</label>
@@ -1475,7 +1519,9 @@ const ConfiguracionEmpresa = () => {
                                     setNuevaEmpresa({
                                         ...nuevaEmpresa,
                                         tipoPerfil: perfil,
-                                        habilitarCashea: perfil === 'ERP_CLINICA' ? true : (perfil === 'CONTABLE' ? false : nuevaEmpresa.habilitarCashea)
+                                        habilitarCashea: perfil === 'ERP_CLINICA' ? true : (perfil === 'CONTABLE' ? false : nuevaEmpresa.habilitarCashea),
+                                        habilitarModuloLicores: perfil === 'ERP_COMERCIAL' ? nuevaEmpresa.habilitarModuloLicores : false,
+                                        numeroLicenciaLicores: perfil === 'ERP_COMERCIAL' ? nuevaEmpresa.numeroLicenciaLicores : ''
                                     });
                                 }}
                                 style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #38bdf8', color: '#fff' }}
@@ -1496,6 +1542,29 @@ const ConfiguracionEmpresa = () => {
                                 </label>
                             )}
 
+                            {nuevaEmpresa.tipoPerfil === 'ERP_COMERCIAL' && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', padding: '8px', background: '#0f172a', borderRadius: '6px', border: '1px solid #d97706' }}>
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.78rem', color: '#fde68a', cursor: 'pointer' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={Boolean(nuevaEmpresa.habilitarModuloLicores)}
+                                            onChange={e => setNuevaEmpresa({ ...nuevaEmpresa, habilitarModuloLicores: e.target.checked })}
+                                        />
+                                        <span>🍾 Habilitar Módulo de Licores / Bodegón</span>
+                                    </label>
+                                    {nuevaEmpresa.habilitarModuloLicores && (
+                                        <input
+                                            type="text"
+                                            maxLength={50}
+                                            placeholder="N° Licencia Licores (opcional)"
+                                            value={nuevaEmpresa.numeroLicenciaLicores || ''}
+                                            onChange={e => setNuevaEmpresa({ ...nuevaEmpresa, numeroLicenciaLicores: e.target.value })}
+                                            style={{ padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #475569', color: '#fff', fontSize: '0.78rem' }}
+                                        />
+                                    )}
+                                </div>
+                            )}
+
                             <label style={{ fontSize: '0.8rem', color: '#38bdf8' }}>Formato de Emisión Fiscal:</label>
                             <select
                                 value={nuevaEmpresa.formatoEmision || 'FORMA_LIBRE'}
@@ -1505,6 +1574,9 @@ const ConfiguracionEmpresa = () => {
                                 <option value="FORMA_LIBRE">🧾 Forma Libre Preimpresa</option>
                                 <option value="DIGITAL">💻 Facturación Digital</option>
                                 <option value="MAQUINA_FISCAL">🖨️ Máquina Fiscal</option>
+                                {nuevaEmpresa.tipoPerfil === 'ERP_COMERCIAL' && (
+                                    <option value="TICKET_NO_FISCAL">🧾 Ticket No Fiscal (Control Interno / Sin Libro de Ventas)</option>
+                                )}
                             </select>
 
                             <button type="submit" style={{ padding: '8px', background: '#059669', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>

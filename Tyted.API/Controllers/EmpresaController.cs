@@ -19,7 +19,7 @@ namespace Tyted.API.Controllers
         // poder sumar perfiles futuros sin migración; esta lista es la única
         // fuente de verdad para validar el valor que llega del frontend.
         private static readonly string[] PerfilesValidos = { "CONTABLE", "ERP_CLINICA", "ERP_COMERCIAL" };
-        private static readonly string[] FormatosEmisionValidos = { "FORMA_LIBRE", "DIGITAL", "MAQUINA_FISCAL" };
+        private static readonly string[] FormatosEmisionValidos = { "FORMA_LIBRE", "DIGITAL", "MAQUINA_FISCAL", "TICKET_NO_FISCAL" };
         private static readonly string[] MomentosRetencionIslrValidos = { "ABONO_EN_CUENTA", "AL_PAGAR" };
 
         public EmpresaController(TytedContext context, EmpresaAccessService access)
@@ -222,6 +222,8 @@ namespace Tyted.API.Controllers
             if (!string.IsNullOrWhiteSpace(empresa.FormatoEmision))
             {
                 empresa.FormatoEmision = empresa.FormatoEmision.Trim().ToUpperInvariant();
+                if (empresa.FormatoEmision == "IMPRENTA_DIGITAL")
+                    empresa.FormatoEmision = "DIGITAL";
                 if (!EsFormatoEmisionValido(empresa.FormatoEmision))
                     return BadRequest($"Formato de emisión inválido. Use: {string.Join(", ", FormatosEmisionValidos)}.");
             }
@@ -242,9 +244,23 @@ namespace Tyted.API.Controllers
             }
 
             if (string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+            {
                 empresa.HabilitarCashea = true;
+                empresa.HabilitarModuloLicores = false;
+                empresa.NumeroLicenciaLicores = null;
+            }
             else if (string.Equals(empresa.TipoPerfil, "CONTABLE", StringComparison.OrdinalIgnoreCase))
+            {
                 empresa.HabilitarCashea = false;
+                empresa.HabilitarModuloLicores = false;
+                empresa.NumeroLicenciaLicores = null;
+            }
+            else
+            {
+                empresa.NumeroLicenciaLicores = string.IsNullOrWhiteSpace(empresa.NumeroLicenciaLicores)
+                    ? null
+                    : empresa.NumeroLicenciaLicores.Trim();
+            }
 
             empresa.UrlAgenteFiscal = string.IsNullOrWhiteSpace(empresa.UrlAgenteFiscal)
                 ? "http://localhost:5180"
@@ -409,6 +425,8 @@ namespace Tyted.API.Controllers
         else
         {
             empresa.FormatoEmision = empresa.FormatoEmision.Trim().ToUpperInvariant();
+            if (empresa.FormatoEmision == "IMPRENTA_DIGITAL")
+                empresa.FormatoEmision = "DIGITAL";
             if (!EsFormatoEmisionValido(empresa.FormatoEmision))
                 return BadRequest($"Formato de emisión inválido. Use: {string.Join(", ", FormatosEmisionValidos)}.");
         }
@@ -425,9 +443,23 @@ namespace Tyted.API.Controllers
         }
 
         if (string.Equals(empresa.TipoPerfil, "ERP_CLINICA", StringComparison.OrdinalIgnoreCase))
+        {
             empresa.HabilitarCashea = true;
+            empresa.HabilitarModuloLicores = false;
+            empresa.NumeroLicenciaLicores = null;
+        }
         else if (string.Equals(empresa.TipoPerfil, "CONTABLE", StringComparison.OrdinalIgnoreCase))
+        {
             empresa.HabilitarCashea = false;
+            empresa.HabilitarModuloLicores = false;
+            empresa.NumeroLicenciaLicores = null;
+        }
+        else
+        {
+            empresa.NumeroLicenciaLicores = string.IsNullOrWhiteSpace(empresa.NumeroLicenciaLicores)
+                ? null
+                : empresa.NumeroLicenciaLicores.Trim();
+        }
 
         // Opcional: Validar si ya existe un RIF igual
         var existeRif = await _context.Empresa.AnyAsync(e => e.RIF == empresa.RIF);

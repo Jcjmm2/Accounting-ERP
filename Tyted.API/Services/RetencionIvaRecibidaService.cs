@@ -67,6 +67,9 @@ namespace Tyted.API.Services
                 .Where(v => v.EmpresaId == empresaId
                     && v.ClienteId == clienteId
                     && !v.IsAnulada
+                    && v.EsDocumentoFiscal
+                    && v.EstadoFiscal != "NO_FISCAL"
+                    && v.FormatoEmision != "TICKET_NO_FISCAL"
                     && (v.TipoDocumento == "FAC" || string.IsNullOrEmpty(v.TipoDocumento))
                     && v.EstadoFiscal != "ANULADA_NC")
                 .OrderByDescending(v => v.FechaVenta)

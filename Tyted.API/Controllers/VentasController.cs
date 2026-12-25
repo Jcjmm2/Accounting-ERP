@@ -795,7 +795,11 @@ namespace Tyted.API.Controllers
             await _access.ValidarAccesoYRolAsync(User, venta.EmpresaId, "AdminEmpresa", "Contador", "FacturacionCaja");
             await _access.ValidarPeriodoAbiertoAsync(venta.EmpresaId, venta.FechaVenta);
 
-            if (dto == null || !dto.ConfirmacionDocumentoNoEntregado)
+            var esTicketNoFiscal = !venta.EsDocumentoFiscal
+                || string.Equals(venta.FormatoEmision, "TICKET_NO_FISCAL", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(venta.EstadoFiscal, "NO_FISCAL", StringComparison.OrdinalIgnoreCase);
+
+            if (!esTicketNoFiscal && (dto == null || !dto.ConfirmacionDocumentoNoEntregado))
             {
                 return BadRequest(new
                 {
@@ -805,12 +809,25 @@ namespace Tyted.API.Controllers
 
             try
             {
-                var supervisor = await SupervisorAuthHelper.ValidarAutorizacionSupervisorAsync(
+                string? supervisor = null;
+                if (esTicketNoFiscal)
+                {
+                    supervisor = ObtenerUsuarioAutenticado();
+                    await _ventaService.AnularVentaAsync(
+                        id,
+                        await ObtenerUsuarioIdAsync(),
+                        false,
+                        supervisor,
+                        string.IsNullOrWhiteSpace(dto?.Motivo) ? "Anulación de Ticket No Fiscal" : dto!.Motivo);
+                    return Ok(new { message = "Ticket No Fiscal anulado, inventario devuelto y caja/asiento revertidos con éxito." });
+                }
+
+                supervisor = await SupervisorAuthHelper.ValidarAutorizacionSupervisorAsync(
                     _context,
                     _access,
                     venta.EmpresaId,
                     User,
-                    dto.ClaveSupervisor,
+                    dto!.ClaveSupervisor,
                     dto.UsernameSupervisor,
                     "Se requiere autorización de supervisor (AdminEmpresa o AdministradorSistema) para anular físicamente una factura sin Nota de Crédito.");
 

@@ -79,6 +79,9 @@ namespace Tyted.API.Controllers
             var ventasDia = await _context.Ventas
                 .Where(v => v.EmpresaId == dto.EmpresaId
                     && !v.IsAnulada
+                    && v.EsDocumentoFiscal
+                    && v.EstadoFiscal != "NO_FISCAL"
+                    && v.FormatoEmision != "TICKET_NO_FISCAL"
                     && v.FechaVenta >= fechaDia
                     && v.FechaVenta < finDia
                     && (v.SerialMaquinaFiscal == serialNorm || v.FormatoEmision == "MAQUINA_FISCAL"))
