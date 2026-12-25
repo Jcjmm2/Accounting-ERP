@@ -3,9 +3,10 @@ import {
   DEFAULT_CONFIG_ETIQUETAS,
   FORMATO_ETIQUETA_OPCIONES,
   calcularPreciosEtiqueta,
+  construirPieEtiqueta,
   expandirItemsEtiquetas,
   extraerLista,
-  fmtVe,
+  formatearTextoMoneda,
   generarSvgCodigoBarras,
   imprimirEtiquetasProductos,
   descargarPdfEtiquetasProductos
@@ -237,12 +238,6 @@ export default function ModalEtiquetasProductos({
   const inputSt = { background: '#1e293b', color: '#f8fafc', border: '1px solid #475569', borderRadius: '6px', padding: '6px 9px', fontSize: '0.82rem', width: '100%', boxSizing: 'border-box' };
   const lblSt = { display: 'block', fontSize: '0.73rem', fontWeight: 'bold', color: '#94a3b8', marginBottom: '4px' };
 
-  const formatearPrecioPreview = (p) => {
-    if (config.moneda === 'SOLO_USD') return { main: `$ ${fmtVe(p.usdMostrar)}`, sec: '' };
-    if (config.moneda === 'SOLO_BS') return { main: `Bs. ${fmtVe(p.bsMostrar)}`, sec: '' };
-    return { main: `Bs. ${fmtVe(p.bsMostrar)}`, sec: `Ref. $ ${fmtVe(p.usdMostrar)}` };
-  };
-
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1150, padding: '14px' }}>
       <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '12px', width: '100%', maxWidth: '1160px', maxHeight: '94vh', display: 'flex', flexDirection: 'column', color: '#e2e8f0', overflow: 'hidden' }}>
@@ -351,8 +346,9 @@ export default function ModalEtiquetasProductos({
                     style={inputSt}
                   >
                     <option value="BS_Y_USD">Bs. + Ref. USD</option>
-                    <option value="SOLO_BS">Solo Bs.</option>
-                    <option value="SOLO_USD">Solo USD</option>
+                    <option value="SOLO_BS">Solo Bolívares (Bs.)</option>
+                    <option value="SOLO_REF">Solo Moneda de Referencia (Ref. $)</option>
+                    <option value="SOLO_USD">Solo Dólares (USD $)</option>
                   </select>
                 </div>
                 <div>
@@ -447,14 +443,14 @@ export default function ModalEtiquetasProductos({
                     (() => {
                       const p = previewEtiqueta.precios[0];
                       if (!p) return <div style={{ color: '#b91c1c', fontSize: '0.8rem', fontWeight: 'bold' }}>Sin precio configurado</div>;
-                      const m = formatearPrecioPreview(p);
+                      const m = formatearTextoMoneda(p, config.moneda);
                       return (
                         <div style={{ textAlign: 'center', margin: '4px 0' }}>
                           {config.modoPrecio === 'VARIOS_PRECIOS' && (
                             <div style={{ fontSize: '0.7rem', fontWeight: 'bold', color: '#475569', textTransform: 'uppercase' }}>{p.alias}</div>
                           )}
-                          <div style={{ fontSize: '1.45rem', fontWeight: '900', lineHeight: 1.1 }}>{m.main}</div>
-                          {m.sec && <div style={{ fontSize: '0.82rem', fontWeight: '700', color: '#1e293b' }}>{m.sec}</div>}
+                          <div style={{ fontSize: '1.45rem', fontWeight: '900', lineHeight: 1.1 }}>{m.principal}</div>
+                          {m.secundario && <div style={{ fontSize: '0.82rem', fontWeight: '700', color: '#1e293b' }}>{m.secundario}</div>}
                         </div>
                       );
                     })()
@@ -462,12 +458,12 @@ export default function ModalEtiquetasProductos({
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', margin: '2px 0' }}>
                       <tbody>
                         {previewEtiqueta.precios.map((p) => {
-                          const m = formatearPrecioPreview(p);
+                          const m = formatearTextoMoneda(p, config.moneda);
                           return (
                             <tr key={p.key} style={{ borderBottom: '1px dotted #e2e8f0' }}>
                               <td style={{ fontWeight: 'bold', padding: '2px 0' }}>{p.alias}</td>
-                              <td style={{ textAlign: 'right', fontWeight: '900', padding: '2px 4px' }}>{m.main}</td>
-                              {m.sec && <td style={{ textAlign: 'right', color: '#334155', fontSize: '0.74rem' }}>{m.sec}</td>}
+                              <td style={{ textAlign: 'right', fontWeight: '900', padding: '2px 4px' }}>{m.principal}</td>
+                              {m.secundario && <td style={{ textAlign: 'right', color: '#334155', fontSize: '0.74rem' }}>{m.secundario}</td>}
                             </tr>
                           );
                         })}
@@ -485,8 +481,7 @@ export default function ModalEtiquetasProductos({
                   )}
 
                   <div style={{ fontSize: '0.66rem', color: '#475569', borderTop: '1px dotted #cbd5e1', paddingTop: '3px' }}>
-                    {previewEtiqueta.etiquetaFiscal}
-                    {config.mostrarTasaYFecha ? ` · BCV ${fmtVe(tasaEfectiva, 2)} · ${new Date().toLocaleDateString('es-VE')}` : ''}
+                    {construirPieEtiqueta(previewEtiqueta.etiquetaFiscal, config, tasaEfectiva, new Date().toLocaleDateString('es-VE'))}
                   </div>
                 </div>
               )}
