@@ -43,9 +43,10 @@ namespace Tyted.API.Models
 
         /// <summary>
         /// Formato de emisión fiscal de la empresa:
-        ///   "FORMA_LIBRE"    -> Facturación en forma libre preimpresa (Art. 33 PA 0071)
-        ///   "DIGITAL"        -> Facturación digital / imprenta digital
-        ///   "MAQUINA_FISCAL" -> Máquina fiscal (habilita Corte X / Corte Z en caja)
+        ///   "FORMA_LIBRE"      -> Facturación en forma libre preimpresa (Art. 33 PA 0071)
+        ///   "DIGITAL"          -> Facturación digital / imprenta digital
+        ///   "MAQUINA_FISCAL"   -> Máquina fiscal (habilita Corte X / Corte Z en caja)
+        ///   "TICKET_NO_FISCAL" -> Ticket no fiscal de control interno (sin Libro de Ventas)
         /// </summary>
         [Required, StringLength(30)]
         public string FormatoEmision { get; set; } = "FORMA_LIBRE";
@@ -58,6 +59,9 @@ namespace Tyted.API.Models
 
         [StringLength(50)]
         public string? NumeroLicenciaLicores { get; set; }
+
+        /// <summary>Permite facturar temporalmente sin stock disponible mientras se levanta inventario físico (solo ERP_COMERCIAL).</summary>
+        public bool PermitirFacturarSinStock { get; set; } = false;
 
         // --- CLASIFICACIÓN FISCAL SENIAT ---
         // Porcentaje de retención de IVA que la empresa aplica como Agente de

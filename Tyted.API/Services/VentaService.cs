@@ -54,6 +54,8 @@ namespace Tyted.API.Services
                     .AsNoTracking()
                     .FirstOrDefaultAsync(e => e.Id == venta.EmpresaId);
                 var esEmpresaClinica = string.Equals(empresa?.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase);
+                var permitirSinStock = (empresa?.PermitirFacturarSinStock ?? false)
+                    && string.Equals(empresa?.TipoPerfil?.Trim(), "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase);
 
                 var formatoInicial = !string.IsNullOrWhiteSpace(venta.FormatoEmision)
                     ? venta.FormatoEmision.Trim().ToUpperInvariant()
@@ -212,12 +214,13 @@ namespace Tyted.API.Services
                     // Las líneas no inventariables no descuentan stock ni generan kardex.
                     if (producto.ControlaInventario)
                     {
-                        if (producto.StockActual < cantidadRealARestar)
+                        if (!permitirSinStock && producto.StockActual < cantidadRealARestar)
                             throw new InvalidOperationException($"Stock insuficiente para {producto.Descripcion}. Disponible: {producto.StockActual} (Requerido: {cantidadRealARestar})");
 
                         producto.StockActual -= cantidadRealARestar;
 
-                        // Descuento FEFO si el medicamento tiene lotes registrados
+                        // Descuento FEFO si tiene lotes registrados. Con PermitirFacturarSinStock activo,
+                        // consume los lotes disponibles sin lanzar error si no alcanzan y registra el resto sin lote.
                         int? lotePrincipalId = null;
                         string? lotePrincipalNum = null;
                         var lotes = await _context.ProductoLotes
@@ -248,14 +251,18 @@ namespace Tyted.API.Services
                             detalle.NumeroLote = lotePrincipalNum;
                         }
 
+                        var costoUnitarioSalida = producto.CostoUnitarioBase > 0m ? producto.CostoUnitarioBase : 0m;
+                        if (detalle.CostoUnitarioMonedaBase <= 0m)
+                            detalle.CostoUnitarioMonedaBase = costoUnitarioSalida;
+
                         _context.InventarioMovimientos.Add(new InventarioMovimiento
                         {
                             EmpresaId = venta.EmpresaId,
                             CodigoProd = codigoABuscar,
                             Tipo = "SALIDA",
-                            Concepto = $"Venta POS - Factura {venta.NumeroFactura}",
+                            Concepto = $"Venta POS - {(venta.EsDocumentoFiscal ? "Factura" : "Ticket No Fiscal")} {venta.NumeroFactura}",
                             Cantidad = cantidadRealARestar,
-                            CostoUnitarioUSD = producto.CostoUnitarioBase,
+                            CostoUnitarioUSD = costoUnitarioSalida,
                             Fecha = DateHelper.GetVenezuelaTime(),
                             ProductoLoteId = lotePrincipalId,
                             NumeroLote = lotePrincipalNum
@@ -3898,6 +3905,9 @@ namespace Tyted.API.Services
             decimal subtotalBaseBs = 0m;
             decimal ivaBs = 0m;
 
+            var permitirSinStock = empresa.PermitirFacturarSinStock
+                && string.Equals(empresa.TipoPerfil?.Trim(), "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase);
+
             foreach (var d in venta.Detalles)
             {
                 var codigo = d.CodigoProd?.Trim() ?? string.Empty;
@@ -3909,7 +3919,7 @@ namespace Tyted.API.Services
                     ?? throw new InvalidOperationException($"Unidad de medida inválida para {codigo}.");
 
                 var cantReal = d.Cantidad * uni.CantidadEquivalente;
-                if (prod.ControlaInventario && prod.StockActual < cantReal)
+                if (!permitirSinStock && prod.ControlaInventario && prod.StockActual < cantReal)
                     throw new InvalidOperationException($"Stock insuficiente para {prod.Descripcion}. Disponible: {prod.StockActual} (Requerido: {cantReal}).");
 
                 var pctIva = d.TasaIVA > 0m

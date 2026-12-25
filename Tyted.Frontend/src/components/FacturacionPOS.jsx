@@ -141,6 +141,8 @@ export default function FacturacionPOS() {
   // --- Máquina Fiscal (HKA80 / Tyted.FiscalAgent) ---
   const esMaquinaFiscal = String(modoEmision || '').toUpperCase() === 'MAQUINA_FISCAL';
   const esTicketNoFiscal = String(modoEmision || '').toUpperCase() === 'TICKET_NO_FISCAL';
+  const permitirFacturarSinStock = String(empresaActiva?.tipoPerfil || '').toUpperCase() === 'ERP_COMERCIAL'
+    && Boolean(empresaActiva?.permitirFacturarSinStock);
   const [modalPostNoFiscal, setModalPostNoFiscal] = useState(null);
   const [anulandoNoFiscalId, setAnulandoNoFiscalId] = useState(null);
   const [imprimiendoHkaNoFiscal, setImprimiendoHkaNoFiscal] = useState(false);
@@ -433,7 +435,21 @@ export default function FacturacionPOS() {
     ).slice(0, 30);
   }, [opcionesCatalogo, busquedaItems]);
 
+  const qtyBaseEnCarrito = (codigoProd, excludeUid = null) =>
+    carrito.reduce((s, x) => {
+      if (x.codigoProd !== codigoProd || (excludeUid && x.uid === excludeUid)) return s;
+      return s + (num(x.cantidad) * (num(x.cantidadEquivalente) || 1));
+    }, 0);
+
   const agregarAlCarrito = (op) => {
+    const eq = num(op.cantidadEquivalente) || 1;
+    if (!permitirFacturarSinStock && op.controlaInventario) {
+      const requeridoBase = qtyBaseEnCarrito(op.codigoProd) + eq;
+      if (requeridoBase > num(op.stockActual) + 0.0001) {
+        alert(`Stock insuficiente para ${op.descripcion}. Disponible: ${op.stockActual} (Requerido: ${requeridoBase}).`);
+        return;
+      }
+    }
     setCarrito((prev) => {
       const idx = prev.findIndex((x) => x.idProductoUnidad === op.idProductoUnidad);
       if (idx >= 0) {
@@ -444,6 +460,9 @@ export default function FacturacionPOS() {
         codigoProd: op.codigoProd,
         idProductoUnidad: op.idProductoUnidad,
         unidad: op.unidad,
+        cantidadEquivalente: eq,
+        controlaInventario: Boolean(op.controlaInventario),
+        stockActual: num(op.stockActual),
         descripcion: op.descripcion,
         descripcionCorta: op.descripcionCorta || null,
         cantidad: 1,
@@ -655,16 +674,24 @@ export default function FacturacionPOS() {
       const ped = await res.json();
       const cli = clientes.find((c) => Number(c.id) === Number(ped.clienteId));
       if (cli) setClienteFiscal(cli);
-      const dets = (ped.detalles || []).map((d, idx) => ({
-        uid: `${d.idProductoUnidad}-${idx}-${Date.now()}`,
-        codigoProd: d.codigoProd,
-        idProductoUnidad: d.idProductoUnidad,
-        unidad: d.nombreUnidad || 'UNIDAD',
-        descripcion: d.descripcion || d.codigoProd,
-        cantidad: num(d.cantidad),
-        precioMonedaBase: num(d.precioUnitarioUSD),
-        porcentajeIva: num(d.tasaIVA)
-      }));
+      const dets = (ped.detalles || []).map((d, idx) => {
+        const opCat = opcionesCatalogo.find((o) => Number(o.idProductoUnidad) === Number(d.idProductoUnidad))
+          || opcionesCatalogo.find((o) => o.codigoProd === d.codigoProd);
+        return {
+          uid: `${d.idProductoUnidad}-${idx}-${Date.now()}`,
+          codigoProd: d.codigoProd,
+          idProductoUnidad: d.idProductoUnidad,
+          unidad: d.nombreUnidad || opCat?.unidad || 'UNIDAD',
+          cantidadEquivalente: num(opCat?.cantidadEquivalente) || 1,
+          controlaInventario: Boolean(opCat?.controlaInventario),
+          stockActual: num(opCat?.stockActual),
+          descripcion: d.descripcion || opCat?.descripcion || d.codigoProd,
+          descripcionCorta: opCat?.descripcionCorta || null,
+          cantidad: num(d.cantidad),
+          precioMonedaBase: num(d.precioUnitarioUSD),
+          porcentajeIva: num(d.tasaIVA)
+        };
+      });
       setCarrito(dets);
       setPedidoActivoId(ped.id);
       if (ped.condicionPago) setCondicion(ped.condicionPago);
@@ -690,6 +717,17 @@ export default function FacturacionPOS() {
 
     const clienteSeleccionado = clienteFiscal || buscarClienteEventual();
     if (!clienteSeleccionado) { alert('Seleccione o registre un cliente antes de facturar.'); return; }
+
+    if (!permitirFacturarSinStock) {
+      for (const l of carrito) {
+        if (!l.controlaInventario) continue;
+        const totalProd = qtyBaseEnCarrito(l.codigoProd);
+        if (totalProd > num(l.stockActual) + 0.0001) {
+          alert(`Stock insuficiente para ${l.descripcion}. Disponible: ${l.stockActual} (Requerido: ${totalProd}).`);
+          return;
+        }
+      }
+    }
 
     if (modoEmision === 'DIGITAL') {
       const errDigital = validarClienteParaEmisionDigital(clienteSeleccionado);
@@ -1054,6 +1092,19 @@ export default function FacturacionPOS() {
                 🧾 Modo Ticket No Fiscal (Control Interno)
               </span>
             )}
+            {permitirFacturarSinStock && (
+              <span style={{
+                background: '#451a03',
+                border: '1px solid #f59e0b',
+                color: '#fde68a',
+                padding: '2px 9px',
+                borderRadius: '999px',
+                fontSize: '0.72rem',
+                fontWeight: 'bold'
+              }}>
+                ⚠️ Venta sin stock activa
+              </span>
+            )}
             {esMaquinaFiscal && agenteLocalActivo && (
               <span
                 role="button"
@@ -1269,7 +1320,11 @@ export default function FacturacionPOS() {
                     >
                       <span>
                         <b>[{op.codigoProd}] {op.descripcion}</b> · <span style={{ color: C.mute }}>{op.unidad}</span>
-                        {op.controlaInventario && <span style={{ color: C.ambar, marginLeft: '6px' }}>Stock: {op.stockActual}</span>}
+                        {op.controlaInventario && (
+                          <span style={{ color: num(op.stockActual) <= 0 ? (permitirFacturarSinStock ? '#fde68a' : C.rojo) : C.ambar, marginLeft: '6px' }}>
+                            Stock: {op.stockActual}{num(op.stockActual) <= 0 && permitirFacturarSinStock ? ' (permitido)' : ''}
+                          </span>
+                        )}
                       </span>
                       <span style={{ color: C.verde, fontWeight: 'bold' }}>
                         ${fmt2(op.precioMonedaBase)} ({op.porcentajeIva > 0 ? `IVA ${op.porcentajeIva}%` : 'Exento'})
@@ -1298,14 +1353,40 @@ export default function FacturacionPOS() {
                   ) : carrito.map((l) => {
                     const pBs = round2(num(l.precioMonedaBase) * tasaEfectiva);
                     const subBs = round2(pBs * num(l.cantidad));
+                    const totalProdBase = qtyBaseEnCarrito(l.codigoProd);
+                    const excedeStock = Boolean(l.controlaInventario) && totalProdBase > num(l.stockActual) + 0.0001;
                     return (
                       <tr key={l.uid} style={{ borderBottom: '1px solid ' + C.border }}>
                         <td style={{ padding: '6px' }}>
-                          <b>{l.descripcion}</b><br />
+                          <b>{l.descripcion}</b>
+                          {excedeStock && (
+                            <span style={{ background: '#451a03', border: '1px solid #f59e0b', color: '#fde68a', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', marginLeft: '6px' }}>
+                              ⚠️ Sin stock (disp: {num(l.stockActual)})
+                            </span>
+                          )}
+                          <br />
                           <span style={{ fontSize: '0.72rem', color: C.mute }}>{l.codigoProd} · {l.unidad}</span>
                         </td>
                         <td style={{ padding: '6px' }}>
-                          <input type="number" step="0.01" min="0.01" value={l.cantidad} onChange={(e) => setCarrito((p) => p.map((x) => (x.uid === l.uid ? { ...x, cantidad: e.target.value } : x)))} style={{ ...inputEstilo, width: '70px', padding: '4px' }} />
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={l.cantidad}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (!permitirFacturarSinStock && l.controlaInventario) {
+                                const eq = num(l.cantidadEquivalente) || 1;
+                                const reqTotal = qtyBaseEnCarrito(l.codigoProd, l.uid) + (num(val) * eq);
+                                if (reqTotal > num(l.stockActual) + 0.0001) {
+                                  alert(`Stock insuficiente para ${l.descripcion}. Disponible: ${l.stockActual}.`);
+                                  return;
+                                }
+                              }
+                              setCarrito((p) => p.map((x) => (x.uid === l.uid ? { ...x, cantidad: val } : x)));
+                            }}
+                            style={{ ...inputEstilo, width: '70px', padding: '4px' }}
+                          />
                         </td>
                         <td style={{ padding: '6px' }}>
                           <input type="number" step="0.01" min="0.01" value={l.precioMonedaBase} onChange={(e) => setCarrito((p) => p.map((x) => (x.uid === l.uid ? { ...x, precioMonedaBase: e.target.value } : x)))} style={{ ...inputEstilo, width: '85px', padding: '4px' }} />
