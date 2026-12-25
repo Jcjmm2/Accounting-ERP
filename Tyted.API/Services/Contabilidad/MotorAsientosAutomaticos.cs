@@ -145,9 +145,18 @@ public class MotorAsientosAutomaticos
         // Nota de crédito / anulación (monto negativo): se invierten los lados
         // del asiento para conservar la partida doble con montos positivos.
         var esNotaCredito = total < 0m;
+        var esNoFiscal = !venta.EsDocumentoFiscal
+            || string.Equals(venta.FormatoEmision, "TICKET_NO_FISCAL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(venta.EstadoFiscal, "NO_FISCAL", StringComparison.OrdinalIgnoreCase);
+
+        if (esNoFiscal)
+            montoIgtf = 0m;
+
         var montoTotal = Math.Abs(total);
-        var montoBase = Math.Abs(subtotal);
-        var montoIva = Math.Abs(iva);
+        // En TICKET_NO_FISCAL nunca acreditamos IVA_DEBITO_FISCAL SENIAT: todo el total cobrado
+        // se registra contra la cuenta de ingresos/control interno manteniendo partida doble exacta.
+        var montoIva = esNoFiscal ? 0m : Math.Abs(iva);
+        var montoBase = esNoFiscal ? montoTotal : Math.Abs(subtotal);
         if (esNotaCredito) montoIgtf = 0m;
 
         var codigoIngresos = await ResolverCodigoCuentaAsync(venta.EmpresaId, "INGRESOS_VENTAS", _mapping.IngresosVentas);

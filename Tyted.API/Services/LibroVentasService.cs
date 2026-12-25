@@ -43,6 +43,10 @@ namespace Tyted.API.Services
                 .Include(v => v.Detalles)
                 .Include(v => v.FacturaOrigen)
                 .Where(v => v.EmpresaId == empresaId
+                    && v.EsDocumentoFiscal
+                    && v.EstadoFiscal != "NO_FISCAL"
+                    && v.EstadoFiscal != "ANULADA_NO_FISCAL"
+                    && v.FormatoEmision != "TICKET_NO_FISCAL"
                     && v.FechaVenta >= inicio
                     && v.FechaVenta < finExclusivo)
                 .ToListAsync();

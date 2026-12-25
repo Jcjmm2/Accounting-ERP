@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import { CATALOGO_UNECE_COMUN } from '../Utils/posCore';
+import ModalImportarProductosCsv from './Productos/ModalImportarProductosCsv';
 
 const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin'];
 
@@ -91,6 +92,9 @@ const Productos = () => {
   const empresaId = Number(empresaActiva?.id ?? 0);
   const tasaCambio = Number(tasa) || 0;
   const perfilEmpresa = String(empresaActiva?.tipoPerfil || 'CONTABLE').toUpperCase();
+  const formatoEmisionEmpresa = String(empresaActiva?.formatoEmision || 'FORMA_LIBRE').toUpperCase();
+  const habilitarModuloLicores = perfilEmpresa === 'ERP_COMERCIAL' && Boolean(empresaActiva?.habilitarModuloLicores);
+  const mostrarDescripcionCorta = perfilEmpresa === 'ERP_COMERCIAL' || formatoEmisionEmpresa === 'MAQUINA_FISCAL';
   const rolUsuario = String(rolEnEmpresaActiva || user?.rol || '').trim().toLowerCase();
   const puedeEditar = ROLES_EDICION.includes(rolUsuario);
 
@@ -131,6 +135,7 @@ const Productos = () => {
   const [modalUnidadesOpen, setModalUnidadesOpen] = useState(false);
   const [unidadForm, setUnidadForm] = useState({ idUnidad: 0, nombreUnidad: '', codigoUnece: 'NIU' });
   const [loadingUnidad, setLoadingUnidad] = useState(false);
+  const [modalImportarOpen, setModalImportarOpen] = useState(false);
 
   // Cambio masivo de precios
   const [preciosEditados, setPreciosEditados] = useState({}); // { [idProductoUnidad]: { precio1, precio2, precio3 } }
@@ -162,7 +167,12 @@ const Productos = () => {
     porcentajeMargenDefecto: 0,
     categoriaFiscalClinica: 'ATENCION_CLINICA',
     esInsumoDescartable: true,
-    sujetoRetencionIslr: ''
+    sujetoRetencionIslr: '',
+    descripcionCorta: '',
+    capacidadLitros: '',
+    unidadCapacidad: 'ML',
+    gradosAlcohol: '',
+    origenEspecie: ''
   }), [tasasIva]);
 
   const [productoForm, setProductoForm] = useState(() => crearFormVacio([]));
@@ -434,6 +444,11 @@ const Productos = () => {
       sujetoRetencionIslr: (p.sujetoRetencionIslr ?? p.SujetoRetencionIslr) === true
         ? 'true'
         : ((p.sujetoRetencionIslr ?? p.SujetoRetencionIslr) === false ? 'false' : ''),
+      descripcionCorta: p.descripcionCorta ?? p.DescripcionCorta ?? '',
+      capacidadLitros: p.capacidadLitros ?? p.CapacidadLitros ?? '',
+      unidadCapacidad: p.unidadCapacidad ?? p.UnidadCapacidad ?? 'ML',
+      gradosAlcohol: p.gradosAlcohol ?? p.GradosAlcohol ?? '',
+      origenEspecie: p.origenEspecie ?? p.OrigenEspecie ?? '',
       isNew: false,
       unidades: listaUnidades.map((u) => ({
         idProductoUnidad: u.idProductoUnidad,
@@ -587,6 +602,10 @@ const Productos = () => {
       setErrorModal("El 'Costo Base' y el 'Stock Mínimo' no pueden ser negativos.");
       return;
     }
+    if (String(productoForm.descripcionCorta || '').trim().length > 36) {
+      setErrorModal("La 'Descripción Corta Ticket' no puede superar 36 caracteres.");
+      return;
+    }
     if (!productoForm.unidades || productoForm.unidades.length === 0) {
       setErrorModal('Debe agregar al menos una presentación de venta y precio.');
       return;
@@ -631,6 +650,11 @@ const Productos = () => {
         sujetoRetencionIslr: productoForm.sujetoRetencionIslr === 'true'
           ? true
           : (productoForm.sujetoRetencionIslr === 'false' ? false : null),
+        descripcionCorta: String(productoForm.descripcionCorta || '').trim() || null,
+        capacidadLitros: habilitarModuloLicores && productoForm.capacidadLitros !== '' ? parseFloat(productoForm.capacidadLitros) : null,
+        unidadCapacidad: habilitarModuloLicores && productoForm.unidadCapacidad ? String(productoForm.unidadCapacidad).trim().toUpperCase() : null,
+        gradosAlcohol: habilitarModuloLicores && productoForm.gradosAlcohol !== '' ? parseFloat(productoForm.gradosAlcohol) : null,
+        origenEspecie: habilitarModuloLicores && productoForm.origenEspecie ? String(productoForm.origenEspecie).trim().toUpperCase() : null,
         unidades: productoForm.unidades.map((u) => ({
           idProductoUnidad: parseInt(u.idProductoUnidad || 0, 10),
           idUnidad: parseInt(u.idUnidad, 10),
@@ -892,6 +916,113 @@ const Productos = () => {
     return Number.isInteger(stockCalculado) ? stockCalculado.toString() : stockCalculado.toFixed(2);
   };
 
+  const escaparCsv = (v) => {
+    const s = String(v ?? '');
+    if (s.includes(';') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+
+  const descargarCsvArchivo = (nombre, filasMatriz) => {
+    const texto = filasMatriz.map((row) => row.map(escaparCsv).join(';')).join('\r\n');
+    const blob = new Blob(['\uFEFF' + texto], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nombre;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const columnasCsvPerfil = () => {
+    const cols = [
+      'CodigoProd', 'Descripcion', ...(mostrarDescripcionCorta ? ['DescripcionCorta'] : []),
+      'CodigoBarras', 'Categoria', 'PorcentajeIVA', 'NaturalezaItem', 'ConceptoVenta',
+      'CostoBaseUSD', 'StockMinimo', 'PermiteDesglose', 'SujetoRetencionIslr'
+    ];
+    if (habilitarModuloLicores) {
+      cols.push('ManejaImpuestoLicor', 'ImpuestoLicorPorcentaje', 'CapacidadLitros', 'UnidadCapacidad', 'GradosAlcohol', 'OrigenEspecie');
+    }
+    cols.push('Unidad', 'Equivalencia', 'CodigoBarrasUnidad', 'Precio1USD', 'Precio2USD', 'Precio3USD');
+    return cols;
+  };
+
+  const descargarPlantillaCsv = () => {
+    const cols = columnasCsvPerfil();
+    const cuentaDef = conceptosOperacionales.find((c) => {
+      const cta = String(c.cuentaContable || '').trim();
+      return !cta.startsWith('2.1') && !cta.startsWith('21');
+    })?.cuentaContable || '4.1.1.1.01';
+
+    const armarFila = (obj) => cols.map((c) => obj[c] ?? '');
+    const ejemplos = perfilEmpresa === 'ERP_CLINICA'
+      ? [
+          { CodigoProd: 'CLIN-001', Descripcion: 'CONSULTA MEDICA ESPECIALIDAD', CodigoBarras: '', Categoria: 'SERVICIOS CLINICOS', PorcentajeIVA: 0, NaturalezaItem: 'SERVICIO', ConceptoVenta: cuentaDef, CostoBaseUSD: '0.0000', StockMinimo: 0, PermiteDesglose: 'false', SujetoRetencionIslr: 'true', Unidad: 'UNIDAD', Equivalencia: 1, CodigoBarrasUnidad: '', Precio1USD: '40.00', Precio2USD: '0.00', Precio3USD: '0.00' },
+          { CodigoProd: 'MED-001', Descripcion: 'ACETAMINOFEN 500MG BLISTER X 10', CodigoBarras: '7590001000011', Categoria: 'MEDICAMENTOS', PorcentajeIVA: 0, NaturalezaItem: 'PRODUCTO', ConceptoVenta: cuentaDef, CostoBaseUSD: '1.2000', StockMinimo: 20, PermiteDesglose: 'true', SujetoRetencionIslr: 'false', Unidad: 'UNIDAD', Equivalencia: 1, CodigoBarrasUnidad: '7590001000011', Precio1USD: '2.00', Precio2USD: '1.85', Precio3USD: '0.00' }
+        ]
+      : habilitarModuloLicores
+        ? [
+            { CodigoProd: 'NAV-001', Descripcion: 'WHISKY BUCHANANS 12 ANOS 750ML', DescripcionCorta: 'WHISKY BUCHANANS 12A 750ML', CodigoBarras: '5000267024202', Categoria: 'LICORES', PorcentajeIVA: 16, NaturalezaItem: 'PRODUCTO', ConceptoVenta: cuentaDef, CostoBaseUSD: '24.5000', StockMinimo: 6, PermiteDesglose: 'false', SujetoRetencionIslr: 'false', ManejaImpuestoLicor: 'true', ImpuestoLicorPorcentaje: 0, CapacidadLitros: '0.7500', UnidadCapacidad: 'LTS', GradosAlcohol: '40.00', OrigenEspecie: 'IMPORTADO', Unidad: 'UNIDAD', Equivalencia: 1, CodigoBarrasUnidad: '5000267024202', Precio1USD: '34.00', Precio2USD: '32.50', Precio3USD: '31.00' },
+            { CodigoProd: 'NAV-002', Descripcion: 'CERVEZA POLAR PILSEN LATA 355ML', DescripcionCorta: 'CERVEZA POLAR LATA 355ML', CodigoBarras: '7591002100018', Categoria: 'CERVEZAS', PorcentajeIVA: 16, NaturalezaItem: 'PRODUCTO', ConceptoVenta: cuentaDef, CostoBaseUSD: '0.7500', StockMinimo: 48, PermiteDesglose: 'true', SujetoRetencionIslr: 'false', ManejaImpuestoLicor: 'true', ImpuestoLicorPorcentaje: 0, CapacidadLitros: '0.3550', UnidadCapacidad: 'LTS', GradosAlcohol: '4.50', OrigenEspecie: 'NACIONAL', Unidad: 'UNIDAD', Equivalencia: 1, CodigoBarrasUnidad: '7591002100018', Precio1USD: '1.20', Precio2USD: '1.15', Precio3USD: '1.10' },
+            { CodigoProd: 'NAV-002', Descripcion: 'CERVEZA POLAR PILSEN LATA 355ML', DescripcionCorta: 'CERVEZA POLAR LATA 355ML', CodigoBarras: '7591002100018', Categoria: 'CERVEZAS', PorcentajeIVA: 16, NaturalezaItem: 'PRODUCTO', ConceptoVenta: cuentaDef, CostoBaseUSD: '0.7500', StockMinimo: 48, PermiteDesglose: 'true', SujetoRetencionIslr: 'false', ManejaImpuestoLicor: 'true', ImpuestoLicorPorcentaje: 0, CapacidadLitros: '0.3550', UnidadCapacidad: 'LTS', GradosAlcohol: '4.50', OrigenEspecie: 'NACIONAL', Unidad: 'CAJA', Equivalencia: 24, CodigoBarrasUnidad: '7591002100025', Precio1USD: '26.40', Precio2USD: '25.20', Precio3USD: '24.00' }
+          ]
+        : [
+            { CodigoProd: 'COM-001', Descripcion: 'PRODUCTO COMERCIAL GRAVADO 16%', DescripcionCorta: 'PROD COMERCIAL GRAVADO', CodigoBarras: '7590002000011', Categoria: 'MERCANCIA GENERAL', PorcentajeIVA: 16, NaturalezaItem: 'PRODUCTO', ConceptoVenta: cuentaDef, CostoBaseUSD: '5.0000', StockMinimo: 10, PermiteDesglose: 'false', SujetoRetencionIslr: 'false', Unidad: 'UNIDAD', Equivalencia: 1, CodigoBarrasUnidad: '7590002000011', Precio1USD: '7.50', Precio2USD: '7.00', Precio3USD: '6.50' },
+            { CodigoProd: 'COM-002', Descripcion: 'PRODUCTO COMERCIAL EXENTO 0%', DescripcionCorta: 'PROD COMERCIAL EXENTO', CodigoBarras: '7590002000028', Categoria: 'VIVERES', PorcentajeIVA: 0, NaturalezaItem: 'PRODUCTO', ConceptoVenta: cuentaDef, CostoBaseUSD: '1.0000', StockMinimo: 12, PermiteDesglose: 'false', SujetoRetencionIslr: 'false', Unidad: 'UNIDAD', Equivalencia: 1, CodigoBarrasUnidad: '7590002000028', Precio1USD: '1.40', Precio2USD: '1.30', Precio3USD: '1.25' }
+          ];
+
+    descargarCsvArchivo(`plantilla_productos_${perfilEmpresa.toLowerCase()}.csv`, [cols, ...ejemplos.map(armarFila)]);
+  };
+
+  const exportarCatalogoCsv = () => {
+    const cols = columnasCsvPerfil();
+    const filas = [cols];
+
+    productosFiltrados.forEach((p) => {
+      const catNombre = categorias.find((c) => Number(c.idCategoria) === Number(p.idCategoria))?.nombre || p.categoria?.nombre || '';
+      const pctIva = Number(p.tasaIVA?.porcentaje ?? 0);
+      const conceptoObj = conceptosOperacionales.find((c) => Number(c.id) === Number(p.conceptoOperacionalId));
+      const conceptoVal = conceptoObj?.cuentaContable || conceptoObj?.nombreConcepto || '';
+      const unidades = extraerLista(p.unidadesDeVenta);
+      const listaU = unidades.length > 0 ? unidades : [{ nombreUnidad: 'UNIDAD', cantidadEquivalente: 1, precioMonedaBase: 0, precio2MonedaBase: 0, precio3MonedaBase: 0 }];
+
+      listaU.forEach((u) => {
+        const map = {
+          CodigoProd: p.codigoProd,
+          Descripcion: p.descripcion,
+          DescripcionCorta: p.descripcionCorta || '',
+          CodigoBarras: p.codigoBarras || '',
+          Categoria: catNombre,
+          PorcentajeIVA: pctIva,
+          NaturalezaItem: p.naturalezaItem || 'PRODUCTO',
+          ConceptoVenta: conceptoVal,
+          CostoBaseUSD: Number(p.costoUnitarioBase ?? 0).toFixed(4),
+          StockMinimo: Number(p.stockMinimo ?? 0),
+          PermiteDesglose: p.permiteDesglose ? 'true' : 'false',
+          SujetoRetencionIslr: p.sujetoRetencionIslr === true ? 'true' : (p.sujetoRetencionIslr === false ? 'false' : ''),
+          ManejaImpuestoLicor: p.manejaImpuestoLicor ? 'true' : 'false',
+          ImpuestoLicorPorcentaje: Number(p.impuestoLicorPorcentaje ?? 0),
+          CapacidadLitros: p.capacidadLitros != null ? Number(p.capacidadLitros).toFixed(4) : '',
+          UnidadCapacidad: p.unidadCapacidad || '',
+          GradosAlcohol: p.gradosAlcohol != null ? Number(p.gradosAlcohol).toFixed(2) : '',
+          OrigenEspecie: p.origenEspecie || '',
+          Unidad: u.nombreUnidad || 'UNIDAD',
+          Equivalencia: Number(u.cantidadEquivalente ?? 1),
+          CodigoBarrasUnidad: u.codigoBarras || u.CodigoBarras || '',
+          Precio1USD: Number(u.precioMonedaBase ?? 0).toFixed(2),
+          Precio2USD: u.precio2MonedaBase != null ? Number(u.precio2MonedaBase).toFixed(2) : '',
+          Precio3USD: u.precio3MonedaBase != null ? Number(u.precio3MonedaBase).toFixed(2) : ''
+        };
+        filas.push(cols.map((c) => map[c] ?? ''));
+      });
+    });
+
+    descargarCsvArchivo(`catalogo_productos_${empresaId}.csv`, filas);
+  };
+
   if (perfilEmpresa === 'CONTABLE') {
     return (
       <div style={{ padding: '24px', color: '#e2e8f0' }}>
@@ -977,16 +1108,48 @@ const Productos = () => {
             {loading ? '⏳…' : '🔄 Refrescar'}
           </button>
           {puedeEditar && (
-            <button
-              type="button"
-              onClick={abrirNuevo}
-              style={{
-                background: '#059669', color: '#fff', border: 'none', borderRadius: '8px',
-                padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold'
-              }}
-            >
-              ➕ Nuevo Ítem / Servicio
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={descargarPlantillaCsv}
+                style={{
+                  background: '#334155', color: '#e2e8f0', border: '1px solid #475569', borderRadius: '8px',
+                  padding: '9px 12px', cursor: 'pointer', fontWeight: 'bold'
+                }}
+              >
+                📄 Plantilla CSV
+              </button>
+              <button
+                type="button"
+                onClick={exportarCatalogoCsv}
+                style={{
+                  background: '#0284c7', color: '#fff', border: 'none', borderRadius: '8px',
+                  padding: '9px 12px', cursor: 'pointer', fontWeight: 'bold'
+                }}
+              >
+                ⬇️ Exportar CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalImportarOpen(true)}
+                style={{
+                  background: '#d97706', color: '#fff', border: 'none', borderRadius: '8px',
+                  padding: '9px 12px', cursor: 'pointer', fontWeight: 'bold'
+                }}
+              >
+                📥 Importar CSV
+              </button>
+              <button
+                type="button"
+                onClick={abrirNuevo}
+                style={{
+                  background: '#059669', color: '#fff', border: 'none', borderRadius: '8px',
+                  padding: '9px 16px', cursor: 'pointer', fontWeight: 'bold'
+                }}
+              >
+                ➕ Nuevo Ítem / Servicio
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -1372,6 +1535,20 @@ const Productos = () => {
                   style={inputStyle}
                   placeholder="Nombre completo del producto o servicio clínico..."
                 />
+                {mostrarDescripcionCorta && (
+                  <div style={{ marginTop: '8px' }}>
+                    <label style={{ ...labelStyle, color: '#93c5fd' }}>
+                      Descripción Corta Ticket (HKA80) · <span style={{ color: (productoForm.descripcionCorta || '').length > 36 ? '#f87171' : '#34d399' }}>{(productoForm.descripcionCorta || '').length}/36</span>
+                    </label>
+                    <input
+                      maxLength={36}
+                      value={productoForm.descripcionCorta || ''}
+                      onChange={(e) => setProductoForm({ ...productoForm, descripcionCorta: e.target.value })}
+                      style={inputStyle}
+                      placeholder="Ej. WHISKY BUCHANANS 12A 750ML"
+                    />
+                  </div>
+                )}
               </div>
               <div>
                 <label style={labelStyle}>Código de Barras</label>
@@ -1643,25 +1820,93 @@ const Productos = () => {
                 />
                 Permite desglose por unidad menor
               </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={productoForm.manejaImpuestoLicor}
-                  onChange={(e) => setProductoForm({ ...productoForm, manejaImpuestoLicor: e.target.checked })}
-                />
-                Impuesto especial / licor
-              </label>
-              {productoForm.manejaImpuestoLicor && (
-                <input
-                  type="number"
-                  step="0.01"
-                  value={productoForm.impuestoLicorPorcentaje}
-                  onChange={(e) => setProductoForm({ ...productoForm, impuestoLicorPorcentaje: parseFloat(e.target.value) || 0 })}
-                  placeholder="% Imp."
-                  style={{ ...inputStyle, width: '90px' }}
-                />
-              )}
             </div>
+
+            {habilitarModuloLicores && (
+              <div style={{
+                padding: '12px',
+                background: '#1c1917',
+                border: '1px solid #d97706',
+                borderRadius: '10px',
+                marginBottom: '16px'
+              }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 'bold', color: '#fbbf24', marginBottom: '10px' }}>
+                  🍾 Especies Alcohólicas / Módulo Especializado de Licores
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', alignItems: 'end' }}>
+                  <div>
+                    <label style={labelStyle}>Capacidad (Volumen)</label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      min="0"
+                      value={productoForm.capacidadLitros}
+                      onChange={(e) => setProductoForm({ ...productoForm, capacidadLitros: e.target.value })}
+                      placeholder="Ej. 0.7500"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Unidad Cap.</label>
+                    <select
+                      value={productoForm.unidadCapacidad || 'ML'}
+                      onChange={(e) => setProductoForm({ ...productoForm, unidadCapacidad: e.target.value })}
+                      style={inputStyle}
+                    >
+                      <option value="LTS">LTS</option>
+                      <option value="ML">ML</option>
+                      <option value="GRS">GRS</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Grados Alcohol (°GL)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100"
+                      value={productoForm.gradosAlcohol}
+                      onChange={(e) => setProductoForm({ ...productoForm, gradosAlcohol: e.target.value })}
+                      placeholder="Ej. 40.00"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Origen Especie</label>
+                    <select
+                      value={productoForm.origenEspecie || ''}
+                      onChange={(e) => setProductoForm({ ...productoForm, origenEspecie: e.target.value })}
+                      style={inputStyle}
+                    >
+                      <option value="">— No especificado —</option>
+                      <option value="NACIONAL">NACIONAL</option>
+                      <option value="IMPORTADO">IMPORTADO</option>
+                    </select>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '0.8rem', color: '#fde68a' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(productoForm.manejaImpuestoLicor)}
+                        onChange={(e) => setProductoForm({ ...productoForm, manejaImpuestoLicor: e.target.checked })}
+                      />
+                      Impuesto especial / licor
+                    </label>
+                    {productoForm.manejaImpuestoLicor && (
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={productoForm.impuestoLicorPorcentaje}
+                        onChange={(e) => setProductoForm({ ...productoForm, impuestoLicorPorcentaje: parseFloat(e.target.value) || 0 })}
+                        placeholder="% Imp."
+                        style={inputStyle}
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Presentaciones y Precios */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
@@ -2039,6 +2284,17 @@ const Productos = () => {
           </div>
         </div>
       )}
+
+      <ModalImportarProductosCsv
+        abierto={modalImportarOpen}
+        onCerrar={() => setModalImportarOpen(false)}
+        empresaId={empresaId}
+        API_URL={API_URL}
+        conceptosVenta={conceptosOperacionales}
+        onImportado={async () => {
+          await Promise.all([cargarProductos(), cargarCategorias(), cargarUnidadesMedida()]);
+        }}
+      />
     </div>
   );
 };

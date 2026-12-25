@@ -62,8 +62,21 @@ namespace Tyted.API.Services
                 if (contieneTercerosInicial && formatoInicial == "MAQUINA_FISCAL")
                     formatoInicial = "FORMA_LIBRE";
 
-                if (formatoInicial == "MAQUINA_FISCAL")
+                if (formatoInicial == "TICKET_NO_FISCAL")
                 {
+                    venta.FormatoEmision = "TICKET_NO_FISCAL";
+                    venta.EsDocumentoFiscal = false;
+                    venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroNoFiscal(venta.EmpresaId);
+                    venta.NumeroControl = null;
+                    venta.SerialMaquinaFiscal = null;
+                    venta.NumeroReporteZ = null;
+                    venta.EstadoFiscal = "NO_FISCAL";
+                    venta.EstadoTimbradoDigital = "NO_APLICA";
+                }
+                else if (formatoInicial == "MAQUINA_FISCAL")
+                {
+                    venta.EsDocumentoFiscal = true;
+                    venta.EstadoFiscal = "EMITIDA";
                     var serialMaq = !string.IsNullOrWhiteSpace(venta.SerialMaquinaFiscal)
                         ? venta.SerialMaquinaFiscal.Trim().ToUpperInvariant()
                         : empresa?.SerialMaquinaFiscal?.Trim().ToUpperInvariant();
@@ -92,6 +105,8 @@ namespace Tyted.API.Services
                 }
                 else
                 {
+                    venta.EsDocumentoFiscal = true;
+                    venta.EstadoFiscal = "EMITIDA";
                     venta.NumeroFactura = await _correlativoService.GenerarSiguienteNumeroVenta(venta.EmpresaId, "POS");
                 }
 
@@ -460,23 +475,39 @@ namespace Tyted.API.Services
                 venta.TotalAplicadoAnticiposUSD = Math.Round(totalAnticiposUsd, 2, MidpointRounding.AwayFromZero);
                 venta.TotalAplicadoAnticiposVES = Math.Round(totalAnticiposVes, 2, MidpointRounding.AwayFromZero);
 
-                // --- MOTOR IGTF 3 % (Sujetos Pasivos Especiales: EFECTIVO_USD / ZELLE) ---
-                var calcIgtf = IgtfHelper.Calcular(
-                    empresa?.TipoContribuyente,
-                    venta.ExonerarIgtf,
-                    venta.TotalMonedaBase,
-                    venta.TotalMonedaExt,
-                    venta.TasaDeCambio,
-                    venta.Pagos,
-                    venta.TotalAplicadoAnticiposUSD);
-                venta.AplicaIgtf = calcIgtf.AplicaIgtf;
-                venta.BaseIgtfMonedaBase = calcIgtf.BaseIgtfMonedaBase;
-                venta.BaseIgtfMonedaExt = calcIgtf.BaseIgtfMonedaExt;
-                venta.PorcentajeIgtf = calcIgtf.PorcentajeIgtf;
-                venta.MontoIgtfMonedaBase = calcIgtf.MontoIgtfMonedaBase;
-                venta.MontoIgtfMonedaExt = calcIgtf.MontoIgtfMonedaExt;
-                venta.TotalAPagarMonedaBase = calcIgtf.TotalAPagarMonedaBase;
-                venta.TotalAPagarMonedaExt = calcIgtf.TotalAPagarMonedaExt;
+                // --- MOTOR IGTF 3 % (solo documentos fiscales de Sujetos Pasivos Especiales) ---
+                if (!venta.EsDocumentoFiscal || string.Equals(venta.FormatoEmision, "TICKET_NO_FISCAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    venta.EsDocumentoFiscal = false;
+                    venta.EstadoFiscal = "NO_FISCAL";
+                    venta.AplicaIgtf = false;
+                    venta.BaseIgtfMonedaBase = 0m;
+                    venta.BaseIgtfMonedaExt = 0m;
+                    venta.PorcentajeIgtf = 0m;
+                    venta.MontoIgtfMonedaBase = 0m;
+                    venta.MontoIgtfMonedaExt = 0m;
+                    venta.TotalAPagarMonedaBase = venta.TotalMonedaBase;
+                    venta.TotalAPagarMonedaExt = venta.TotalMonedaExt;
+                }
+                else
+                {
+                    var calcIgtf = IgtfHelper.Calcular(
+                        empresa?.TipoContribuyente,
+                        venta.ExonerarIgtf,
+                        venta.TotalMonedaBase,
+                        venta.TotalMonedaExt,
+                        venta.TasaDeCambio,
+                        venta.Pagos,
+                        venta.TotalAplicadoAnticiposUSD);
+                    venta.AplicaIgtf = calcIgtf.AplicaIgtf;
+                    venta.BaseIgtfMonedaBase = calcIgtf.BaseIgtfMonedaBase;
+                    venta.BaseIgtfMonedaExt = calcIgtf.BaseIgtfMonedaExt;
+                    venta.PorcentajeIgtf = calcIgtf.PorcentajeIgtf;
+                    venta.MontoIgtfMonedaBase = calcIgtf.MontoIgtfMonedaBase;
+                    venta.MontoIgtfMonedaExt = calcIgtf.MontoIgtfMonedaExt;
+                    venta.TotalAPagarMonedaBase = calcIgtf.TotalAPagarMonedaBase;
+                    venta.TotalAPagarMonedaExt = calcIgtf.TotalAPagarMonedaExt;
+                }
 
                 decimal difCompPorAplicarCaja = 0m;
                 if (ncReemplazoOrigen != null && !venta.UsaTasaHistoricaOrigen && ncReemplazoOrigen.TasaDeCambio > 0m
@@ -1274,6 +1305,7 @@ namespace Tyted.API.Services
             var query = _context.Ventas
                 .Include(v => v.Cliente)
                 .Include(v => v.Detalles)
+                .Include(v => v.Pagos)
                 .Include(v => v.FacturaOrigen)
                 .Include(v => v.NotaRevertida)
                 .AsQueryable();
@@ -2150,6 +2182,11 @@ namespace Tyted.API.Services
 
                 if (facturaOrigen == null)
                     throw new InvalidOperationException("La factura origen no existe en esta empresa.");
+
+                if (!facturaOrigen.EsDocumentoFiscal
+                    || string.Equals(facturaOrigen.FormatoEmision, "TICKET_NO_FISCAL", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(facturaOrigen.EstadoFiscal, "NO_FISCAL", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Los tickets no fiscales se anulan directamente; no requieren Nota de Crédito o Débito fiscal SENIAT.");
 
                 if (!string.Equals(facturaOrigen.TipoDocumento ?? "FAC", "FAC", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("No se puede emitir una NC/ND sobre otra Nota; seleccione la factura original.");
@@ -3642,10 +3679,15 @@ namespace Tyted.API.Services
                 }
 
                 // 8. CAMBIO DE ESTADO Y PERSISTENCIA
+                var esTicketNoFiscal = !venta.EsDocumentoFiscal
+                    || string.Equals(venta.FormatoEmision, "TICKET_NO_FISCAL", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(venta.EstadoFiscal, "NO_FISCAL", StringComparison.OrdinalIgnoreCase);
+
                 venta.IsAnulada = true;
-                venta.EstadoFiscal = "ANULADA_FISICA";
-                venta.TipoTransaccion = "03";
-                if (confirmacionRetencionFisica)
+                venta.EstadoFiscal = esTicketNoFiscal ? "ANULADA_NO_FISCAL" : "ANULADA_FISICA";
+                if (!esTicketNoFiscal)
+                    venta.TipoTransaccion = "03";
+                if (!esTicketNoFiscal && confirmacionRetencionFisica)
                     venta.ConfirmacionRetencionFisica = true;
                 if (!string.IsNullOrWhiteSpace(usuarioSupervisor))
                     venta.UsuarioAnulacionFisica = usuarioSupervisor.Trim();
@@ -3883,7 +3925,9 @@ namespace Tyted.API.Services
                 subtotalBaseBs += subLineaBs;
                 ivaBs += ivaLineaBs;
 
-                var desc = !string.IsNullOrWhiteSpace(d.DescripcionSnapshot) ? d.DescripcionSnapshot.Trim() : prod.Descripcion;
+                var desc = !string.IsNullOrWhiteSpace(prod.DescripcionCorta)
+                    ? prod.DescripcionCorta.Trim()
+                    : (!string.IsNullOrWhiteSpace(d.DescripcionSnapshot) ? d.DescripcionSnapshot.Trim() : prod.Descripcion);
                 itemsAgente.Add(new PrevalidacionFiscalItemDto
                 {
                     CodigoProd = codigo,

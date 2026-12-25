@@ -53,6 +53,12 @@ namespace Tyted.API.Models
         /// <summary>Habilita el submódulo de cesión de cartera Cashea (true por defecto en ERP_CLINICA; opcional en ERP_COMERCIAL).</summary>
         public bool HabilitarCashea { get; set; } = false;
 
+        /// <summary>Habilita el módulo especializado de Licores / Bodegón (solo válido cuando TipoPerfil == "ERP_COMERCIAL").</summary>
+        public bool HabilitarModuloLicores { get; set; } = false;
+
+        [StringLength(50)]
+        public string? NumeroLicenciaLicores { get; set; }
+
         // --- CLASIFICACIÓN FISCAL SENIAT ---
         // Porcentaje de retención de IVA que la empresa aplica como Agente de
         // Retención en sus compras. 0 = Contribuyente Ordinario (no retiene);

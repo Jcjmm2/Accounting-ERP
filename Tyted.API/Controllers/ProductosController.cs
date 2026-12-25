@@ -93,6 +93,10 @@ namespace Tyted.API.Controllers
             if (descNorm.Length > 510)
                 return BadRequest(new { message = "La descripción no puede exceder 510 caracteres." });
 
+            var (errorLicores, descCortaNorm, capLitrosNorm, unidadCapNorm, gradosNorm, origenNorm) = NormalizarCamposComercialYLicores(dto);
+            if (errorLicores != null)
+                return BadRequest(new { message = errorLicores });
+
             if (await _context.Productos.AnyAsync(p => p.CodigoProd == codigoNorm && p.EmpresaId == dto.EmpresaId))
                 return Conflict(new { message = $"Ya existe un ítem con el código {codigoNorm} en esta empresa." });
 
@@ -206,7 +210,12 @@ namespace Tyted.API.Controllers
                 PorcentajeMargenDefecto = dto.PorcentajeMargenDefecto,
                 CategoriaFiscalClinica = catFiscal,
                 EsInsumoDescartable = esDescartable,
-                SujetoRetencionIslr = dto.SujetoRetencionIslr
+                SujetoRetencionIslr = dto.SujetoRetencionIslr,
+                DescripcionCorta = descCortaNorm,
+                CapacidadLitros = capLitrosNorm,
+                UnidadCapacidad = unidadCapNorm,
+                GradosAlcohol = gradosNorm,
+                OrigenEspecie = origenNorm
             };
 
             try
@@ -620,6 +629,16 @@ namespace Tyted.API.Controllers
                 producto.EsInsumoDescartable = esDescartableAct;
                 producto.SujetoRetencionIslr = dto.SujetoRetencionIslr;
 
+                var (errorLicAct, descCortaAct, capAct, uCapAct, gradosAct, origenAct) = NormalizarCamposComercialYLicores(dto);
+                if (errorLicAct != null)
+                    return BadRequest(new { message = errorLicAct });
+
+                producto.DescripcionCorta = descCortaAct;
+                producto.CapacidadLitros = capAct;
+                producto.UnidadCapacidad = uCapAct;
+                producto.GradosAlcohol = gradosAct;
+                producto.OrigenEspecie = origenAct;
+
                 _context.Entry(producto).State = EntityState.Modified;
 
                 // 3. Tasa para precios
@@ -790,6 +809,117 @@ namespace Tyted.API.Controllers
             return null;
         }
 
+        [HttpPost("importar-csv")]
+        public async Task<IActionResult> ImportarCsv(
+            [FromQuery] int empresaId,
+            [FromQuery] bool dryRun = true,
+            [FromQuery] string modo = "UPSERT",
+            [FromQuery] bool autoCrearCategorias = true,
+            [FromQuery] bool autoCrearUnidades = true,
+            [FromQuery] int? conceptoVentaDefectoId = null,
+            [FromQuery] string? prefijoCodigo = null,
+            [FromQuery] bool preciosIncluyenIva = false)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId, "AdminEmpresa", "AlmacenCompras");
+
+            string csvTexto = string.Empty;
+            if (Request != null && Request.HasFormContentType)
+            {
+                var form = await Request.ReadFormAsync();
+                var file = form.Files.FirstOrDefault();
+                if (file != null && file.Length > 0)
+                {
+                    using var sr = new System.IO.StreamReader(file.OpenReadStream());
+                    csvTexto = await sr.ReadToEndAsync();
+                }
+                else if (form.TryGetValue("csvTexto", out var txtForm))
+                {
+                    csvTexto = txtForm.ToString();
+                }
+
+                if (form.TryGetValue("dryRun", out var dr) && bool.TryParse(dr, out var bDr)) dryRun = bDr;
+                if (form.TryGetValue("modo", out var md) && !string.IsNullOrWhiteSpace(md)) modo = md.ToString();
+                if (form.TryGetValue("autoCrearCategorias", out var ac) && bool.TryParse(ac, out var bAc)) autoCrearCategorias = bAc;
+                if (form.TryGetValue("autoCrearUnidades", out var au) && bool.TryParse(au, out var bAu)) autoCrearUnidades = bAu;
+                if (form.TryGetValue("conceptoVentaDefectoId", out var cv) && int.TryParse(cv, out var iCv)) conceptoVentaDefectoId = iCv;
+                if (form.TryGetValue("prefijoCodigo", out var pf)) prefijoCodigo = pf.ToString();
+                if (form.TryGetValue("preciosIncluyenIva", out var pi) && bool.TryParse(pi, out var bPi)) preciosIncluyenIva = bPi;
+            }
+            else if (Request != null && (Request.HasJsonContentType() || (Request.ContentLength ?? 0) > 0))
+            {
+                try
+                {
+                    var bodyDto = await Request.ReadFromJsonAsync<ImportarProductosCsvBodyDto>();
+                    if (bodyDto != null)
+                    {
+                        csvTexto = bodyDto.CsvTexto ?? string.Empty;
+                        if (bodyDto.EmpresaId > 0) empresaId = bodyDto.EmpresaId;
+                        if (bodyDto.DryRun.HasValue) dryRun = bodyDto.DryRun.Value;
+                        if (!string.IsNullOrWhiteSpace(bodyDto.Modo)) modo = bodyDto.Modo!;
+                        if (bodyDto.AutoCrearCategorias.HasValue) autoCrearCategorias = bodyDto.AutoCrearCategorias.Value;
+                        if (bodyDto.AutoCrearUnidades.HasValue) autoCrearUnidades = bodyDto.AutoCrearUnidades.Value;
+                        if (bodyDto.ConceptoVentaDefectoId.HasValue) conceptoVentaDefectoId = bodyDto.ConceptoVentaDefectoId;
+                        if (bodyDto.PrefijoCodigo != null) prefijoCodigo = bodyDto.PrefijoCodigo;
+                        if (bodyDto.PreciosIncluyenIva.HasValue) preciosIncluyenIva = bodyDto.PreciosIncluyenIva.Value;
+                    }
+                }
+                catch
+                {
+                    return BadRequest(new { message = "Cuerpo JSON inválido en importar-csv." });
+                }
+            }
+
+            var resultado = await ProductoImportacionService.ProcesarAsync(_context, new ImportarProductosCsvOpciones
+            {
+                EmpresaId = empresaId,
+                CsvTexto = csvTexto,
+                DryRun = dryRun,
+                Modo = modo,
+                AutoCrearCategorias = autoCrearCategorias,
+                AutoCrearUnidades = autoCrearUnidades,
+                ConceptoVentaDefectoId = conceptoVentaDefectoId,
+                PrefijoCodigo = prefijoCodigo,
+                PreciosIncluyenIva = preciosIncluyenIva
+            });
+
+            if (!dryRun && !resultado.Valido)
+                return BadRequest(resultado);
+
+            return Ok(resultado);
+        }
+
+        private static (string? Error, string? DescripcionCorta, decimal? CapacidadLitros, string? UnidadCapacidad, decimal? GradosAlcohol, string? OrigenEspecie)
+            NormalizarCamposComercialYLicores(ActualizarProductoCompletoDto dto)
+        {
+            string? descCorta = string.IsNullOrWhiteSpace(dto.DescripcionCorta) ? null : dto.DescripcionCorta.Trim();
+            if (descCorta != null && descCorta.Length > 36)
+                return ("DescripcionCorta no puede exceder 36 caracteres.", null, null, null, null, null);
+
+            if (dto.CapacidadLitros.HasValue && dto.CapacidadLitros.Value < 0m)
+                return ("CapacidadLitros no puede ser negativa.", null, null, null, null, null);
+            decimal? cap = dto.CapacidadLitros.HasValue ? Math.Round(dto.CapacidadLitros.Value, 4) : null;
+
+            string? uCap = string.IsNullOrWhiteSpace(dto.UnidadCapacidad) ? null : dto.UnidadCapacidad.Trim().ToUpperInvariant();
+            if (uCap != null && uCap.Length > 10) uCap = uCap[..10];
+
+            if (dto.GradosAlcohol.HasValue && (dto.GradosAlcohol.Value < 0m || dto.GradosAlcohol.Value > 100m))
+                return ("GradosAlcohol debe estar entre 0 y 100.", null, null, null, null, null);
+            decimal? grados = dto.GradosAlcohol.HasValue ? Math.Round(dto.GradosAlcohol.Value, 2) : null;
+
+            string? origen = null;
+            if (!string.IsNullOrWhiteSpace(dto.OrigenEspecie))
+            {
+                origen = dto.OrigenEspecie.Trim().ToUpperInvariant();
+                if (origen is not ("NACIONAL" or "IMPORTADO"))
+                    return ("OrigenEspecie debe ser NACIONAL o IMPORTADO.", null, null, null, null, null);
+            }
+
+            return (null, descCorta, cap, uCap, grados, origen);
+        }
+
         // DTO Ampliado para coincidir con el frontend
         public class ActualizarProductoCompletoDto
         {
@@ -815,6 +945,24 @@ namespace Tyted.API.Controllers
             public string? CategoriaFiscalClinica { get; set; }
             public bool? EsInsumoDescartable { get; set; }
             public bool? SujetoRetencionIslr { get; set; }
+            public string? DescripcionCorta { get; set; }
+            public decimal? CapacidadLitros { get; set; }
+            public string? UnidadCapacidad { get; set; }
+            public decimal? GradosAlcohol { get; set; }
+            public string? OrigenEspecie { get; set; }
+        }
+
+        public class ImportarProductosCsvBodyDto
+        {
+            public int EmpresaId { get; set; }
+            public string? CsvTexto { get; set; }
+            public bool? DryRun { get; set; }
+            public string? Modo { get; set; }
+            public bool? AutoCrearCategorias { get; set; }
+            public bool? AutoCrearUnidades { get; set; }
+            public int? ConceptoVentaDefectoId { get; set; }
+            public string? PrefijoCodigo { get; set; }
+            public bool? PreciosIncluyenIva { get; set; }
         }
 
         public class UnidadPrecioDto

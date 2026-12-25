@@ -108,6 +108,22 @@ namespace Tyted.API.Models
         /// </summary>
         public bool? SujetoRetencionIslr { get; set; }
 
+        // --- COMERCIAL / LICORES Y TICKET TÉRMICO ---
+        [StringLength(36)]
+        public string? DescripcionCorta { get; set; }
+
+        [Column(TypeName = "decimal(10, 4)")]
+        public decimal? CapacidadLitros { get; set; }
+
+        [StringLength(10)]
+        public string? UnidadCapacidad { get; set; }
+
+        [Column(TypeName = "decimal(5, 2)")]
+        public decimal? GradosAlcohol { get; set; }
+
+        [StringLength(15)]
+        public string? OrigenEspecie { get; set; }
+
         // Alias técnico existente conservado por compatibilidad con POS antiguo.
     }
 }
