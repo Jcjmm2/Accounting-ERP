@@ -1474,6 +1474,87 @@ namespace Tyted.API.Controllers
             return Ok(reporte);
         }
 
+        [HttpPost("validar-supervisor")]
+        public async Task<IActionResult> ValidarSupervisor([FromBody] ValidarSupervisorPosDto dto)
+        {
+            if (dto == null || dto.EmpresaId <= 0)
+                return BadRequest(new { message = "EmpresaId es obligatorio." });
+
+            await _access.ValidarAccesoAsync(User, dto.EmpresaId);
+
+            if (string.IsNullOrWhiteSpace(dto.Username) || string.IsNullOrWhiteSpace(dto.Clave))
+                return Unauthorized(new { message = "Credenciales inválidas" });
+
+            var usernameNorm = dto.Username.Trim().ToLowerInvariant();
+            var usuario = await _context.Usuarios
+                .AsNoTracking()
+                .FirstOrDefaultAsync(u => u.Username.ToLower() == usernameNorm && u.Activo);
+
+            bool claveOk = false;
+            if (usuario != null && !string.IsNullOrEmpty(usuario.PasswordHash))
+            {
+                try
+                {
+                    claveOk = BCrypt.Net.BCrypt.Verify(dto.Clave, usuario.PasswordHash);
+                }
+                catch
+                {
+                    claveOk = false;
+                }
+            }
+
+            if (usuario == null || !claveOk)
+                return Unauthorized(new { message = "Credenciales inválidas" });
+
+            var rolGlobal = (usuario.Rol ?? string.Empty).Trim();
+            var esAdminGlobal = string.Equals(rolGlobal, "AdministradorSistema", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolGlobal, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+
+            var nombreMostrable = string.IsNullOrWhiteSpace(usuario.NombreCompleto)
+                ? usuario.Username
+                : usuario.NombreCompleto.Trim();
+
+            if (esAdminGlobal)
+            {
+                return Ok(new
+                {
+                    autorizado = true,
+                    supervisorUsername = usuario.Username,
+                    supervisorNombre = nombreMostrable,
+                    rol = rolGlobal
+                });
+            }
+
+            var ue = await _context.UsuariosEmpresas
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.UsuarioId == usuario.Id
+                    && x.EmpresaId == dto.EmpresaId
+                    && x.Activo);
+
+            var rolEmp = (ue?.RolEnEmpresa ?? string.Empty).Trim();
+            var esSupervisorEmpresa = ue != null && (
+                string.Equals(rolEmp, "AdminEmpresa", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEmp, "Administrador", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEmp, "AdministradorSistema", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEmp, "SuperAdmin", StringComparison.OrdinalIgnoreCase));
+
+            if (!esSupervisorEmpresa)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    message = "El usuario indicado no tiene rol de supervisor en esta empresa"
+                });
+            }
+
+            return Ok(new
+            {
+                autorizado = true,
+                supervisorUsername = usuario.Username,
+                supervisorNombre = nombreMostrable,
+                rol = rolEmp
+            });
+        }
+
         private async Task<bool> PuedeGestionarNumeroFacturaManualAsync(int empresaId)
         {
             var rolEfectivo = await _access.ObtenerRolEfectivoAsync(User, empresaId);
@@ -1508,5 +1589,13 @@ namespace Tyted.API.Controllers
         public int? ProveedorId { get; set; }
         /// <summary>Confirma edición cuando coincide N° Factura con otro serial de máquina fiscal.</summary>
         public bool ConfirmarDuplicadoMaquinaDistinta { get; set; }
+    }
+
+    public class ValidarSupervisorPosDto
+    {
+        public int EmpresaId { get; set; }
+        public string Username { get; set; } = string.Empty;
+        public string Clave { get; set; } = string.Empty;
+        public string? Motivo { get; set; }
     }
 }
