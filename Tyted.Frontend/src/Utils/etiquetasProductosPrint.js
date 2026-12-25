@@ -255,10 +255,25 @@ function generarPngCodigoBarras(valor, { height = 34, fontSize = 11, width = 1.6
   }
 }
 
-function formatearTextoMoneda(p, moneda) {
+export function formatearTextoMoneda(p, moneda) {
+  if (moneda === 'SOLO_REF') return { principal: `Ref. $ ${fmtVe(p.usdMostrar)}`, secundario: '' };
   if (moneda === 'SOLO_USD') return { principal: `$ ${fmtVe(p.usdMostrar)}`, secundario: '' };
   if (moneda === 'SOLO_BS') return { principal: `Bs. ${fmtVe(p.bsMostrar)}`, secundario: '' };
   return { principal: `Bs. ${fmtVe(p.bsMostrar)}`, secundario: `Ref. $ ${fmtVe(p.usdMostrar)}` };
+}
+
+export function construirPieEtiqueta(etiquetaFiscal, cfg, tasa, fechaCorta) {
+  const partes = [etiquetaFiscal];
+  if (cfg.moneda === 'SOLO_REF') {
+    partes.push('Moneda de Referencia');
+    if (cfg.mostrarTasaYFecha) partes.push(fechaCorta);
+    return partes.join(' · ');
+  }
+  if (cfg.mostrarTasaYFecha) {
+    partes.push(`BCV ${fmtVe(tasa, 2)}`);
+    partes.push(fechaCorta);
+  }
+  return partes.join(' · ');
 }
 
 function renderizarTarjetaHtml(et, cfg, fmtInfo, { razonEmpresa, tasa, fechaCorta }) {
@@ -307,11 +322,7 @@ function renderizarTarjetaHtml(et, cfg, fmtInfo, { razonEmpresa, tasa, fechaCort
       </div>`
     : '';
 
-  const piePartes = [et.etiquetaFiscal];
-  if (cfg.mostrarTasaYFecha) {
-    piePartes.push(`BCV ${fmtVe(tasa, 2)}`);
-    piePartes.push(fechaCorta);
-  }
+  const pieTexto = construirPieEtiqueta(et.etiquetaFiscal, cfg, tasa, fechaCorta);
 
   return `
     <div class="label-card">
@@ -324,7 +335,7 @@ function renderizarTarjetaHtml(et, cfg, fmtInfo, { razonEmpresa, tasa, fechaCort
       <div>
         ${barcodeHtml}
         <div style="display:flex;justify-content:space-between;font-size:${esMini ? '6.5px' : '7.5px'};color:#475569;border-top:1px dotted #cbd5e1;padding-top:2px;margin-top:2px;">
-          <span>${escHtml(piePartes.join(' · '))}</span>
+          <span>${escHtml(pieTexto)}</span>
         </div>
       </div>
     </div>
@@ -583,9 +594,7 @@ export function descargarPdfEtiquetasProductos(itemsConfigurados, configRaw, { e
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(esTermica50 ? 5 : 6);
     doc.setTextColor(90);
-    const pie = cfg.mostrarTasaYFecha
-      ? `${et.etiquetaFiscal} · BCV ${fmtVe(tasa, 2)} · ${fechaCorta}`
-      : et.etiquetaFiscal;
+    const pie = construirPieEtiqueta(et.etiquetaFiscal, cfg, tasa, fechaCorta);
     doc.text(pie, x + pad, pieY);
   });
 
