@@ -1,4 +1,4 @@
-import { esClienteEventualDoc } from './identificacionFiscal';
+import { esClienteEventualDoc } from './identificacionFiscal.js';
 
 export const num = (v) => {
   const n = Number(v);
@@ -484,4 +484,20 @@ export const construirRefacturacionDesdeNC = ({
     lineasCarrito,
     pagosIniciales: [crearFilaPago(metodo, montoInicialPago > 0 ? String(montoInicialPago) : '')]
   };
+};
+
+export const calcularPvpLinea = (precioBaseUsd, porcentajeIva, tasa) => {
+  const pct = num(porcentajeIva);
+  const baseUsd = round2(num(precioBaseUsd));
+  const ivaUsd = pct > 0 ? round2(baseUsd * (pct / 100)) : 0;
+  const pvpUsd = round2(baseUsd + ivaUsd);
+  const baseBs = round2(baseUsd * num(tasa));
+  const ivaBs = pct > 0 ? round2(baseBs * (pct / 100)) : 0;
+  const pvpBs = round2(baseBs + ivaBs);
+  return { baseUsd, ivaUsd, pvpUsd, baseBs, ivaBs, pvpBs, pct };
+};
+
+export const baseDesdePvpUsd = (pvpUsd, porcentajeIva) => {
+  const pct = num(porcentajeIva);
+  return pct > 0 ? round2(num(pvpUsd) / (1 + pct / 100)) : round2(num(pvpUsd));
 };

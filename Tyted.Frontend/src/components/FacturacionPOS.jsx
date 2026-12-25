@@ -32,13 +32,16 @@ import {
   rastrearCorreoDigital,
   esContribuyenteEspecial,
   calcularIgtf,
-  construirRefacturacionDesdeNC
+  construirRefacturacionDesdeNC,
+  calcularPvpLinea
 } from '../Utils/posCore';
 import { imprimirFacturaClinica, obtenerYImprimirDocumentoClinico } from '../Utils/impresionClinica';
 import { imprimirTicketNoFiscal80mm, construirLineasNoFiscalHka80 } from '../Utils/ticketNoFiscalPrint';
 import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../Services/Fiscal/FiscalAgentClient';
 import { obtenerEstacionLocal } from '../Services/Fiscal/EstacionLocalStorage';
 import ConfigurarCajaModal from './Fiscal/ConfigurarCajaModal';
+import ModalConsultorPrecios from './POS/ModalConsultorPrecios';
+import ModalAutorizacionPrecio from './POS/ModalAutorizacionPrecio';
 
 const C = {
   bg: '#0b1220', panel: '#1e293b', panel2: '#0f172a', border: '#334155',
@@ -69,7 +72,10 @@ export default function FacturacionPOS() {
   const { tasa, API_URL, empresaActiva, user } = useContext(ConfigContext);
   const empresaId = Number(empresaActiva?.id ?? 0);
   const habilitarCashea = Boolean(empresaActiva?.habilitarCashea);
-  const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(empresaActiva?.rolEnEmpresa || user?.rol || '') || user?.rol === 'AdministradorSistema';
+  const rolActivoPos = String(empresaActiva?.rolEnEmpresa || user?.rol || '').trim().toUpperCase();
+  const rolGlobalPos = String(user?.rol || '').trim().toUpperCase();
+  const esSupervisor = ['ADMINEMPRESA', 'ADMINISTRADORSISTEMA', 'SUPERADMIN'].includes(rolActivoPos)
+    || ['ADMINISTRADORSISTEMA', 'SUPERADMIN'].includes(rolGlobalPos);
 
   const token = localStorage.getItem('token') || sessionStorage.getItem('token');
   const headers = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token });
@@ -113,6 +119,12 @@ export default function FacturacionPOS() {
   const [mostrarResultados, setMostrarResultados] = useState(false);
   const buscadorRef = useRef(null);
   const skipFocusOpenRef = useRef(false);
+
+  // --- Niveles de Precio y Modales POS ---
+  const [nivelPrecioFactura, setNivelPrecioFactura] = useState(1); // 1 | 2 | 3
+  const [autorizacionFactura, setAutorizacionFactura] = useState(null); // { supervisorUsername, nivel } | null
+  const [mostrarConsultorPrecio, setMostrarConsultorPrecio] = useState(false);
+  const [modalAutorizacion, setModalAutorizacion] = useState(null); // { modo: 'FACTURA_NIVEL', targetNivelFactura } | { modo: 'LINEA_PRECIO', linea }
 
   // --- Pedidos / Cuentas en Espera ---
   const [pedidosEspera, setPedidosEspera] = useState([]);
@@ -350,13 +362,24 @@ export default function FacturacionPOS() {
     return () => { activo = false; };
   }, [empresaId, habilitarCashea]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Atajos F2 y F10
+  // Atajos F2, F4 y F10 seguros (F10 nunca dispara con modal abierto)
   useEffect(() => {
+    const hayModalAbierto = Boolean(
+      mostrarConsultorPrecio || modalAutorizacion || modalCliente || mostrarEspera || mostrarHistorial
+      || mostrarControlCaja || modalNotaAjuste || modalPostNoFiscal || modalPostDigital
+      || mostrarConfigCaja || mostrarDiagnosticoFiscal
+    );
     const onKey = (e) => {
-      if (e.key === 'F2') {
+      if (e.key === 'F4') {
+        e.preventDefault();
+        setMostrarConsultorPrecio((prev) => {
+          if (prev) setTimeout(() => buscadorRef.current?.focus(), 30);
+          return !prev;
+        });
+      } else if (e.key === 'F2' && !hayModalAbierto) {
         e.preventDefault();
         buscadorRef.current?.focus();
-      } else if (e.key === 'F10') {
+      } else if (e.key === 'F10' && !hayModalAbierto) {
         e.preventDefault();
         finalizarVenta();
       }
@@ -410,6 +433,7 @@ export default function FacturacionPOS() {
           cantidadEquivalente: num(u.cantidadEquivalente) || 1,
           descripcion: p.descripcion,
           descripcionCorta: p.descripcionCorta || null,
+          categoriaNombre: p.categoria?.nombre || p.categoria?.nombreCategoria || '',
           naturalezaItem: p.naturalezaItem || (p.esServicio ? 'SERVICIO' : 'PRODUCTO'),
           esServicio: Boolean(p.esServicio),
           controlaInventario: Boolean(p.controlaInventario),
@@ -441,6 +465,23 @@ export default function FacturacionPOS() {
       return s + (num(x.cantidad) * (num(x.cantidadEquivalente) || 1));
     }, 0);
 
+  const resolverPrecioPorNivel = (op, nivel = 1) => {
+    const p1 = num(op.precio1) > 0 ? num(op.precio1) : num(op.precioMonedaBase);
+    const p2 = num(op.precio2);
+    const p3 = num(op.precio3);
+    if (nivel === 2) {
+      return p2 > 0
+        ? { precioBase: p2, nivelAplicado: 2, sinPrecioEnNivel: false }
+        : { precioBase: p1, nivelAplicado: 1, sinPrecioEnNivel: true };
+    }
+    if (nivel === 3) {
+      return p3 > 0
+        ? { precioBase: p3, nivelAplicado: 3, sinPrecioEnNivel: false }
+        : { precioBase: p1, nivelAplicado: 1, sinPrecioEnNivel: true };
+    }
+    return { precioBase: p1, nivelAplicado: 1, sinPrecioEnNivel: false };
+  };
+
   const agregarAlCarrito = (op) => {
     const eq = num(op.cantidadEquivalente) || 1;
     if (!permitirFacturarSinStock && op.controlaInventario) {
@@ -450,6 +491,7 @@ export default function FacturacionPOS() {
         return;
       }
     }
+    const resNiv = resolverPrecioPorNivel(op, nivelPrecioFactura);
     setCarrito((prev) => {
       const idx = prev.findIndex((x) => x.idProductoUnidad === op.idProductoUnidad);
       if (idx >= 0) {
@@ -466,7 +508,13 @@ export default function FacturacionPOS() {
         descripcion: op.descripcion,
         descripcionCorta: op.descripcionCorta || null,
         cantidad: 1,
-        precioMonedaBase: op.precioMonedaBase,
+        precioMonedaBase: resNiv.precioBase,
+        precio1: num(op.precio1) > 0 ? num(op.precio1) : num(op.precioMonedaBase),
+        precio2: num(op.precio2),
+        precio3: num(op.precio3),
+        nivelPrecio: resNiv.nivelAplicado,
+        sinPrecioEnNivel: resNiv.sinPrecioEnNivel,
+        autorizadoPor: resNiv.nivelAplicado > 1 ? (autorizacionFactura?.supervisorUsername || null) : null,
         porcentajeIva: op.porcentajeIva,
         naturalezaItem: op.naturalezaItem,
         conceptoOperacionalId: op.conceptoOperacionalId
@@ -476,6 +524,52 @@ export default function FacturacionPOS() {
     setIndiceSel(-1);
     skipFocusOpenRef.current = true;
     setMostrarResultados(false);
+  };
+
+  const vaciarCarrito = () => {
+    setCarrito([]);
+    setNivelPrecioFactura(1);
+    setAutorizacionFactura(null);
+  };
+
+  const quitarLineaCarrito = (uid) => {
+    setCarrito((prev) => {
+      const next = prev.filter((x) => x.uid !== uid);
+      if (next.length === 0) {
+        setNivelPrecioFactura(1);
+        setAutorizacionFactura(null);
+      }
+      return next;
+    });
+  };
+
+  const aplicarNivelFactura = (nivel, supInfo = null) => {
+    const supUser = nivel === 1 ? null : (supInfo?.supervisorUsername || (esSupervisor ? (user?.username || 'Supervisor') : 'Supervisor'));
+    setNivelPrecioFactura(nivel);
+    setAutorizacionFactura(nivel === 1 ? null : { supervisorUsername: supUser, nivel });
+    setCarrito((prev) => prev.map((l) => {
+      const resNiv = resolverPrecioPorNivel(l, nivel);
+      return {
+        ...l,
+        precioMonedaBase: resNiv.precioBase,
+        nivelPrecio: resNiv.nivelAplicado,
+        sinPrecioEnNivel: resNiv.sinPrecioEnNivel,
+        autorizadoPor: resNiv.nivelAplicado > 1 ? supUser : null
+      };
+    }));
+  };
+
+  const solicitarCambioNivelFactura = (nivel) => {
+    if (nivel === nivelPrecioFactura) return;
+    if (nivel === 1) {
+      aplicarNivelFactura(1);
+      return;
+    }
+    if (esSupervisor) {
+      aplicarNivelFactura(nivel, { supervisorUsername: user?.username || 'Supervisor' });
+      return;
+    }
+    setModalAutorizacion({ modo: 'FACTURA_NIVEL', targetNivelFactura: nivel });
   };
 
   const tasaEfectiva = (notaCreditoReemplazo && usarTasaHistoricaOrigen && num(notaCreditoReemplazo.tasaOrigen) > 0)
@@ -658,7 +752,7 @@ export default function FacturacionPOS() {
       const peds = await fetch(`${API_URL}/Pedidos?empresaId=${empresaId}`, { headers: headers() }).then((r) => r.json());
       const arr = Array.isArray(peds) ? peds : (peds?.$values || []);
       setPedidosEspera(arr.filter((p) => p.estado !== 'Facturado' && p.estado !== 'Anulado'));
-      setCarrito([]);
+      vaciarCarrito();
       setPedidoActivoId(null);
       alert('✅ Cuenta guardada en espera.');
     } catch {
@@ -689,6 +783,12 @@ export default function FacturacionPOS() {
           descripcionCorta: opCat?.descripcionCorta || null,
           cantidad: num(d.cantidad),
           precioMonedaBase: num(d.precioUnitarioUSD),
+          precio1: num(opCat?.precio1) > 0 ? num(opCat?.precio1) : num(d.precioUnitarioUSD),
+          precio2: num(opCat?.precio2),
+          precio3: num(opCat?.precio3),
+          nivelPrecio: 1,
+          sinPrecioEnNivel: false,
+          autorizadoPor: null,
           porcentajeIva: num(d.tasaIVA)
         };
       });
@@ -798,6 +898,15 @@ export default function FacturacionPOS() {
         ? 'CASHEA_MIXTO'
         : (esMixto ? 'MIXTO' : (metodos.length === 1 ? metodos[0] : (metodos.length > 1 ? 'MIXTO' : 'EFECTIVO_USD'))));
 
+    const autorizadores = Array.from(new Set([
+      autorizacionFactura?.supervisorUsername,
+      ...carrito.map((l) => l.autorizadoPor)
+    ].filter(Boolean)));
+    const tieneNivelEspecial = nivelPrecioFactura > 1 || carrito.some((l) => l.nivelPrecio === 'MANUAL' || Number(l.nivelPrecio) > 1);
+    const notaAutPrecios = tieneNivelEspecial
+      ? ` | Nivel P${nivelPrecioFactura}${autorizadores.length ? ` · Aut. precios: ${autorizadores.join(', ')}` : ''}`
+      : '';
+
     const payload = {
       clienteId: clienteSeleccionado.id,
       empresaId,
@@ -811,7 +920,7 @@ export default function FacturacionPOS() {
       metodoPago: metodoPagoCab,
       isAnulada: false,
       numeroControl: controlAsignado,
-      observaciones: `POS Comercial (${modoEmision})`,
+      observaciones: `POS Comercial (${modoEmision})${notaAutPrecios}`,
       totalMonedaBase: loteCalculado.totalBase,
       totalMonedaExt: loteCalculado.totalExt,
       subtotalMonedaBase: loteCalculado.subtotalBase,
@@ -1019,7 +1128,7 @@ export default function FacturacionPOS() {
         }
       }
 
-      setCarrito([]);
+      vaciarCarrito();
       setClienteFiscal(null);
       setPagosLista([crearFilaPago('EFECTIVO_USD', '')]);
       setAnticiposAplicados([]);
@@ -1155,6 +1264,9 @@ export default function FacturacionPOS() {
           </div>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => setMostrarConsultorPrecio(true)} style={bEstilo('#38bdf8')}>
+            🔎 Consultar Precio (F4)
+          </button>
           <button type="button" onClick={() => setMostrarControlCaja(true)} style={bEstilo(cajaAbierta ? C.verde : C.ambar)}>
             💼 Control de Caja / Arqueo
           </button>
@@ -1297,9 +1409,17 @@ export default function FacturacionPOS() {
                   } else if (e.key === 'ArrowUp') {
                     e.preventDefault();
                     setIndiceSel((p) => Math.max(0, p - 1));
-                  } else if (e.key === 'Enter' && resultadosBusqueda.length > 0) {
+                  } else if (e.key === 'Enter' && (resultadosBusqueda.length > 0 || busquedaItems.trim())) {
                     e.preventDefault();
-                    agregarAlCarrito(resultadosBusqueda[Math.max(0, indiceSel)]);
+                    const q = busquedaItems.trim().toLowerCase();
+                    const exacto = q
+                      ? opcionesCatalogo.find((o) =>
+                          String(o.codigoBarras || '').trim().toLowerCase() === q
+                          || String(o.codigoProd || '').trim().toLowerCase() === q
+                        )
+                      : null;
+                    const elegido = exacto || resultadosBusqueda[Math.max(0, indiceSel)];
+                    if (elegido) agregarAlCarrito(elegido);
                   } else if (e.key === 'Escape') {
                     setMostrarResultados(false);
                   }
@@ -1309,29 +1429,71 @@ export default function FacturacionPOS() {
               />
               {mostrarResultados && resultadosBusqueda.length > 0 && (
                 <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 60, maxHeight: '280px', overflowY: 'auto', background: '#0f172a', border: '1px solid #3b82f6', borderRadius: '8px' }}>
-                  {resultadosBusqueda.map((op, i) => (
-                    <div
-                      key={op.key}
-                      onMouseDown={() => agregarAlCarrito(op)}
+                  {resultadosBusqueda.map((op, i) => {
+                    const resPre = resolverPrecioPorNivel(op, nivelPrecioFactura);
+                    const pvpRes = calcularPvpLinea(resPre.precioBase, op.porcentajeIva, tasaEfectiva);
+                    return (
+                      <div
+                        key={op.key}
+                        onMouseDown={() => agregarAlCarrito(op)}
+                        style={{
+                          padding: '8px 10px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                          background: i === indiceSel ? '#1e3a8a' : 'transparent', borderBottom: '1px solid ' + C.border, fontSize: '0.8rem', gap: '8px'
+                        }}
+                      >
+                        <span>
+                          <b>[{op.codigoProd}] {op.descripcion}</b> · <span style={{ color: C.mute }}>{op.unidad}</span>
+                          {op.controlaInventario && (
+                            <span style={{ color: num(op.stockActual) <= 0 ? (permitirFacturarSinStock ? '#fde68a' : C.rojo) : C.ambar, marginLeft: '6px' }}>
+                              Stock: {op.stockActual}{num(op.stockActual) <= 0 && permitirFacturarSinStock ? ' (permitido)' : ''}
+                            </span>
+                          )}
+                        </span>
+                        <span style={{ color: C.verde, fontWeight: 'bold', whiteSpace: 'nowrap' }}>
+                          {fmtBs(pvpRes.pvpBs)} Bs. · ${fmt2(pvpRes.pvpUsd)}{' '}
+                          <span style={{ color: C.mute, fontWeight: 'normal', fontSize: '0.73rem' }}>
+                            ({pvpRes.pct > 0 ? `IVA ${pvpRes.pct}% incl.` : 'Exento'})
+                          </span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Selector de Nivel de Precio de toda la Factura */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px', padding: '7px 10px', background: C.panel2, borderRadius: '8px', border: '1px solid ' + C.border }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.76rem', color: C.mute, fontWeight: 'bold' }}>Tarifa factura:</span>
+                {[1, 2, 3].map((niv) => {
+                  const activo = nivelPrecioFactura === niv;
+                  const llevaCandado = niv > 1 && !esSupervisor;
+                  return (
+                    <button
+                      key={niv}
+                      type="button"
+                      onClick={() => solicitarCambioNivelFactura(niv)}
                       style={{
-                        padding: '8px 10px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                        background: i === indiceSel ? '#1e3a8a' : 'transparent', borderBottom: '1px solid ' + C.border, fontSize: '0.8rem'
+                        background: activo ? (niv === 1 ? '#059669' : '#d97706') : '#1e293b',
+                        color: '#fff', border: '1px solid ' + (activo ? '#fbbf24' : C.border),
+                        borderRadius: '6px', padding: '4px 10px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 'bold'
                       }}
                     >
-                      <span>
-                        <b>[{op.codigoProd}] {op.descripcion}</b> · <span style={{ color: C.mute }}>{op.unidad}</span>
-                        {op.controlaInventario && (
-                          <span style={{ color: num(op.stockActual) <= 0 ? (permitirFacturarSinStock ? '#fde68a' : C.rojo) : C.ambar, marginLeft: '6px' }}>
-                            Stock: {op.stockActual}{num(op.stockActual) <= 0 && permitirFacturarSinStock ? ' (permitido)' : ''}
-                          </span>
-                        )}
-                      </span>
-                      <span style={{ color: C.verde, fontWeight: 'bold' }}>
-                        ${fmt2(op.precioMonedaBase)} ({op.porcentajeIva > 0 ? `IVA ${op.porcentajeIva}%` : 'Exento'})
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                      Nivel {niv} (P{niv}){llevaCandado ? ' 🔒' : ''}
+                    </button>
+                  );
+                })}
+                {autorizacionFactura && (
+                  <span style={{ background: '#451a03', border: '1px solid #f59e0b', color: '#fde68a', padding: '2px 8px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 'bold' }}>
+                    🔓 Factura en Nivel {autorizacionFactura.nivel} (Aut: {autorizacionFactura.supervisorUsername})
+                  </span>
+                )}
+              </div>
+              {carrito.length > 0 && (
+                <button type="button" onClick={vaciarCarrito} style={{ background: '#334155', color: '#fecaca', border: 'none', borderRadius: '6px', padding: '4px 9px', cursor: 'pointer', fontSize: '0.73rem', fontWeight: 'bold' }}>
+                  🗑️ Vaciar
+                </button>
               )}
             </div>
 
@@ -1341,24 +1503,39 @@ export default function FacturacionPOS() {
                   <tr style={{ borderBottom: '1px solid ' + C.border, color: C.mute, textAlign: 'left' }}>
                     <th style={{ padding: '6px' }}>Ítem</th>
                     <th style={{ padding: '6px', width: '75px' }}>Cant.</th>
-                    <th style={{ padding: '6px', width: '95px' }}>Precio $</th>
+                    <th style={{ padding: '6px', minWidth: '140px' }}>PVP Unit. (c/IVA)</th>
                     <th style={{ padding: '6px', textAlign: 'center' }}>IVA</th>
-                    <th style={{ padding: '6px', textAlign: 'right' }}>Subtotal Bs.</th>
+                    <th style={{ padding: '6px', textAlign: 'right' }}>Total Línea (c/IVA)</th>
                     <th style={{ padding: '6px', width: '36px' }}></th>
                   </tr>
                 </thead>
                 <tbody>
                   {carrito.length === 0 ? (
-                    <tr><td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: C.dim }}>Carrito vacío. Pulse F2 para buscar ítems.</td></tr>
+                    <tr><td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: C.dim }}>Carrito vacío. Pulse F2 para buscar ítems o F4 para consultar precios.</td></tr>
                   ) : carrito.map((l) => {
-                    const pBs = round2(num(l.precioMonedaBase) * tasaEfectiva);
-                    const subBs = round2(pBs * num(l.cantidad));
+                    const pvpU = calcularPvpLinea(l.precioMonedaBase, l.porcentajeIva, tasaEfectiva);
+                    const totalLineaUsd = round2(pvpU.pvpUsd * num(l.cantidad));
+                    const totalLineaBs = round2(pvpU.pvpBs * num(l.cantidad));
                     const totalProdBase = qtyBaseEnCarrito(l.codigoProd);
                     const excedeStock = Boolean(l.controlaInventario) && totalProdBase > num(l.stockActual) + 0.0001;
+                    const etiquetaNiv = l.nivelPrecio === 'MANUAL' ? 'Manual' : `P${l.nivelPrecio || 1}`;
                     return (
                       <tr key={l.uid} style={{ borderBottom: '1px solid ' + C.border }}>
                         <td style={{ padding: '6px' }}>
                           <b>{l.descripcion}</b>
+                          <span style={{
+                            marginLeft: '6px', padding: '1px 6px', borderRadius: '4px', fontSize: '0.67rem', fontWeight: 'bold',
+                            background: etiquetaNiv === 'P1' ? '#0f172a' : '#451a03',
+                            border: '1px solid ' + (etiquetaNiv === 'P1' ? '#475569' : '#f59e0b'),
+                            color: etiquetaNiv === 'P1' ? '#93c5fd' : '#fde68a'
+                          }}>
+                            {etiquetaNiv}
+                          </span>
+                          {l.sinPrecioEnNivel && (
+                            <span style={{ background: '#312e81', color: '#c7d2fe', padding: '1px 5px', borderRadius: '4px', fontSize: '0.66rem', marginLeft: '5px' }}>
+                              Sin P{nivelPrecioFactura} → P1
+                            </span>
+                          )}
                           {excedeStock && (
                             <span style={{ background: '#451a03', border: '1px solid #f59e0b', color: '#fde68a', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', marginLeft: '6px' }}>
                               ⚠️ Sin stock (disp: {num(l.stockActual)})
@@ -1389,12 +1566,28 @@ export default function FacturacionPOS() {
                           />
                         </td>
                         <td style={{ padding: '6px' }}>
-                          <input type="number" step="0.01" min="0.01" value={l.precioMonedaBase} onChange={(e) => setCarrito((p) => p.map((x) => (x.uid === l.uid ? { ...x, precioMonedaBase: e.target.value } : x)))} style={{ ...inputEstilo, width: '85px', padding: '4px' }} />
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                            <div>
+                              <div style={{ fontWeight: 'bold', color: C.text }}>{fmtBs(pvpU.pvpBs)} Bs.</div>
+                              <div style={{ fontSize: '0.71rem', color: C.mute }}>$ {fmt2(pvpU.pvpUsd)}</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setModalAutorizacion({ modo: 'LINEA_PRECIO', linea: l })}
+                              title="Cambiar nivel o precio autorizado"
+                              style={{ background: '#334155', color: '#fbbf24', border: '1px solid #475569', borderRadius: '6px', padding: '4px 7px', cursor: 'pointer', fontSize: '0.74rem', fontWeight: 'bold' }}
+                            >
+                              {esSupervisor ? '✏️' : '🔐'}
+                            </button>
+                          </div>
                         </td>
                         <td style={{ padding: '6px', textAlign: 'center' }}>{l.porcentajeIva > 0 ? `${l.porcentajeIva}%` : 'E'}</td>
-                        <td style={{ padding: '6px', textAlign: 'right', fontWeight: 'bold' }}>{fmtBs(subBs)} Bs.</td>
+                        <td style={{ padding: '6px', textAlign: 'right' }}>
+                          <div style={{ fontWeight: 'bold', color: C.verde }}>{fmtBs(totalLineaBs)} Bs.</div>
+                          <div style={{ fontSize: '0.71rem', color: C.mute }}>$ {fmt2(totalLineaUsd)}</div>
+                        </td>
                         <td style={{ padding: '6px' }}>
-                          <button type="button" onClick={() => setCarrito((p) => p.filter((x) => x.uid !== l.uid))} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer' }}>✖</button>
+                          <button type="button" onClick={() => quitarLineaCarrito(l.uid)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer' }}>✖</button>
                         </td>
                       </tr>
                     );
@@ -1494,21 +1687,56 @@ export default function FacturacionPOS() {
               </div>
               {pagosLista.map((p) => {
                 const meta = infoMetodo(p.metodoPago);
+                const aplicarExactoFila = () => {
+                  if (totalBase <= 0) return;
+                  const otrasFilas = pagosLista.filter((x) => x.uid !== p.uid && num(x.monto) > 0);
+                  const otrosUsd = round2(otrasFilas.reduce((s, r) => {
+                    const m = num(r.monto);
+                    return s + (esMetodoUSD(r.metodoPago) ? m : (tasaEfectiva > 0 ? m / tasaEfectiva : 0));
+                  }, 0) + totalAnticiposUSD);
+                  const remFactura = Math.max(0, round2(totalBase - otrosUsd));
+                  const conActual = esMetodoUSD(p.metodoPago)
+                    ? [...otrasFilas, { metodoPago: p.metodoPago, monto: remFactura }]
+                    : otrasFilas;
+                  const resIgtf = calcularIgtf({
+                    tipoContribuyente: empresaActiva?.tipoContribuyente,
+                    exonerarIgtf,
+                    totalConIvaUSD: totalBase,
+                    totalConIvaBs: totalExt,
+                    tasa: tasaEfectiva,
+                    pagos: conActual,
+                    anticiposUSD: totalAnticiposUSD
+                  });
+                  const faltanteUsd = round2(Math.max(0, resIgtf.totalAPagarUSD - otrosUsd));
+                  if (faltanteUsd <= 0) return;
+                  const valExacto = esMetodoUSD(p.metodoPago)
+                    ? String(faltanteUsd.toFixed(2))
+                    : String(round2(faltanteUsd * tasaEfectiva).toFixed(2));
+                  setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, monto: valExacto } : x)));
+                };
                 return (
-                  <div key={p.uid} style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.9fr auto', gap: '6px', alignItems: 'center' }}>
+                  <div key={p.uid} style={{ display: 'grid', gridTemplateColumns: '1.1fr 0.85fr auto auto', gap: '6px', alignItems: 'center' }}>
                     <select value={p.metodoPago} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, metodoPago: e.target.value } : x)))} style={{ ...inputEstilo, fontSize: '0.76rem' }}>
                       {METODOS_LISTA.map((m) => <option key={m.codigo} value={m.codigo}>{m.label}</option>)}
                     </select>
                     <input type="number" step="0.01" placeholder={meta.moneda} value={p.monto} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, monto: e.target.value } : x)))} style={inputEstilo} />
+                    <button
+                      type="button"
+                      onClick={aplicarExactoFila}
+                      title={`Rellenar saldo restante exacto en ${meta.moneda}`}
+                      style={{ background: '#0f766e', color: '#fff', border: 'none', borderRadius: '5px', padding: '6px 8px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 'bold', whiteSpace: 'nowrap' }}
+                    >
+                      = Exacto
+                    </button>
                     <button type="button" onClick={() => setPagosLista((arr) => (arr.length > 1 ? arr.filter((x) => x.uid !== p.uid) : arr))} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer' }}>✖</button>
                     {meta.requiereBanco && (
-                      <select value={p.cuentaBancariaId} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, cuentaBancariaId: e.target.value } : x)))} style={{ ...inputEstilo, gridColumn: '1 / 3', fontSize: '0.74rem' }}>
+                      <select value={p.cuentaBancariaId} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, cuentaBancariaId: e.target.value } : x)))} style={{ ...inputEstilo, gridColumn: '1 / 4', fontSize: '0.74rem' }}>
                         <option value="">Seleccione banco destino *</option>
                         {cuentasBancarias.map((b) => <option key={b.id} value={b.id}>{b.banco} · {b.numeroCuenta}</option>)}
                       </select>
                     )}
                     {meta.requiereRef && (
-                      <input placeholder="N° Referencia *" value={p.referencia} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, referencia: e.target.value } : x)))} style={{ ...inputEstilo, gridColumn: '1 / 3', fontSize: '0.74rem' }} />
+                      <input placeholder="N° Referencia *" value={p.referencia} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, referencia: e.target.value } : x)))} style={{ ...inputEstilo, gridColumn: '1 / 4', fontSize: '0.74rem' }} />
                     )}
                   </div>
                 );
@@ -1524,16 +1752,47 @@ export default function FacturacionPOS() {
                 </div>
               )}
 
-              <div style={{ fontSize: '0.78rem', display: 'flex', justifyContent: 'space-between', color: C.mute }}>
-                <span>Caja Puente:</span>
-                <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '65%', padding: '4px' }}>
-                  {cuentasCaja.length === 0 && <option value="">— Usar cuenta por defecto (SISTEMA) —</option>}
-                  {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} - {c.nombreCuenta}</option>)}
-                </select>
-              </div>
-              <div style={{ fontSize: '0.8rem', textAlign: 'right', color: totalPagadoBase >= totalAPagarUSD - 0.005 ? C.verde : C.ambar }}>
-                Recibido equiv.: <b>$ {fmt2(totalPagadoBase)}</b>
-              </div>
+              {esSupervisor && (
+                <div style={{ fontSize: '0.78rem', display: 'flex', justifyContent: 'space-between', color: C.mute }}>
+                  <span>Caja Puente:</span>
+                  <select value={cuentaCajaId} onChange={(e) => setCuentaCajaId(e.target.value)} style={{ ...inputEstilo, width: '65%', padding: '4px' }}>
+                    {cuentasCaja.length === 0 && <option value="">— Usar cuenta por defecto (SISTEMA) —</option>}
+                    {cuentasCaja.map((c) => <option key={c.id} value={c.id}>{c.codigoCuenta} - {c.nombreCuenta}</option>)}
+                  </select>
+                </div>
+              )}
+
+              {carrito.length > 0 && (() => {
+                const diffUsd = round2(totalPagadoBase - totalAPagarUSD);
+                const diffBs = round2(diffUsd * tasaEfectiva);
+                if (diffUsd < -0.005) {
+                  return (
+                    <div style={{ background: '#451a03', border: '1px solid #f59e0b', borderRadius: '8px', padding: '8px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.82rem', fontWeight: 'bold', color: '#fde68a' }}>⏳ Falta por cobrar:</span>
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontSize: '1.02rem', fontWeight: '900', color: '#fbbf24' }}>{fmtBs(Math.abs(diffBs))} Bs.</div>
+                        <div style={{ fontSize: '0.76rem', color: '#fde68a' }}>$ {fmt2(Math.abs(diffUsd))} USD</div>
+                      </div>
+                    </div>
+                  );
+                }
+                if (diffUsd > 0.005) {
+                  return (
+                    <div style={{ background: '#052e16', border: '1px solid #10b981', borderRadius: '8px', padding: '8px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.82rem', fontWeight: 'bold', color: '#a7f3d0' }}>💵 Vuelto a entregar:</span>
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontSize: '1.05rem', fontWeight: '900', color: '#34d399' }}>{fmtBs(diffBs)} Bs.</div>
+                        <div style={{ fontSize: '0.76rem', color: '#a7f3d0' }}>$ {fmt2(diffUsd)} USD</div>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div style={{ background: '#052e16', border: '1px solid #10b981', borderRadius: '8px', padding: '7px 10px', textAlign: 'center', fontWeight: 'bold', fontSize: '0.86rem', color: '#34d399' }}>
+                    ✅ Pago exacto ($ {fmt2(totalPagadoBase)} USD · {fmtBs(round2(totalPagadoBase * tasaEfectiva))} Bs.)
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -2010,6 +2269,51 @@ export default function FacturacionPOS() {
         empresaActiva={empresaActiva}
         API_URL={API_URL}
         onEstacionActualizada={(nueva) => setEstacionLocal(nueva)}
+      />
+
+      <ModalConsultorPrecios
+        abierto={mostrarConsultorPrecio}
+        onCerrar={() => {
+          setMostrarConsultorPrecio(false);
+          setTimeout(() => buscadorRef.current?.focus(), 30);
+        }}
+        opcionesCatalogo={opcionesCatalogo}
+        tasaEfectiva={tasaEfectiva}
+        nivelPrecioFactura={nivelPrecioFactura}
+        onAgregarAlCarrito={agregarAlCarrito}
+      />
+
+      <ModalAutorizacionPrecio
+        abierto={Boolean(modalAutorizacion)}
+        modo={modalAutorizacion?.modo || 'FACTURA_NIVEL'}
+        targetNivelFactura={modalAutorizacion?.targetNivelFactura || 2}
+        linea={modalAutorizacion?.linea || null}
+        carritoCount={carrito.length}
+        tasaEfectiva={tasaEfectiva}
+        esSupervisor={esSupervisor}
+        empresaId={empresaId}
+        API_URL={API_URL}
+        headers={headers}
+        onCerrar={() => setModalAutorizacion(null)}
+        onConfirmar={(res) => {
+          if (modalAutorizacion?.modo === 'FACTURA_NIVEL') {
+            aplicarNivelFactura(res.nivel, res);
+          } else if (modalAutorizacion?.linea) {
+            const targetUid = modalAutorizacion.linea.uid;
+            setCarrito((prev) => prev.map((x) => (
+              x.uid === targetUid
+                ? {
+                    ...x,
+                    precioMonedaBase: res.precioBaseUsd,
+                    nivelPrecio: res.nivel,
+                    sinPrecioEnNivel: false,
+                    autorizadoPor: res.supervisorUsername || null
+                  }
+                : x
+            )));
+          }
+          setModalAutorizacion(null);
+        }}
       />
     </div>
   );
