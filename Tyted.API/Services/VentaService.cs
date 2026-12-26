@@ -29,6 +29,9 @@ namespace Tyted.API.Services
             _imprentaService = imprentaService;
         }
 
+        public Task<Cliente> ObtenerOAsegurarClienteEventualAsync(int empresaId, CancellationToken ct = default)
+            => ClienteEventualHelper.ObtenerOAsegurarClienteEventualAsync(_context, empresaId, ct);
+
         public async Task<Venta> RegistrarVentaAsync(Venta venta, int usuarioId = 1)
         {
             if (venta.FechaVenta == default)
@@ -38,15 +41,6 @@ namespace Tyted.API.Services
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                if (venta.ClienteId <= 0)
-                    throw new InvalidOperationException("El cliente fiscal seleccionado no es válido para esta empresa.");
-
-                var clienteVenta = await _context.Clientes
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(c => c.Id == venta.ClienteId && c.EmpresaId == venta.EmpresaId);
-                if (clienteVenta == null)
-                    throw new InvalidOperationException("El cliente fiscal seleccionado no es válido para esta empresa.");
-
                 if (venta.Detalles == null || !venta.Detalles.Any())
                     throw new InvalidOperationException("No hay artículos en la venta.");
 
@@ -63,6 +57,32 @@ namespace Tyted.API.Services
                 var contieneTercerosInicial = venta.ContieneTerceros || venta.Detalles.Any(d => d.EsCuentaDeTerceros);
                 if (contieneTercerosInicial && formatoInicial == "MAQUINA_FISCAL")
                     formatoInicial = "FORMA_LIBRE";
+
+                Cliente? clienteVenta;
+                if (venta.ClienteId <= 0)
+                {
+                    if (string.Equals(formatoInicial, "DIGITAL", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("En Facturación Digital no se permite emitir a 'CLIENTE EVENTUAL (V-00000000-0)'. Seleccione o registre un cliente con Cédula o RIF real.");
+                    if (venta.EsCredito || venta.EsVentaMixta || venta.EsVentaCashea)
+                        throw new InvalidOperationException("No se permiten ventas a crédito, mixtas o Cashea para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");
+
+                    clienteVenta = await ObtenerOAsegurarClienteEventualAsync(venta.EmpresaId);
+                    venta.ClienteId = clienteVenta.Id;
+                }
+                else
+                {
+                    clienteVenta = await _context.Clientes
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.Id == venta.ClienteId && c.EmpresaId == venta.EmpresaId);
+                    if (clienteVenta == null)
+                        throw new InvalidOperationException("El cliente fiscal seleccionado no es válido para esta empresa.");
+
+                    if ((venta.EsCredito || venta.EsVentaMixta || venta.EsVentaCashea)
+                        && IdentificacionFiscalHelper.EsClienteEventual(clienteVenta.Rif, clienteVenta.Nombre))
+                    {
+                        throw new InvalidOperationException("No se permiten ventas a crédito, mixtas o Cashea para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");
+                    }
+                }
 
                 if (formatoInicial == "TICKET_NO_FISCAL")
                 {
@@ -3872,10 +3892,34 @@ namespace Tyted.API.Services
                 .FirstOrDefaultAsync(e => e.Id == venta.EmpresaId)
                 ?? throw new InvalidOperationException("Empresa no encontrada.");
 
-            var cliente = await _context.Clientes
-                .AsNoTracking()
-                .FirstOrDefaultAsync(c => c.Id == venta.ClienteId && c.EmpresaId == venta.EmpresaId)
-                ?? throw new InvalidOperationException("El cliente fiscal seleccionado no es válido para esta empresa.");
+            var formatoPreval = !string.IsNullOrWhiteSpace(venta.FormatoEmision)
+                ? venta.FormatoEmision.Trim().ToUpperInvariant()
+                : (!string.IsNullOrWhiteSpace(empresa.FormatoEmision) ? empresa.FormatoEmision.Trim().ToUpperInvariant() : "MAQUINA_FISCAL");
+
+            Cliente cliente;
+            if (venta.ClienteId <= 0)
+            {
+                if (string.Equals(formatoPreval, "DIGITAL", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("En Facturación Digital no se permite emitir a 'CLIENTE EVENTUAL (V-00000000-0)'. Seleccione o registre un cliente con Cédula o RIF real.");
+                if (venta.EsCredito || venta.EsVentaMixta || venta.EsVentaCashea)
+                    throw new InvalidOperationException("No se permiten ventas a crédito, mixtas o Cashea para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");
+
+                cliente = await ObtenerOAsegurarClienteEventualAsync(venta.EmpresaId);
+                venta.ClienteId = cliente.Id;
+            }
+            else
+            {
+                cliente = await _context.Clientes
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == venta.ClienteId && c.EmpresaId == venta.EmpresaId)
+                    ?? throw new InvalidOperationException("El cliente fiscal seleccionado no es válido para esta empresa.");
+
+                if ((venta.EsCredito || venta.EsVentaMixta || venta.EsVentaCashea)
+                    && IdentificacionFiscalHelper.EsClienteEventual(cliente.Rif, cliente.Nombre))
+                {
+                    throw new InvalidOperationException("No se permiten ventas a crédito, mixtas o Cashea para el CLIENTE EVENTUAL. Seleccione un cliente registrado.");
+                }
+            }
 
             if (string.IsNullOrWhiteSpace(cliente.Rif))
                 throw new InvalidOperationException("El cliente seleccionado no posee RIF o Cédula válida.");
@@ -4083,29 +4127,8 @@ namespace Tyted.API.Services
             }
             else
             {
-                var cliEventual = await _context.Clientes.AsNoTracking()
-                    .Where(c => c.EmpresaId == dto.EmpresaId)
-                    .OrderByDescending(c => c.Rif == "V000000000" || c.Nombre.Contains("EVENTUAL"))
-                    .ThenBy(c => c.Id)
-                    .FirstOrDefaultAsync();
-                if (cliEventual != null)
-                {
-                    clienteId = cliEventual.Id;
-                }
-                else
-                {
-                    var nuevo = new Cliente
-                    {
-                        EmpresaId = dto.EmpresaId,
-                        Nombre = "CLIENTE EVENTUAL",
-                        Rif = "V000000000",
-                        TipoIdentificacion = "CI",
-                        Direccion = "CIUDAD"
-                    };
-                    _context.Clientes.Add(nuevo);
-                    await _context.SaveChangesAsync();
-                    clienteId = nuevo.Id;
-                }
+                var cliEventual = await ObtenerOAsegurarClienteEventualAsync(dto.EmpresaId);
+                clienteId = cliEventual.Id;
             }
 
             var ventaAnulada = new Venta

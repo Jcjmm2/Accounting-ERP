@@ -600,6 +600,11 @@ namespace Tyted.API.Controllers
         });
         await _context.SaveChangesAsync();
 
+        if (string.Equals(empresa.TipoPerfil, "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase))
+        {
+            await Helpers.ClienteEventualHelper.ObtenerOAsegurarClienteEventualAsync(_context, empresa.Id);
+        }
+
         return Ok(empresa);
     }
     }

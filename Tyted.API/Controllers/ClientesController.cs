@@ -24,6 +24,22 @@ namespace Tyted.API.Controllers
             _historias = historias ?? new HistoriaClinicaService(context, access);
         }
 
+        [HttpGet("eventual")]
+        public async Task<IActionResult> ObtenerOCrearEventual([FromQuery] int empresaId)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            var empresaExiste = await _context.Empresa.AsNoTracking().AnyAsync(e => e.Id == empresaId);
+            if (!empresaExiste)
+                return NotFound(new { message = "Empresa no encontrada." });
+
+            var eventual = await ClienteEventualHelper.ObtenerOAsegurarClienteEventualAsync(_context, empresaId);
+            return Ok(eventual);
+        }
+
         [HttpGet("buscar/{termino}")]
         public async Task<IActionResult> Buscar(string termino, [FromQuery] int empresaId)
         {

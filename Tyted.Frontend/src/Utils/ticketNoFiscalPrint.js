@@ -41,7 +41,7 @@ export function construirLineasNoFiscalHka80({ venta, empresa, cliente, items = 
   const tasa = num(venta?.tasaDeCambio) || 1;
   const totalBs = num(venta?.totalAPagarMonedaExt || venta?.totalMonedaExt);
   const totalUsd = num(venta?.totalAPagarMonedaBase || venta?.totalMonedaBase);
-  const cliNom = String(cliente?.nombre || venta?.cliente?.nombre || 'CONSUMIDOR FINAL').slice(0, 28);
+  const cliNom = String(cliente?.nombre || venta?.cliente?.nombre || 'CLIENTE EVENTUAL').slice(0, 28);
 
   const lineas = [
     'DOCUMENTO NO FISCAL - CONTROL INTERNO',
@@ -94,8 +94,9 @@ export function imprimirTicketNoFiscal80mm({
   const razon = escHtml(empresa?.razonSocial || empresa?.nombre || 'COMERCIO');
   const rifEmp = escHtml(empresa?.rif || '');
   const dirEmp = escHtml(empresa?.direccion || '');
-  const cliNombre = escHtml(cliente?.nombre || venta?.cliente?.nombre || 'CONSUMIDOR FINAL');
-  const cliRif = escHtml(cliente?.rif || venta?.cliente?.rif || 'V-000000000');
+  const cliNombre = escHtml(cliente?.nombre || venta?.cliente?.nombre || 'CLIENTE EVENTUAL');
+  const cliRifRaw = String(cliente?.rif || venta?.cliente?.rif || 'V000000000').trim().toUpperCase();
+  const cliRif = escHtml(cliRifRaw === 'V000000000' ? 'V-00000000-0' : cliRifRaw);
   const numDoc = escHtml(venta?.numeroFactura || 'NF-00000001');
 
   const filasHtml = listaItems.map((it) => {
