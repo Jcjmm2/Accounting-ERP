@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 
 namespace Tyted.API.Services
@@ -15,8 +16,8 @@ namespace Tyted.API.Services
 
         public async Task<DashboardGerencialDTO> GetDashboardAsync(int empresaId)
         {
-            // 1. Configuración de tiempo (Inicio del día actual)
-            var hoy = DateTime.Today;
+            // 1. Configuración de tiempo (Inicio del día actual en hora de Venezuela, UTC-4)
+            var hoy = FechaVenezuelaHelper.AhoraVenezuela().Date;
 
             // 2. Valor del Inventario
             // Filtramos costos negativos o absurdamente altos (corrupción de datos)

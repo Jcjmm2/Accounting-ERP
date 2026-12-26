@@ -2,49 +2,76 @@ import React, { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 
 const Dashboard = () => {
-    const { API_URL, tasa } = useContext(ConfigContext);
+    const { API_URL, tasa, empresaActiva, contextoCargado } = useContext(ConfigContext);
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
+    const empresaId = Number(empresaActiva?.id ?? 0);
+
     useEffect(() => {
+        if (!API_URL || !contextoCargado) return;
+        if (empresaId <= 0) {
+            setData(null);
+            setError(null);
+            setLoading(false);
+            return;
+        }
+
+        const controller = new AbortController();
+
         const fetchDashboardData = async () => {
             try {
                 setLoading(true);
-                
+                setError(null);
+
                 // 1. Recuperar el token del almacenamiento local
                 const token = localStorage.getItem('token');
-                
+
                 if (!token) {
                     throw new Error("No se encontró un token de sesión. Inicie sesión nuevamente.");
                 }
 
-                // 2. Configurar la petición con los Headers de Autorización
-                const response = await fetch(`${API_URL}/Dashboard/resumen-gerencial`, {
+                // 2. Configurar la petición con los Headers de Autorización y empresaId
+                const response = await fetch(`${API_URL}/Dashboard/resumen-gerencial?empresaId=${empresaId}`, {
                     method: 'GET',
                     headers: {
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${token}` // <--- CLAVE PARA EL ERROR 401
-                    }
+                        'Authorization': `Bearer ${token}`
+                    },
+                    signal: controller.signal
                 });
-                
+
                 if (response.status === 401) throw new Error("Sesión expirada o no autorizada.");
-                if (response.status === 403) throw new Error("No tienes permisos de Administrador de Sistema.");
-                if (!response.ok) throw new Error(`Error del servidor: ${response.status}`);
-                
+                if (!response.ok) {
+                    let msg = `Error del servidor: ${response.status}`;
+                    try {
+                        const errBody = await response.json();
+                        if (errBody?.message) msg = errBody.message;
+                    } catch { /* sin cuerpo JSON */ }
+                    if (response.status === 403 && msg.startsWith('Error del servidor:')) {
+                        msg = "No tienes permisos para consultar el Dashboard de esta empresa.";
+                    }
+                    throw new Error(msg);
+                }
+
                 const result = await response.json();
                 setData(result);
                 setError(null);
             } catch (err) {
+                if (err.name === 'AbortError') return;
                 console.error("Error en Dashboard:", err.message);
                 setError(err.message);
             } finally {
-                setLoading(false);
+                if (!controller.signal.aborted) {
+                    setLoading(false);
+                }
             }
         };
 
-        if (API_URL) fetchDashboardData();
-    }, [API_URL]);
+        fetchDashboardData();
+        return () => controller.abort();
+    }, [API_URL, contextoCargado, empresaId]);
 
     if (loading) return <div className="modulo-container"><p>Cargando estadísticas gerenciales...</p></div>;
     if (error) return <div className="modulo-container"><p style={{ color: '#ef4444', fontWeight: 'bold' }}>⚠️ {error}</p></div>;
