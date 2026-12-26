@@ -369,9 +369,11 @@ export const ConfigProvider = ({ children }) => {
       const respaldo = parseFloat(localStorage.getItem('tyted_tasa_activa'));
       if (respaldo > 0) setTasa(respaldo);
 
+      if (!contextoCargado || !localStorage.getItem('token')) return;
+
       try {
         const empresaId = Number(empresaActiva?.id ?? 0);
-        if (empresaId <= 0) return;
+        if (empresaId <= 0 || empresas.length === 0) return;
         const res = await fetch(`${API_URL}/TasaDeCambio/ultima?empresaId=${empresaId}`, {
           headers: getAuthHeaders()
         });
@@ -389,7 +391,7 @@ export const ConfigProvider = ({ children }) => {
     };
 
     cargarTasaActual();
-  }, [API_URL, empresaActiva, getAuthHeaders]);
+  }, [API_URL, empresaActiva?.id, empresas.length, contextoCargado, getAuthHeaders]);
 
   const login = (userData) => {
     localStorage.setItem('token', userData.token);
