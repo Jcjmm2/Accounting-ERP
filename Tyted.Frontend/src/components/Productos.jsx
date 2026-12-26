@@ -3,6 +3,7 @@ import { ConfigContext } from '../Context/ConfigContext';
 import { CATALOGO_UNECE_COMUN } from '../Utils/posCore';
 import ModalImportarProductosCsv from './Productos/ModalImportarProductosCsv';
 import ModalEtiquetasProductos from './Productos/ModalEtiquetasProductos';
+import ModalReporteProductos from './Productos/ModalReporteProductos';
 
 const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin'];
 
@@ -143,6 +144,7 @@ const Productos = () => {
   const [modalEtiquetasOpen, setModalEtiquetasOpen] = useState(false);
   const [codigosParaModalEtiquetas, setCodigosParaModalEtiquetas] = useState([]);
   const [ultimoProductoCreado, setUltimoProductoCreado] = useState(null);
+  const [modalReporteOpen, setModalReporteOpen] = useState(false);
 
   // Cambio masivo de precios
   const [preciosEditados, setPreciosEditados] = useState({}); // { [idProductoUnidad]: { precio1, precio2, precio3 } }
@@ -1191,6 +1193,16 @@ const Productos = () => {
               🏷️ Etiquetas / Habladores
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setModalReporteOpen(true)}
+            style={{
+              background: '#0369a1', color: '#fff', border: 'none', borderRadius: '8px',
+              padding: '9px 14px', cursor: 'pointer', fontWeight: 'bold'
+            }}
+          >
+            {puedeEditar ? '📑 Reporte Precios / Costos' : '📑 Lista de Precios'}
+          </button>
           {puedeEditar && (
             <>
               <button
@@ -2447,6 +2459,19 @@ const Productos = () => {
         categorias={categorias}
         codigosIniciales={codigosParaModalEtiquetas}
         onActualizarSeleccion={(nuevosCodigos) => setCodigosSeleccionadosEtiquetas(nuevosCodigos)}
+      />
+
+      <ModalReporteProductos
+        abierto={modalReporteOpen}
+        onCerrar={() => setModalReporteOpen(false)}
+        empresaId={empresaId}
+        empresaActiva={empresaActiva}
+        tasaBcv={tasaCambio}
+        puedeEditar={puedeEditar}
+        productosTodos={productos}
+        productosFiltrados={productosFiltrados}
+        categorias={categorias}
+        codigosSeleccionados={codigosSeleccionadosEtiquetas}
       />
     </div>
   );
