@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useContext, useRef, useMemo } from 'react';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, esRolSupervisor } from '../Context/ConfigContext';
 import SelectorCuentaContable from './Common/SelectorCuentaContable';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -21,10 +21,9 @@ const ESTADO_BADGE = {
 };
 
 export default function Cashea() {
-    const { API_URL, tasa, empresaActiva, user } = useContext(ConfigContext);
+    const { API_URL, tasa, empresaActiva, rolEnEmpresaActiva, user } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 0);
-    const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(empresaActiva?.rolEnEmpresa || user?.rol || '')
-        || user?.rol === 'AdministradorSistema';
+    const esSupervisor = esRolSupervisor(rolEnEmpresaActiva || empresaActiva?.rolEnEmpresa || user?.rol, user?.rol);
 
     const [tab, setTab] = useState('lotes'); // 'lotes' | 'ordenes' | 'planes' | 'rentabilidad'
     const [config, setConfig] = useState(null);

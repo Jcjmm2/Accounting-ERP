@@ -1,13 +1,12 @@
 import React, { useState, useContext } from 'react';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, esRolSupervisor } from '../Context/ConfigContext';
 
 const ModalCliente = ({ isOpen, onClose, onSelectCliente, API_URL: apiProp }) => {
-    const { API_URL: apiCtx, empresaActiva, user } = useContext(ConfigContext) || {};
+    const { API_URL: apiCtx, empresaActiva, rolEnEmpresaActiva, user } = useContext(ConfigContext) || {};
     const API_URL = apiProp || apiCtx || '';
     const empresaId = Number(empresaActiva?.id ?? 0);
     const esClinica = String(empresaActiva?.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA';
-    const rolActual = empresaActiva?.rolEnEmpresa || user?.rol || '';
-    const esSupervisor = rolActual === 'AdminEmpresa' || rolActual === 'AdministradorSistema' || user?.rol === 'AdministradorSistema';
+    const esSupervisor = esRolSupervisor(rolEnEmpresaActiva || empresaActiva?.rolEnEmpresa || user?.rol, user?.rol);
 
     const [tab, setTab] = useState('buscar'); // 'buscar' | 'nuevo' | 'vincular'
     const [busqueda, setBusqueda] = useState('');

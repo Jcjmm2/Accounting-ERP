@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useContext, useCallback } from 'react';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, normalizarRol } from '../Context/ConfigContext';
 
-const ROLES_AJUSTE = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin'];
+const ROLES_AJUSTE = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin', 'administrador', 'comprador', 'almacen'];
 
 const fmt = (v, dec = 2) => Number(v ?? 0).toLocaleString('es-VE', {
   minimumFractionDigits: dec,
@@ -49,7 +49,7 @@ const Inventario = () => {
   const empresaId = Number(empresaActiva?.id ?? 0);
   const tasaCambio = Number(tasa) || 0;
   const perfilEmpresa = String(empresaActiva?.tipoPerfil || 'CONTABLE').toUpperCase();
-  const rolUsuario = String(rolEnEmpresaActiva || user?.rol || '').trim().toLowerCase();
+  const rolUsuario = normalizarRol(rolEnEmpresaActiva || user?.rol).toLowerCase();
   const puedeAjustar = ROLES_AJUSTE.includes(rolUsuario);
 
   const getAuthHeaders = useCallback(() => ({

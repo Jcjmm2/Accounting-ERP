@@ -2,7 +2,7 @@ import React, { useState, useEffect, useContext, useCallback, useMemo } from 're
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, esRolSupervisor } from '../Context/ConfigContext';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
 import AuditoriaExpedienteCxc from './Clinica/AuditoriaExpedienteCxc';
 import { imprimirHtmlEnIframe } from '../Utils/impresionClinica';
@@ -24,12 +24,12 @@ const fmtUsd = (n) => `$${Number(n || 0).toLocaleString('en-US', { minimumFracti
 const fmtBs = (n) => `${Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.`;
 
 const CuentasPorCobrar = () => {
-    const { API_URL, tasa, empresaActiva, user } = useContext(ConfigContext);
+    const { API_URL, tasa, empresaActiva, rolEnEmpresaActiva, user } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 1);
     const tipoPerfil = String(empresaActiva?.tipoPerfil || 'CONTABLE').toUpperCase();
     const esClinica = tipoPerfil === 'ERP_CLINICA';
     const esOperativo = tipoPerfil === 'ERP_CLINICA' || tipoPerfil === 'ERP_COMERCIAL';
-    const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(empresaActiva?.rolEnEmpresa || user?.rol || '') || user?.rol === 'AdministradorSistema';
+    const esSupervisor = esRolSupervisor(rolEnEmpresaActiva || empresaActiva?.rolEnEmpresa || user?.rol, user?.rol);
     const [vistaTab, setVistaTab] = useState('cartera'); // 'cartera' | 'auditoria'
     const [estadoFiltro, setEstadoFiltro] = useState('PENDIENTES'); // 'PENDIENTES' | 'PAGADAS' | 'TODAS'
     const [auditoriaTarget, setAuditoriaTarget] = useState(null);

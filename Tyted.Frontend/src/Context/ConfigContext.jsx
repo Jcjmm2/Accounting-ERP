@@ -72,6 +72,37 @@ const buildDefaultPeriodo = () => {
 };
 
 // eslint-disable-next-line react-refresh/only-export-components -- Utilidad pura compartida junto al Provider
+export const ALIAS_ROLES = {
+  administrador: 'AdminEmpresa',
+  cajero: 'FacturacionCaja',
+  analista: 'Auditor',
+  comprador: 'AlmacenCompras',
+  almacen: 'AlmacenCompras',
+  adminempresa: 'AdminEmpresa',
+  facturacioncaja: 'FacturacionCaja',
+  auditor: 'Auditor',
+  almacencompras: 'AlmacenCompras',
+  administradorsistema: 'AdministradorSistema',
+  superadmin: 'SuperAdmin',
+  contador: 'Contador'
+};
+
+// eslint-disable-next-line react-refresh/only-export-components -- Utilidad pura compartida junto al Provider
+export const normalizarRol = (rol) => {
+  const raw = String(rol || '').trim();
+  if (!raw) return '';
+  return ALIAS_ROLES[raw.toLowerCase()] || raw;
+};
+
+// eslint-disable-next-line react-refresh/only-export-components -- Utilidad pura compartida junto al Provider
+export const esRolSupervisor = (rolEfectivo, rolGlobal) => {
+  const ef = normalizarRol(rolEfectivo);
+  const gl = normalizarRol(rolGlobal);
+  return ['AdminEmpresa', 'AdministradorSistema', 'SuperAdmin'].includes(ef)
+    || ['AdministradorSistema', 'SuperAdmin'].includes(gl);
+};
+
+// eslint-disable-next-line react-refresh/only-export-components -- Utilidad pura compartida junto al Provider
 export const normalizarEmpresa = (empresa = {}) => {
   const tipoPerfil = empresa.tipoPerfil || 'CONTABLE';
   const esComercial = String(tipoPerfil).toUpperCase() === 'ERP_COMERCIAL';
@@ -191,15 +222,17 @@ export const ConfigProvider = ({ children }) => {
   }, [API_URL, getAuthHeaders]);
 
   // Consulta el rol efectivo del usuario dentro de una empresa (endpoint mi-acceso).
-  // Devuelve el rol efectivo (RolEnEmpresa || rol global) o null si falla/403.
+  // Devuelve el rol canónico efectivo (normalizando alias legacy como Administrador -> AdminEmpresa)
+  // o null si falla/403.
   const cargarRolEnEmpresa = useCallback(async (empresaId) => {
     try {
       const res = await fetch(`${API_URL}/Empresa/mi-acceso?empresaId=${empresaId}`, { headers: getAuthHeaders() });
       if (!res.ok) return null;
       const data = await res.json();
       const rolGlobal = String(data?.rolGlobal || '').trim();
-      if (rolGlobal.toLowerCase() === 'administradorsistema') return rolGlobal;
-      return data?.rolEfectivo || data?.rolGlobal || null;
+      if (rolGlobal.toLowerCase() === 'administradorsistema') return normalizarRol(rolGlobal);
+      const rolEfectivo = data?.rolEfectivo || data?.rolGlobal || null;
+      return rolEfectivo ? normalizarRol(rolEfectivo) : null;
     } catch {
       return null;
     }

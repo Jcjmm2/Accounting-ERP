@@ -1,5 +1,5 @@
 import { useState, useEffect, useContext, useRef, useMemo } from 'react';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, esRolSupervisor } from '../Context/ConfigContext';
 import ArqueoCaja from './ArqueoCaja';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
 import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
@@ -70,13 +70,10 @@ const siguienteNumeroFiscal = (ult) => {
 };
 
 export default function FacturacionPOS() {
-  const { tasa, API_URL, empresaActiva, user } = useContext(ConfigContext);
+  const { tasa, API_URL, empresaActiva, rolEnEmpresaActiva, user } = useContext(ConfigContext);
   const empresaId = Number(empresaActiva?.id ?? 0);
   const habilitarCashea = Boolean(empresaActiva?.habilitarCashea);
-  const rolActivoPos = String(empresaActiva?.rolEnEmpresa || user?.rol || '').trim().toUpperCase();
-  const rolGlobalPos = String(user?.rol || '').trim().toUpperCase();
-  const esSupervisor = ['ADMINEMPRESA', 'ADMINISTRADORSISTEMA', 'SUPERADMIN'].includes(rolActivoPos)
-    || ['ADMINISTRADORSISTEMA', 'SUPERADMIN'].includes(rolGlobalPos);
+  const esSupervisor = esRolSupervisor(rolEnEmpresaActiva || empresaActiva?.rolEnEmpresa || user?.rol, user?.rol);
 
   const token = localStorage.getItem('token') || sessionStorage.getItem('token');
   const headers = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token });
