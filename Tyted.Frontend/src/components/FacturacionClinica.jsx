@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext, useRef } from 'react';
+import { useState, useEffect, useContext, useRef, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import ArqueoCaja from './ArqueoCaja';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
@@ -27,6 +27,7 @@ import {
   infoMetodo,
   esMetodoUSD,
   crearFilaPago,
+  obtenerMetodosPagoEmpresa,
   nuevoUid,
   incrementarControl,
   calcularTotalesLote,
@@ -196,8 +197,26 @@ export default function FacturacionClinica() {
   const [usarTasaHistoricaOrigen, setUsarTasaHistoricaOrigen] = useState(false);
   const [usernameSupTasa, setUsernameSupTasa] = useState('');
   const [claveSupTasa, setClaveSupTasa] = useState('');
-  const [pagosLista, setPagosLista] = useState(() => [crearFilaPago('EFECTIVO_USD', '')]);
+  const [pagosLista, setPagosLista] = useState(() => [
+    crearFilaPago(obtenerMetodosPagoEmpresa(empresaActiva).metodoDefecto, '')
+  ]);
   const [cuentaCajaId, setCuentaCajaId] = useState('');
+
+  const { metodosActivos, metodoDefecto } = useMemo(
+    () => obtenerMetodosPagoEmpresa(empresaActiva),
+    [empresaActiva]
+  );
+
+  useEffect(() => {
+    const id = setTimeout(() => {
+      setPagosLista((prev) => {
+        if (prev.length !== 1 || String(prev[0]?.monto || '').trim()) return prev;
+        if (prev[0].metodoPago === metodoDefecto) return prev;
+        return [{ ...prev[0], metodoPago: metodoDefecto, cuentaBancariaId: '', referencia: '' }];
+      });
+    }, 0);
+    return () => clearTimeout(id);
+  }, [empresaId, metodoDefecto]);
 
   // --- búsqueda ---
   const [pestana, setPestana] = useState('todos');
@@ -1178,7 +1197,7 @@ export default function FacturacionClinica() {
     }
     if (!esCredito && !sinInicialCashea) {
       for (const fila of pagosActivos) {
-        const metaMetodo = infoMetodo(fila.metodoPago);
+        const metaMetodo = infoMetodo(fila.metodoPago, metodosActivos);
         if (metaMetodo.requiereBanco && cuentasBancarias.length > 0 && !fila.cuentaBancariaId) {
           alert(`Seleccione el Banco / Punto de Venta receptor para ${metaMetodo.label}.`);
           return;
@@ -1424,7 +1443,7 @@ export default function FacturacionClinica() {
       setClienteFiscal(null);
       setPacienteId(''); setPaciente(''); setCedulaHistoria('');
       setMedicoTratanteId(''); setCartaAval('');
-      setPagosLista([crearFilaPago('EFECTIVO_USD', '')]);
+      setPagosLista([crearFilaPago(metodoDefecto, '')]);
       setAnticiposDisponibles([]);
       setAnticiposAplicados([]);
       setCuentaCajaId('');
@@ -2181,7 +2200,7 @@ export default function FacturacionClinica() {
                           const checked = e.target.checked;
                           setCasheaSinInicial(checked);
                           if (checked) {
-                            setPagosLista([crearFilaPago('EFECTIVO_USD', '')]);
+                            setPagosLista([crearFilaPago(metodoDefecto, '')]);
                             setAnticiposAplicados([]);
                             setCuentaCajaId('');
                           }
@@ -2224,7 +2243,7 @@ export default function FacturacionClinica() {
                   <span style={{ fontSize: '0.72rem', color: C.mute, fontWeight: 'bold' }}>Formas de Pago Recibidas</span>
                   <button
                     type="button"
-                    onClick={() => setPagosLista((prev) => [...prev, crearFilaPago('TRANSFERENCIA', '')])}
+                    onClick={() => setPagosLista((prev) => [...prev, crearFilaPago(metodoDefecto, '')])}
                     style={{ ...bEstilo(C.azul), padding: '3px 8px', fontSize: '0.7rem' }}
                   >
                     + Agregar pago
@@ -2232,7 +2251,7 @@ export default function FacturacionClinica() {
                 </div>
 
                 {pagosLista.map((fila) => {
-                  const metaMetodo = infoMetodo(fila.metodoPago);
+                  const metaMetodo = infoMetodo(fila.metodoPago, metodosActivos);
                   const esUsd = metaMetodo.moneda === 'USD';
                   const montoVal = num(fila.monto);
                   return (
@@ -2243,7 +2262,7 @@ export default function FacturacionClinica() {
                           onChange={(e) => setPagosLista((prev) => prev.map((x) => x.uid === fila.uid ? { ...x, metodoPago: e.target.value, cuentaBancariaId: '', referencia: '' } : x))}
                           style={{ ...inputEstilo, flex: 1, padding: '5px', fontSize: '0.74rem' }}
                         >
-                          {METODOS_LISTA.map((m) => <option key={m.codigo} value={m.codigo}>{m.label}</option>)}
+                          {(metodosActivos.length > 0 ? metodosActivos : METODOS_LISTA).map((m) => <option key={m.codigo} value={m.codigo}>{m.label}</option>)}
                         </select>
                         <input
                           type="number"

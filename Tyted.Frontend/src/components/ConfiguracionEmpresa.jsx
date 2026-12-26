@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useContext, useMemo } from 'react';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, normalizarEmpresa } from '../Context/ConfigContext';
 import { contabilidadApi, mensajeErrorApi } from '../Services/Contabilidad/ContabilidadApi';
 import FiscalAgentClient from '../Services/Fiscal/FiscalAgentClient';
 import { obtenerEstacionLocal } from '../Services/Fiscal/EstacionLocalStorage';
 import ConfigurarCajaModal from './Fiscal/ConfigurarCajaModal';
+import { METODOS_CATALOGO_MAESTRO, calcularPrecioDesdeCosto, fmt2 } from '../Utils/posCore';
 
 // ---------------------------------------------------------------------------
 // HELPERS DE PERIODOS (fuera del componente)
@@ -75,6 +76,34 @@ const MAPA_MEDIOS_HKA80_DEFECTO = {
     DIVISA_5: '24'
 };
 
+const construirMetodosDesdeEmpresa = (rawJson) => {
+    const base = METODOS_CATALOGO_MAESTRO.map((m, i) => ({ ...m, orden: i + 1 }));
+    if (!rawJson || !String(rawJson).trim()) return base;
+    try {
+        const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+        if (!Array.isArray(parsed) || parsed.length === 0) return base;
+        const mapParsed = new Map();
+        parsed.forEach((p, idx) => {
+            const cod = String(p?.codigo || '').trim().toUpperCase();
+            if (!cod) return;
+            mapParsed.set(cod, { ...p, codigo: cod, orden: Number.isFinite(Number(p?.orden)) ? Number(p.orden) : (idx + 1) });
+        });
+        const merged = base.map((b) => {
+            const found = mapParsed.get(b.codigo);
+            if (!found) return b;
+            return {
+                ...b,
+                label: String(found.label || b.label).trim(),
+                activo: found.activo !== false,
+                orden: found.orden
+            };
+        });
+        return merged.sort((a, b) => a.orden - b.orden).map((m, idx) => ({ ...m, orden: idx + 1 }));
+    } catch {
+        return base;
+    }
+};
+
 const ConfiguracionEmpresa = () => {
     // 1. Extraemos el contexto global para gobernar toda la app
     const { 
@@ -83,6 +112,7 @@ const ConfiguracionEmpresa = () => {
         empresas, 
         periodos, 
         empresaActiva, 
+        setEmpresaActiva,
         periodoActivo, 
         seleccionarEmpresa, 
         seleccionarPeriodo 
@@ -110,7 +140,13 @@ const ConfiguracionEmpresa = () => {
         apiKeyAgenteFiscal: '',
         serialMaquinaFiscal: '',
         puertoComFiscal: 'COM3',
-        mapaMediosPagoFiscalJson: JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2)
+        mapaMediosPagoFiscalJson: JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2),
+        margenPrecio1Defecto: '',
+        margenPrecio2Defecto: '',
+        margenPrecio3Defecto: '',
+        metodoCalculoMargen: 'SOBRE_COSTO',
+        metodosPagoConfig: construirMetodosDesdeEmpresa(null),
+        metodoPagoDefecto: 'EFECTIVO_USD'
     });
 
     const [probandoHka80, setProbandoHka80] = useState(false);
@@ -136,7 +172,13 @@ const ConfiguracionEmpresa = () => {
         apiKeyAgenteFiscal: '',
         serialMaquinaFiscal: '',
         puertoComFiscal: 'COM3',
-        mapaMediosPagoFiscalJson: JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2)
+        mapaMediosPagoFiscalJson: JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2),
+        margenPrecio1Defecto: '',
+        margenPrecio2Defecto: '',
+        margenPrecio3Defecto: '',
+        metodoCalculoMargen: 'SOBRE_COSTO',
+        metodosPagoConfig: construirMetodosDesdeEmpresa(null),
+        metodoPagoDefecto: 'EFECTIVO_USD'
     });
 
     // --- Configuración de Imprenta Digital (TFHKA v2.3) ---
@@ -228,7 +270,13 @@ const ConfiguracionEmpresa = () => {
                 apiKeyAgenteFiscal: empresaActiva.apiKeyAgenteFiscal || '',
                 serialMaquinaFiscal: empresaActiva.serialMaquinaFiscal || '',
                 puertoComFiscal: empresaActiva.puertoComFiscal || 'COM3',
-                mapaMediosPagoFiscalJson: empresaActiva.mapaMediosPagoFiscalJson || JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2)
+                mapaMediosPagoFiscalJson: empresaActiva.mapaMediosPagoFiscalJson || JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2),
+                margenPrecio1Defecto: empresaActiva.margenPrecio1Defecto ?? '',
+                margenPrecio2Defecto: empresaActiva.margenPrecio2Defecto ?? '',
+                margenPrecio3Defecto: empresaActiva.margenPrecio3Defecto ?? '',
+                metodoCalculoMargen: empresaActiva.metodoCalculoMargen || 'SOBRE_COSTO',
+                metodosPagoConfig: construirMetodosDesdeEmpresa(empresaActiva.metodosPagoConfigJson),
+                metodoPagoDefecto: empresaActiva.metodoPagoDefecto || 'EFECTIVO_USD'
             });
             setEstadoHka80(null);
             setErrorHka80('');
@@ -741,12 +789,40 @@ const ConfiguracionEmpresa = () => {
     const guardarDatosEmpresa = async (e) => {
         e.preventDefault();
         try {
+            const listaMetodos = Array.isArray(empresaEdit.metodosPagoConfig)
+                ? empresaEdit.metodosPagoConfig.map((m, idx) => ({ ...m, orden: idx + 1 }))
+                : construirMetodosDesdeEmpresa(null);
+            const activos = listaMetodos.filter((m) => m.activo);
+            if (activos.length === 0) {
+                alert('⚠️ Debe mantener al menos un método de pago activo en caja.');
+                return;
+            }
+            const defectoFinal = activos.some((m) => m.codigo === empresaEdit.metodoPagoDefecto)
+                ? empresaEdit.metodoPagoDefecto
+                : activos[0].codigo;
+
+            const toNullableDec = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
+            const payload = {
+                ...empresaEdit,
+                margenPrecio1Defecto: toNullableDec(empresaEdit.margenPrecio1Defecto),
+                margenPrecio2Defecto: toNullableDec(empresaEdit.margenPrecio2Defecto),
+                margenPrecio3Defecto: toNullableDec(empresaEdit.margenPrecio3Defecto),
+                metodoCalculoMargen: empresaEdit.metodoCalculoMargen || 'SOBRE_COSTO',
+                metodosPagoConfigJson: JSON.stringify(listaMetodos),
+                metodoPagoDefecto: defectoFinal
+            };
+            delete payload.metodosPagoConfig;
+
             const res = await fetch(`${API_URL}/Empresa/configuracion`, {
                 method: 'PUT',
                 headers: getAuthHeaders(),
-                body: JSON.stringify(empresaEdit)
+                body: JSON.stringify(payload)
             });
             if (res.ok) {
+                const data = await res.json().catch(() => null);
+                if (data?.empresa) {
+                    setEmpresaActiva(normalizarEmpresa(data.empresa));
+                }
                 alert("✅ Datos de la empresa actualizados correctamente.");
                 await refrescarContextoContable();
             } else {
@@ -1243,6 +1319,172 @@ const ConfiguracionEmpresa = () => {
                             />
                             Incluir &lt;FechaOperacion&gt; en XML ISLR SENIAT (desactivado = esquema estándar de 6 nodos XSD v2.3)
                         </label>
+
+                        {(empresaEdit.tipoPerfil === 'ERP_COMERCIAL' || empresaEdit.tipoPerfil === 'ERP_CLINICA') && (
+                            <div style={{ marginTop: '10px', padding: '12px', background: '#0f172a', borderRadius: '8px', border: '1px solid #0284c7', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                <div style={{ fontSize: '0.84rem', fontWeight: 'bold', color: '#38bdf8' }}>
+                                    💹 Reglas de Márgenes Sugeridos (P1 / P2 / P3)
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
+                                    <div>
+                                        <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>% Precio 1</label>
+                                        <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            placeholder="Ej. 10"
+                                            value={empresaEdit.margenPrecio1Defecto ?? ''}
+                                            onChange={e => setEmpresaEdit({ ...empresaEdit, margenPrecio1Defecto: e.target.value })}
+                                            style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #475569', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>% Precio 2</label>
+                                        <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            placeholder="Ej. 6"
+                                            value={empresaEdit.margenPrecio2Defecto ?? ''}
+                                            onChange={e => setEmpresaEdit({ ...empresaEdit, margenPrecio2Defecto: e.target.value })}
+                                            style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #475569', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>% Precio 3</label>
+                                        <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            placeholder="Ej. 15"
+                                            value={empresaEdit.margenPrecio3Defecto ?? ''}
+                                            onChange={e => setEmpresaEdit({ ...empresaEdit, margenPrecio3Defecto: e.target.value })}
+                                            style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #475569', color: '#fff', fontSize: '0.82rem', boxSizing: 'border-box' }}
+                                        />
+                                    </div>
+                                </div>
+                                <div>
+                                    <label style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Fórmula de Cálculo:</label>
+                                    <select
+                                        value={empresaEdit.metodoCalculoMargen || 'SOBRE_COSTO'}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, metodoCalculoMargen: e.target.value })}
+                                        style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #475569', color: '#fff', fontSize: '0.8rem', marginTop: '2px' }}
+                                    >
+                                        <option value="SOBRE_COSTO">Sobre el Costo: Costo × (1 + % / 100)</option>
+                                        <option value="MARGEN_VENTA">Margen sobre Venta: Costo / (1 - % / 100)</option>
+                                    </select>
+                                </div>
+                                <div style={{ fontSize: '0.74rem', color: '#6ee7b7', background: '#052e16', padding: '6px 9px', borderRadius: '6px', border: '1px solid #10b981' }}>
+                                    Ejemplo Costo $10,00 →{' '}
+                                    P1: <b>{(() => { const p = calcularPrecioDesdeCosto(10, 1, empresaEdit.margenPrecio1Defecto, empresaEdit.metodoCalculoMargen); return p != null ? `$${fmt2(p)}` : 'Sin regla'; })()}</b> ·{' '}
+                                    P2: <b>{(() => { const p = calcularPrecioDesdeCosto(10, 1, empresaEdit.margenPrecio2Defecto, empresaEdit.metodoCalculoMargen); return p != null ? `$${fmt2(p)}` : 'Sin regla'; })()}</b> ·{' '}
+                                    P3: <b>{(() => { const p = calcularPrecioDesdeCosto(10, 1, empresaEdit.margenPrecio3Defecto, empresaEdit.metodoCalculoMargen); return p != null ? `$${fmt2(p)}` : 'Sin regla'; })()}</b> (Base sin IVA)
+                                </div>
+                            </div>
+                        )}
+
+                        {(empresaEdit.tipoPerfil === 'ERP_COMERCIAL' || empresaEdit.tipoPerfil === 'ERP_CLINICA') && (
+                            <div style={{ marginTop: '10px', padding: '12px', background: '#0f172a', borderRadius: '8px', border: '1px solid #10b981', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                                    <span style={{ fontSize: '0.84rem', fontWeight: 'bold', color: '#34d399' }}>💳 Métodos de Pago en Caja (POS)</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setEmpresaEdit({
+                                            ...empresaEdit,
+                                            metodosPagoConfig: construirMetodosDesdeEmpresa(null),
+                                            metodoPagoDefecto: 'EFECTIVO_USD'
+                                        })}
+                                        style={{ background: '#334155', color: '#e2e8f0', border: 'none', borderRadius: '5px', padding: '4px 8px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 'bold' }}
+                                    >
+                                        ↺ Restaurar métodos por defecto
+                                    </button>
+                                </div>
+
+                                <div>
+                                    <label style={{ fontSize: '0.72rem', color: '#fcd34d', fontWeight: 'bold' }}>⭐ Primera opción / Método predeterminado para cajeros:</label>
+                                    <select
+                                        value={empresaEdit.metodoPagoDefecto || 'EFECTIVO_USD'}
+                                        onChange={e => setEmpresaEdit({ ...empresaEdit, metodoPagoDefecto: e.target.value })}
+                                        style={{ width: '100%', padding: '6px', borderRadius: '6px', background: '#1e293b', border: '1px solid #f59e0b', color: '#fff', fontSize: '0.8rem', marginTop: '3px' }}
+                                    >
+                                        {(empresaEdit.metodosPagoConfig || []).filter(m => m.activo).map(m => (
+                                            <option key={m.codigo} value={m.codigo}>{m.label} ({m.moneda})</option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                    {(empresaEdit.metodosPagoConfig || []).map((m, idx, arrMet) => (
+                                        <div key={m.codigo} style={{ display: 'grid', gridTemplateColumns: '24px 1fr auto auto auto', gap: '6px', alignItems: 'center', background: '#1e293b', padding: '5px 8px', borderRadius: '6px', fontSize: '0.75rem' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={Boolean(m.activo)}
+                                                onChange={e => {
+                                                    const nuevoActivo = e.target.checked;
+                                                    if (!nuevoActivo && arrMet.filter(x => x.activo).length <= 1) {
+                                                        alert('Debe quedar al menos un método de pago activo.');
+                                                        return;
+                                                    }
+                                                    const nextLista = arrMet.map((x, i) => (i === idx ? { ...x, activo: nuevoActivo } : x));
+                                                    const activos = nextLista.filter(x => x.activo);
+                                                    const defNext = activos.some(x => x.codigo === empresaEdit.metodoPagoDefecto)
+                                                        ? empresaEdit.metodoPagoDefecto
+                                                        : activos[0].codigo;
+                                                    setEmpresaEdit({ ...empresaEdit, metodosPagoConfig: nextLista, metodoPagoDefecto: defNext });
+                                                }}
+                                            />
+                                            <input
+                                                value={m.label}
+                                                maxLength={40}
+                                                onChange={e => {
+                                                    const val = e.target.value;
+                                                    setEmpresaEdit({
+                                                        ...empresaEdit,
+                                                        metodosPagoConfig: arrMet.map((x, i) => (i === idx ? { ...x, label: val } : x))
+                                                    });
+                                                }}
+                                                style={{ background: '#0f172a', color: '#f8fafc', border: '1px solid #334155', borderRadius: '4px', padding: '3px 6px', fontSize: '0.75rem' }}
+                                            />
+                                            <span style={{ color: m.moneda === 'USD' ? '#34d399' : '#60a5fa', fontWeight: 'bold', fontSize: '0.7rem' }}>
+                                                {m.moneda}{m.requiereBanco ? '·Bco' : ''}{m.requiereRef ? '·Ref' : ''}
+                                            </span>
+                                            <div style={{ display: 'flex', gap: '2px' }}>
+                                                <button
+                                                    type="button"
+                                                    disabled={idx === 0}
+                                                    onClick={() => {
+                                                        const copia = [...arrMet];
+                                                        [copia[idx - 1], copia[idx]] = [copia[idx], copia[idx - 1]];
+                                                        setEmpresaEdit({ ...empresaEdit, metodosPagoConfig: copia.map((x, k) => ({ ...x, orden: k + 1 })) });
+                                                    }}
+                                                    style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', padding: '2px 5px', cursor: idx === 0 ? 'default' : 'pointer', opacity: idx === 0 ? 0.35 : 1 }}
+                                                >↑</button>
+                                                <button
+                                                    type="button"
+                                                    disabled={idx === arrMet.length - 1}
+                                                    onClick={() => {
+                                                        const copia = [...arrMet];
+                                                        [copia[idx + 1], copia[idx]] = [copia[idx], copia[idx + 1]];
+                                                        setEmpresaEdit({ ...empresaEdit, metodosPagoConfig: copia.map((x, k) => ({ ...x, orden: k + 1 })) });
+                                                    }}
+                                                    style={{ background: '#334155', color: '#fff', border: 'none', borderRadius: '4px', padding: '2px 5px', cursor: idx === arrMet.length - 1 ? 'default' : 'pointer', opacity: idx === arrMet.length - 1 ? 0.35 : 1 }}
+                                                >↓</button>
+                                            </div>
+                                            <label style={{ display: 'flex', alignItems: 'center', gap: '3px', cursor: m.activo ? 'pointer' : 'not-allowed', opacity: m.activo ? 1 : 0.4 }}>
+                                                <input
+                                                    type="radio"
+                                                    name="metodoDefectoRadio"
+                                                    disabled={!m.activo}
+                                                    checked={empresaEdit.metodoPagoDefecto === m.codigo}
+                                                    onChange={() => setEmpresaEdit({ ...empresaEdit, metodoPagoDefecto: m.codigo })}
+                                                />
+                                                <span>⭐</span>
+                                            </label>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
 
                         <button type="submit" style={{ marginTop: '8px', padding: '8px', background: '#2563eb', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>
                             💾 Actualizar Empresa Activa

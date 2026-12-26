@@ -1775,6 +1775,27 @@ namespace Tyted.API.Migrations
                     b.Property<string>("MapaMediosPagoFiscalJson")
                         .HasColumnType("text");
 
+                    b.Property<decimal?>("MargenPrecio1Defecto")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal?>("MargenPrecio2Defecto")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<decimal?>("MargenPrecio3Defecto")
+                        .HasColumnType("decimal(18, 4)");
+
+                    b.Property<string>("MetodoCalculoMargen")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("MetodoPagoDefecto")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("MetodosPagoConfigJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("MomentoRetencionIslrDefecto")
                         .IsRequired()
                         .ValueGeneratedOnAdd()

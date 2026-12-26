@@ -94,6 +94,28 @@ namespace Tyted.API.Models
         /// <summary>Mapeo JSON de medios Tyted → códigos HKA80 (01..24). Bloqueado '07' para divisas IGTF.</summary>
         public string? MapaMediosPagoFiscalJson { get; set; }
 
+        // --- MÁRGENES SUGERIDOS POR LISTA DE PRECIOS ---
+        [Column(TypeName = "decimal(6,2)")]
+        public decimal? MargenPrecio1Defecto { get; set; }
+
+        [Column(TypeName = "decimal(6,2)")]
+        public decimal? MargenPrecio2Defecto { get; set; }
+
+        [Column(TypeName = "decimal(6,2)")]
+        public decimal? MargenPrecio3Defecto { get; set; }
+
+        /// <summary>Método de cálculo de precios sugeridos: "SOBRE_COSTO" | "MARGEN_VENTA".</summary>
+        [Required, StringLength(20)]
+        public string MetodoCalculoMargen { get; set; } = "SOBRE_COSTO";
+
+        // --- MÉTODOS DE PAGO EN CAJA (POS) ---
+        /// <summary>Lista JSON de métodos de pago configurables por empresa.</summary>
+        public string? MetodosPagoConfigJson { get; set; }
+
+        /// <summary>Código del método de pago predeterminado para cajeros (ej. EFECTIVO_VES, PUNTO_VENTA).</summary>
+        [StringLength(40)]
+        public string? MetodoPagoDefecto { get; set; }
+
         // Opcional: Para el pie de página de facturas
         public string? LeyendaFactura { get; set; }
     }

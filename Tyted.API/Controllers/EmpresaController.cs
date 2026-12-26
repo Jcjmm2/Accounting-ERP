@@ -21,6 +21,116 @@ namespace Tyted.API.Controllers
         private static readonly string[] PerfilesValidos = { "CONTABLE", "ERP_CLINICA", "ERP_COMERCIAL" };
         private static readonly string[] FormatosEmisionValidos = { "FORMA_LIBRE", "DIGITAL", "MAQUINA_FISCAL", "TICKET_NO_FISCAL" };
         private static readonly string[] MomentosRetencionIslrValidos = { "ABONO_EN_CUENTA", "AL_PAGAR" };
+        private static readonly string[] MetodosCalculoMargenValidos = { "SOBRE_COSTO", "MARGEN_VENTA" };
+
+        private sealed class MetodoPagoConfigItemDto
+        {
+            public string Codigo { get; set; } = string.Empty;
+            public string Label { get; set; } = string.Empty;
+            public string Moneda { get; set; } = "VES";
+            public bool Activo { get; set; } = true;
+            public int Orden { get; set; }
+            public bool RequiereBanco { get; set; }
+            public bool RequiereRef { get; set; }
+        }
+
+        private static string? NormalizarYValidarMargenesYMetodosPago(Empresa empresa)
+        {
+            empresa.MetodoCalculoMargen = string.IsNullOrWhiteSpace(empresa.MetodoCalculoMargen)
+                ? "SOBRE_COSTO"
+                : empresa.MetodoCalculoMargen.Trim().ToUpperInvariant();
+            if (!MetodosCalculoMargenValidos.Contains(empresa.MetodoCalculoMargen))
+                return "MetodoCalculoMargen inválido. Use: SOBRE_COSTO o MARGEN_VENTA.";
+
+            decimal? ValidarMargen(decimal? val, string nombre)
+            {
+                if (!val.HasValue) return null;
+                var v = Math.Round(val.Value, 2, MidpointRounding.AwayFromZero);
+                if (v < 0m)
+                    throw new ArgumentException($"{nombre} no puede ser negativo.");
+                if (empresa.MetodoCalculoMargen == "MARGEN_VENTA" && v >= 100m)
+                    throw new ArgumentException($"{nombre} en modo Margen sobre Venta debe ser menor a 100%.");
+                if (empresa.MetodoCalculoMargen == "SOBRE_COSTO" && v > 1000m)
+                    throw new ArgumentException($"{nombre} en modo Sobre el Costo no puede superar 1000%.");
+                return v;
+            }
+
+            try
+            {
+                empresa.MargenPrecio1Defecto = ValidarMargen(empresa.MargenPrecio1Defecto, "Margen Precio 1");
+                empresa.MargenPrecio2Defecto = ValidarMargen(empresa.MargenPrecio2Defecto, "Margen Precio 2");
+                empresa.MargenPrecio3Defecto = ValidarMargen(empresa.MargenPrecio3Defecto, "Margen Precio 3");
+            }
+            catch (ArgumentException ex)
+            {
+                return ex.Message;
+            }
+
+            empresa.MetodoPagoDefecto = string.IsNullOrWhiteSpace(empresa.MetodoPagoDefecto)
+                ? null
+                : empresa.MetodoPagoDefecto.Trim().ToUpperInvariant();
+
+            if (!string.IsNullOrWhiteSpace(empresa.MetodosPagoConfigJson))
+            {
+                List<MetodoPagoConfigItemDto>? items;
+                try
+                {
+                    items = System.Text.Json.JsonSerializer.Deserialize<List<MetodoPagoConfigItemDto>>(
+                        empresa.MetodosPagoConfigJson,
+                        new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                }
+                catch
+                {
+                    return "MetodosPagoConfigJson debe ser un arreglo JSON válido.";
+                }
+
+                if (items == null || items.Count == 0)
+                    return "MetodosPagoConfigJson debe contener al menos un método de pago.";
+
+                var normalizados = new List<MetodoPagoConfigItemDto>();
+                foreach (var it in items)
+                {
+                    var cod = (it.Codigo ?? string.Empty).Trim().ToUpperInvariant();
+                    if (string.IsNullOrWhiteSpace(cod)) continue;
+                    var mon = (cod == "EFECTIVO_USD" || cod == "ZELLE" || string.Equals(it.Moneda?.Trim(), "USD", StringComparison.OrdinalIgnoreCase))
+                        ? "USD"
+                        : "VES";
+                    normalizados.Add(new MetodoPagoConfigItemDto
+                    {
+                        Codigo = cod,
+                        Label = string.IsNullOrWhiteSpace(it.Label) ? cod : it.Label.Trim(),
+                        Moneda = mon,
+                        Activo = it.Activo,
+                        Orden = it.Orden,
+                        RequiereBanco = it.RequiereBanco,
+                        RequiereRef = it.RequiereRef
+                    });
+                }
+
+                var activos = normalizados.Where(m => m.Activo).OrderBy(m => m.Orden).ToList();
+                if (activos.Count == 0)
+                    return "Debe mantener al menos un método de pago activo en caja.";
+
+                if (string.IsNullOrWhiteSpace(empresa.MetodoPagoDefecto)
+                    || !activos.Any(m => string.Equals(m.Codigo, empresa.MetodoPagoDefecto, StringComparison.OrdinalIgnoreCase)))
+                {
+                    empresa.MetodoPagoDefecto = activos[0].Codigo;
+                }
+
+                empresa.MetodosPagoConfigJson = System.Text.Json.JsonSerializer.Serialize(
+                    normalizados.OrderBy(m => m.Orden).ToList(),
+                    new System.Text.Json.JsonSerializerOptions
+                    {
+                        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+                    });
+            }
+            else
+            {
+                empresa.MetodosPagoConfigJson = null;
+            }
+
+            return null;
+        }
 
         public EmpresaController(TytedContext context, EmpresaAccessService access)
         {
@@ -299,6 +409,10 @@ namespace Tyted.API.Controllers
             if (empresa.Id <= 0)
                 return BadRequest("Debe indicar una empresa existente.");
 
+            var errMargenPagos = NormalizarYValidarMargenesYMetodosPago(empresa);
+            if (errMargenPagos != null)
+                return BadRequest(errMargenPagos);
+
             var empresaExistente = await _context.Empresa.FindAsync(empresa.Id);
 
             if (empresaExistente == null)
@@ -312,7 +426,7 @@ namespace Tyted.API.Controllers
             try
             {
                 await _context.SaveChangesAsync();
-                return Ok(new { message = "Datos de empresa actualizados correctamente" });
+                return Ok(new { message = "Datos de empresa actualizados correctamente", empresa = empresaExistente });
             }
             catch (Exception ex)
             {
@@ -464,6 +578,10 @@ namespace Tyted.API.Controllers
                 ? null
                 : empresa.NumeroLicenciaLicores.Trim();
         }
+
+        var errMargenPagos = NormalizarYValidarMargenesYMetodosPago(empresa);
+        if (errMargenPagos != null)
+            return BadRequest(errMargenPagos);
 
         // Opcional: Validar si ya existe un RIF igual
         var existeRif = await _context.Empresa.AnyAsync(e => e.RIF == empresa.RIF);

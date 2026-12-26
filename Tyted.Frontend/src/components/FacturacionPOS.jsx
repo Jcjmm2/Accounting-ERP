@@ -21,6 +21,7 @@ import {
   infoMetodo,
   esMetodoUSD,
   crearFilaPago,
+  obtenerMetodosPagoEmpresa,
   incrementarControl,
   calcularTotalesLote,
   validarClienteParaEmisionDigital,
@@ -110,8 +111,26 @@ export default function FacturacionPOS() {
   const [usarTasaHistoricaOrigen, setUsarTasaHistoricaOrigen] = useState(false);
   const [usernameSupTasa, setUsernameSupTasa] = useState('');
   const [claveSupTasa, setClaveSupTasa] = useState('');
-  const [pagosLista, setPagosLista] = useState(() => [crearFilaPago('EFECTIVO_USD', '')]);
+  const [pagosLista, setPagosLista] = useState(() => [
+    crearFilaPago(obtenerMetodosPagoEmpresa(empresaActiva).metodoDefecto, '')
+  ]);
   const [cuentaCajaId, setCuentaCajaId] = useState('');
+
+  const { metodosActivos, metodoDefecto } = useMemo(
+    () => obtenerMetodosPagoEmpresa(empresaActiva),
+    [empresaActiva]
+  );
+
+  useEffect(() => {
+    const id = setTimeout(() => {
+      setPagosLista((prev) => {
+        if (prev.length !== 1 || String(prev[0]?.monto || '').trim()) return prev;
+        if (prev[0].metodoPago === metodoDefecto) return prev;
+        return [{ ...prev[0], metodoPago: metodoDefecto, cuentaBancariaId: '', referencia: '' }];
+      });
+    }, 0);
+    return () => clearTimeout(id);
+  }, [empresaId, metodoDefecto]);
 
   // --- Buscador y Lista ---
   const [busquedaItems, setBusquedaItems] = useState('');
@@ -858,7 +877,7 @@ export default function FacturacionPOS() {
     }
     if (!esCredito && !sinInicialCashea) {
       for (const f of pagosActivos) {
-        const meta = infoMetodo(f.metodoPago);
+        const meta = infoMetodo(f.metodoPago, metodosActivos);
         if (meta.requiereBanco && cuentasBancarias.length > 0 && !f.cuentaBancariaId) {
           alert(`Seleccione el Banco / Punto de Venta para ${meta.label}.`);
           return;
@@ -1130,7 +1149,7 @@ export default function FacturacionPOS() {
 
       vaciarCarrito();
       setClienteFiscal(null);
-      setPagosLista([crearFilaPago('EFECTIVO_USD', '')]);
+      setPagosLista([crearFilaPago(metodoDefecto, '')]);
       setAnticiposAplicados([]);
       setCondicion('contado');
       setNumeroOrdenCashea('');
@@ -1683,10 +1702,10 @@ export default function FacturacionPOS() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
                 <b>Formas de Pago Recibidas</b>
-                <button type="button" onClick={() => setPagosLista((p) => [...p, crearFilaPago('EFECTIVO_USD', '')])} style={bEstilo(C.azul)}>+ Pago</button>
+                <button type="button" onClick={() => setPagosLista((p) => [...p, crearFilaPago(metodoDefecto, '')])} style={bEstilo(C.azul)}>+ Pago</button>
               </div>
               {pagosLista.map((p) => {
-                const meta = infoMetodo(p.metodoPago);
+                const meta = infoMetodo(p.metodoPago, metodosActivos);
                 const aplicarExactoFila = () => {
                   if (totalBase <= 0) return;
                   const otrasFilas = pagosLista.filter((x) => x.uid !== p.uid && num(x.monto) > 0);
@@ -1716,8 +1735,8 @@ export default function FacturacionPOS() {
                 };
                 return (
                   <div key={p.uid} style={{ display: 'grid', gridTemplateColumns: '1.1fr 0.85fr auto auto', gap: '6px', alignItems: 'center' }}>
-                    <select value={p.metodoPago} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, metodoPago: e.target.value } : x)))} style={{ ...inputEstilo, fontSize: '0.76rem' }}>
-                      {METODOS_LISTA.map((m) => <option key={m.codigo} value={m.codigo}>{m.label}</option>)}
+                    <select value={p.metodoPago} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, metodoPago: e.target.value, cuentaBancariaId: '', referencia: '' } : x)))} style={{ ...inputEstilo, fontSize: '0.76rem' }}>
+                      {(metodosActivos.length > 0 ? metodosActivos : METODOS_LISTA).map((m) => <option key={m.codigo} value={m.codigo}>{m.label}</option>)}
                     </select>
                     <input type="number" step="0.01" placeholder={meta.moneda} value={p.monto} onChange={(e) => setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, monto: e.target.value } : x)))} style={inputEstilo} />
                     <button
