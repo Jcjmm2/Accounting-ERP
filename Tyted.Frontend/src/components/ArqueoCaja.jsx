@@ -1,6 +1,7 @@
 import { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../Services/Fiscal/FiscalAgentClient';
+import { infoMetodo, esMetodoUSD, obtenerMetodosPagoEmpresa } from '../Utils/posCore';
 
 // =============================================================================
 // ArqueoCaja.jsx — Módulo unificado de Apertura, Caja Chica, Cortes X/Z (solo
@@ -63,6 +64,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
   const esMaquinaFiscal = formatoEmision === 'MAQUINA_FISCAL';
 
   const token = localStorage.getItem('token') || sessionStorage.getItem('token');
+  const { metodosActivos } = obtenerMetodosPagoEmpresa(empresaActiva);
   const headers = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token });
 
   const pestanasDisponibles = [
@@ -271,13 +273,14 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
       const grupos = Array.isArray(dataCuadre?.gruposCaja) ? dataCuadre.gruposCaja : (dataCuadre?.gruposCaja?.$values || []);
       setLotesLiquidacion(grupos.map((g, idx) => {
         const metodo = String(g.metodoPago || '').toUpperCase();
-        const esUsd = g.moneda === 'USD' || metodo === 'EFECTIVO_USD' || metodo === 'ZELLE';
+        const esUsd = g.moneda === 'USD' || esMetodoUSD(metodo);
         const montoDefault = esUsd ? num(g.totalUSD) : num(g.totalVES);
         const esCanal1a1 = metodo === 'TRANSFERENCIA' || metodo === 'PAGO_MOVIL' || metodo === 'ZELLE';
+        const esTarjetaPos = metodo === 'PUNTO_VENTA' || metodo === 'BIOPAGO' || metodo === 'TARJETA_DEBITO' || metodo === 'TARJETA_CREDITO';
         return {
           key: `${metodo}-${g.cuentaBancariaSugeridaId || 'open'}-${idx}`,
           ...g,
-          enviarABanco: metodo === 'PUNTO_VENTA' && Boolean(g.cuentaBancariaSugeridaId),
+          enviarABanco: esTarjetaPos && Boolean(g.cuentaBancariaSugeridaId),
           liquidarComoIndividuales: esCanal1a1,
           cuentaBancariaDestinoId: g.cuentaBancariaSugeridaId ? String(g.cuentaBancariaSugeridaId) : '',
           referenciaLote: '',
@@ -386,12 +389,13 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
     const pid = Number(formAnticipo.pacienteId);
     if (!pid) { alert('Seleccione el paciente.'); return; }
     const metodo = formAnticipo.metodoPago;
-    const requiereBanco = metodo === 'TRANSFERENCIA' || metodo === 'PAGO_MOVIL' || metodo === 'ZELLE';
+    const metaAnt = infoMetodo(metodo, metodosActivos);
+    const requiereBanco = metaAnt.requiereBanco && Boolean(metaAnt.requiereRef);
     if (requiereBanco && (!formAnticipo.cuentaBancariaId || !formAnticipo.referencia.trim())) {
-      alert(`Para ${metodo} debe indicar el Banco Destino y el N° de Referencia.`);
+      alert(`Para ${metaAnt.label} debe indicar el Banco Destino y el N° de Referencia.`);
       return;
     }
-    const esUsd = metodo === 'EFECTIVO_USD' || metodo === 'ZELLE';
+    const esUsd = esMetodoUSD(metodo);
     const tasaVal = num(tasa) > 0 ? num(tasa) : 1;
     const montoUsd = esUsd ? num(formAnticipo.montoUSD) : (num(formAnticipo.montoVES) / tasaVal);
     const montoVes = esUsd ? (num(formAnticipo.montoUSD) * tasaVal) : num(formAnticipo.montoVES);
@@ -615,15 +619,12 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
                 onChange={(e) => setFormAnticipo((p) => ({ ...p, metodoPago: e.target.value, cuentaBancariaId: '', referencia: '' }))}
                 style={{ ...inputEstilo, width: '100%' }}
               >
-                <option value="EFECTIVO_USD">Efectivo USD ($)</option>
-                <option value="EFECTIVO_VES">Efectivo Bs.</option>
-                <option value="TRANSFERENCIA">Transferencia Bancaria (Bs.)</option>
-                <option value="PAGO_MOVIL">Pago Móvil (Bs.)</option>
-                <option value="ZELLE">Zelle (USD $)</option>
-                <option value="PUNTO_VENTA">Punto de Venta (Bs.)</option>
+                {metodosActivos.map((m) => (
+                  <option key={m.codigo} value={m.codigo}>{m.label}</option>
+                ))}
               </select>
 
-              {(formAnticipo.metodoPago === 'EFECTIVO_USD' || formAnticipo.metodoPago === 'ZELLE') ? (
+              {esMetodoUSD(formAnticipo.metodoPago) ? (
                 <input
                   type="number"
                   step="0.01"
@@ -646,7 +647,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
               )}
             </div>
 
-            {(formAnticipo.metodoPago === 'TRANSFERENCIA' || formAnticipo.metodoPago === 'PAGO_MOVIL' || formAnticipo.metodoPago === 'ZELLE' || formAnticipo.metodoPago === 'PUNTO_VENTA') && (
+            {infoMetodo(formAnticipo.metodoPago, metodosActivos).requiereBanco && (
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px', gap: '8px' }}>
                 <select
                   value={formAnticipo.cuentaBancariaId}
@@ -670,7 +671,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.73rem', color: C.azul }}>
               <span>
                 Equivalente congelado:{' '}
-                {(formAnticipo.metodoPago === 'EFECTIVO_USD' || formAnticipo.metodoPago === 'ZELLE')
+                {(esMetodoUSD(formAnticipo.metodoPago))
                   ? `≈ ${fmtBs(num(formAnticipo.montoUSD) * (num(tasa) > 0 ? num(tasa) : 1))} Bs.`
                   : `≈ $${fmt2(num(tasa) > 0 ? num(formAnticipo.montoVES) / num(tasa) : 0)} USD`}
               </span>
@@ -1211,7 +1212,10 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
                       <div style={{ display: 'grid', gap: '8px' }}>
                         {lotesLiquidacion.map((l) => {
                           const items = Array.isArray(l.items) ? l.items : (l.items?.$values || []);
-                          const esUsd = l.moneda === 'USD' || l.metodoPago === 'EFECTIVO_USD' || l.metodoPago === 'ZELLE';
+                          const metodoUpper = String(l.metodoPago || '').toUpperCase();
+                          const esUsd = l.moneda === 'USD' || esMetodoUSD(metodoUpper);
+                          const esTarjetaPos = metodoUpper === 'PUNTO_VENTA' || metodoUpper === 'BIOPAGO' || metodoUpper === 'TARJETA_DEBITO' || metodoUpper === 'TARJETA_CREDITO';
+                          const etiquetaMet = infoMetodo(metodoUpper, metodosActivos).label || l.metodoPago;
                           return (
                             <div key={l.key} style={{ background: C.panel, border: '1px solid ' + (l.enviarABanco ? C.verde : C.border), borderRadius: '6px', padding: '8px' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -1221,7 +1225,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
                                     checked={l.enviarABanco}
                                     onChange={(e) => actualizarLote(l.key, { enviarABanco: e.target.checked })}
                                   />
-                                  <span>{l.metodoPago}</span>
+                                  <span>{etiquetaMet}</span>
                                   <span style={{ fontSize: '0.7rem', color: C.azul }}>
                                     ({l.cantidad} ops){l.bancoSugerido ? ` · ${l.bancoSugerido}` : ''}
                                   </span>
@@ -1276,7 +1280,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
                                     placeholder="Comisión Bs. (opc.)"
                                     style={{ ...inputEstilo, padding: '5px', fontSize: '0.72rem', textAlign: 'right' }}
                                   />
-                                  {l.metodoPago === 'PUNTO_VENTA' && (
+                                  {esTarjetaPos && (
                                     <input
                                       type="number"
                                       step="0.01"
@@ -1289,7 +1293,7 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
                                   )}
                                 </div>
                               )}
-                              {l.enviarABanco && (l.metodoPago === 'PUNTO_VENTA' || num(l.comisionBancariaBs) > 0 || num(l.retencionIslrPosBs) > 0) && (
+                              {l.enviarABanco && (esTarjetaPos || num(l.comisionBancariaBs) > 0 || num(l.retencionIslrPosBs) > 0) && (
                                 <div style={{ fontSize: '0.7rem', color: C.verde, marginTop: '4px', textAlign: 'right' }}>
                                   Neto acreditado al banco: <b>{fmtBs(Math.max(0, num(l.montoLiquidarCuenta) - num(l.comisionBancariaBs) - num(l.retencionIslrPosBs)))} Bs.</b>
                                 </div>

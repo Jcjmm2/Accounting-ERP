@@ -33,7 +33,23 @@ const buildDefaultEmpresa = () => ({
   tasaRetencionIvaDefecto: 0,
   tipoPerfil: 'CONTABLE',
   formatoEmision: 'FORMA_LIBRE',
-  habilitarCashea: false
+  habilitarCashea: false,
+  habilitarModuloLicores: false,
+  numeroLicenciaLicores: '',
+  permitirFacturarSinStock: false,
+  momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
+  incluirFechaOperacionXml: false,
+  urlAgenteFiscal: 'http://localhost:5180',
+  apiKeyAgenteFiscal: '',
+  serialMaquinaFiscal: '',
+  puertoComFiscal: 'COM3',
+  mapaMediosPagoFiscalJson: null,
+  margenPrecio1Defecto: null,
+  margenPrecio2Defecto: null,
+  margenPrecio3Defecto: null,
+  metodoCalculoMargen: 'SOBRE_COSTO',
+  metodosPagoConfigJson: null,
+  metodoPagoDefecto: null
 });
 
 const buildDefaultPeriodo = () => {
@@ -55,25 +71,45 @@ const buildDefaultPeriodo = () => {
   };
 };
 
-const normalizarEmpresa = (empresa = {}) => ({
-  id: Number(empresa.id ?? 1),
-  nombre: empresa.nombre || empresa.razonSocial || 'Empresa principal',
-  razonSocial: empresa.razonSocial || empresa.nombre || 'Empresa principal',
-  rif: empresa.rif || '',
-  direccion: empresa.direccion || '',
-  telefono: empresa.telefono || '',
-  email: empresa.email || '',
-  // Clasificación fiscal SENIAT: viaja por toda la app para que el módulo de
-  // compras sepa si la empresa es Agente de Retención (Especial).
-  tipoContribuyente: empresa.tipoContribuyente || 'Ordinario',
-  tasaRetencionIvaDefecto: Number(empresa.tasaRetencionIvaDefecto || 0),
-  // PERFIL DE ENTORNO (Nivel 1 de aislamiento): CONTABLE | ERP_CLINICA (extensible).
-  // Define qué módulos se encienden para esta empresa en el menú lateral.
-  tipoPerfil: empresa.tipoPerfil || 'CONTABLE',
-  // Formato de emisión fiscal: FORMA_LIBRE | DIGITAL | MAQUINA_FISCAL
-  formatoEmision: empresa.formatoEmision || 'FORMA_LIBRE',
-  habilitarCashea: String(empresa.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA' ? true : Boolean(empresa.habilitarCashea)
-});
+// eslint-disable-next-line react-refresh/only-export-components -- Utilidad pura compartida junto al Provider
+export const normalizarEmpresa = (empresa = {}) => {
+  const tipoPerfil = empresa.tipoPerfil || 'CONTABLE';
+  const esComercial = String(tipoPerfil).toUpperCase() === 'ERP_COMERCIAL';
+  const esClinica = String(tipoPerfil).toUpperCase() === 'ERP_CLINICA';
+  const toNullableNum = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+
+  return {
+    ...empresa,
+    id: Number(empresa.id ?? 1),
+    nombre: empresa.nombre || empresa.razonSocial || 'Empresa principal',
+    razonSocial: empresa.razonSocial || empresa.nombre || 'Empresa principal',
+    rif: empresa.rif || '',
+    direccion: empresa.direccion || '',
+    telefono: empresa.telefono || '',
+    email: empresa.email || '',
+    tipoContribuyente: empresa.tipoContribuyente || 'Ordinario',
+    tasaRetencionIvaDefecto: Number(empresa.tasaRetencionIvaDefecto || 0),
+    tipoPerfil,
+    formatoEmision: empresa.formatoEmision || 'FORMA_LIBRE',
+    habilitarCashea: esClinica ? true : Boolean(empresa.habilitarCashea),
+    habilitarModuloLicores: esComercial ? Boolean(empresa.habilitarModuloLicores) : false,
+    numeroLicenciaLicores: esComercial ? (empresa.numeroLicenciaLicores || '') : '',
+    permitirFacturarSinStock: esComercial ? Boolean(empresa.permitirFacturarSinStock) : false,
+    momentoRetencionIslrDefecto: empresa.momentoRetencionIslrDefecto || 'ABONO_EN_CUENTA',
+    incluirFechaOperacionXml: Boolean(empresa.incluirFechaOperacionXml),
+    urlAgenteFiscal: empresa.urlAgenteFiscal || 'http://localhost:5180',
+    apiKeyAgenteFiscal: empresa.apiKeyAgenteFiscal || '',
+    serialMaquinaFiscal: empresa.serialMaquinaFiscal || '',
+    puertoComFiscal: empresa.puertoComFiscal || 'COM3',
+    mapaMediosPagoFiscalJson: empresa.mapaMediosPagoFiscalJson ?? null,
+    margenPrecio1Defecto: toNullableNum(empresa.margenPrecio1Defecto),
+    margenPrecio2Defecto: toNullableNum(empresa.margenPrecio2Defecto),
+    margenPrecio3Defecto: toNullableNum(empresa.margenPrecio3Defecto),
+    metodoCalculoMargen: empresa.metodoCalculoMargen || 'SOBRE_COSTO',
+    metodosPagoConfigJson: empresa.metodosPagoConfigJson ?? null,
+    metodoPagoDefecto: empresa.metodoPagoDefecto || null
+  };
+};
 
 const normalizarPeriodo = (periodo = {}) => {
   const hoy = new Date();

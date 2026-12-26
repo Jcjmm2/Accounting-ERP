@@ -3,6 +3,7 @@ import { ConfigContext } from '../Context/ConfigContext';
 import ModalProveedor from './Common/ModalProveedor';
 import { descargarComprobanteRetencionIvaPdf, imprimirComprobanteRetencionIva } from '../Utils/comprobanteRetencionIva';
 import { generarComprobanteISLR } from '../Pages/Fiscal/reportesRetenciones';
+import { calcularPrecioDesdeCosto } from '../Utils/posCore';
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const round2 = (v) => Math.round(num(v) * 100) / 100;
@@ -689,6 +690,21 @@ const handleBusquedaChange = (texto) => {
                 ? round4(costoUnitBS / tasaReferenciaUSDT)
                 : costoUnitUSD;
 
+            const mEmp1 = empresaActiva?.margenPrecio1Defecto;
+            const mEmp2 = empresaActiva?.margenPrecio2Defecto;
+            const mEmp3 = empresaActiva?.margenPrecio3Defecto;
+            const hayMargenEmp = mEmp1 != null || mEmp2 != null || mEmp3 != null;
+            const metMargenEmp = empresaActiva?.metodoCalculoMargen || 'SOBRE_COSTO';
+            const propP1 = hayMargenEmp
+                ? (calcularPrecioDesdeCosto(costoReposicionUSDT, 1, mEmp1, metMargenEmp) ?? (infoProd?.precioVentaActual || 0))
+                : round2(costoReposicionUSDT * 1.30);
+            const propP2 = hayMargenEmp
+                ? (calcularPrecioDesdeCosto(costoReposicionUSDT, 1, mEmp2, metMargenEmp) ?? (infoProd?.precio2Actual || 0))
+                : round2(costoReposicionUSDT * 1.20);
+            const propP3 = hayMargenEmp
+                ? (calcularPrecioDesdeCosto(costoReposicionUSDT, 1, mEmp3, metMargenEmp) ?? (infoProd?.precio3Actual || 0))
+                : round2(costoReposicionUSDT * 1.15);
+
             listaPropuestas.push({
                 idProductoUnidad: Number(d.idProductoUnidad),
                 descripcion: infoProd?.nombreMostrar || "Producto",
@@ -700,9 +716,9 @@ const handleBusquedaChange = (texto) => {
                 precio2Anterior: infoProd?.precio2Actual || 0,
                 precio3Anterior: infoProd?.precio3Actual || 0,
                 nuevoCostoBase: costoReposicionUSDT,
-                nuevoPrecioBase: round2(Math.max(infoProd?.precioVentaActual || 0, costoReposicionUSDT * 1.30)),
-                nuevoPrecio2Base: round2(Math.max(infoProd?.precio2Actual || 0, costoReposicionUSDT * 1.20)),
-                nuevoPrecio3Base: round2(Math.max(infoProd?.precio3Actual || 0, costoReposicionUSDT * 1.15)),
+                nuevoPrecioBase: round2(Math.max(infoProd?.precioVentaActual || 0, propP1)),
+                nuevoPrecio2Base: round2(Math.max(infoProd?.precio2Actual || 0, propP2)),
+                nuevoPrecio3Base: round2(Math.max(infoProd?.precio3Actual || 0, propP3)),
             });
         });
 

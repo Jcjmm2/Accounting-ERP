@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
-import { CATALOGO_UNECE_COMUN } from '../Utils/posCore';
+import { CATALOGO_UNECE_COMUN, calcularPrecioDesdeCosto, calcularPvpLinea } from '../Utils/posCore';
 import ModalImportarProductosCsv from './Productos/ModalImportarProductosCsv';
 import ModalEtiquetasProductos from './Productos/ModalEtiquetasProductos';
 import ModalReporteProductos from './Productos/ModalReporteProductos';
@@ -145,6 +145,13 @@ const Productos = () => {
   const [codigosParaModalEtiquetas, setCodigosParaModalEtiquetas] = useState([]);
   const [ultimoProductoCreado, setUltimoProductoCreado] = useState(null);
   const [modalReporteOpen, setModalReporteOpen] = useState(false);
+  const [autoProponerMargenEmpresa, setAutoProponerMargenEmpresa] = useState(false);
+
+  const margenEmp1 = empresaActiva?.margenPrecio1Defecto;
+  const margenEmp2 = empresaActiva?.margenPrecio2Defecto;
+  const margenEmp3 = empresaActiva?.margenPrecio3Defecto;
+  const metodoMargenEmp = empresaActiva?.metodoCalculoMargen || 'SOBRE_COSTO';
+  const tieneMargenesEmpresa = margenEmp1 != null || margenEmp2 != null || margenEmp3 != null;
 
   // Cambio masivo de precios
   const [preciosEditados, setPreciosEditados] = useState({}); // { [idProductoUnidad]: { precio1, precio2, precio3 } }
@@ -473,25 +480,58 @@ const Productos = () => {
     setModalAbierto(true);
   };
 
+  const aplicarMargenesEmpresaAUnidad = (u, costoBaseVal) => {
+    const eq = Number(u.cantidadEquivalente || 1);
+    const np1 = calcularPrecioDesdeCosto(costoBaseVal, eq, margenEmp1, metodoMargenEmp);
+    const np2 = calcularPrecioDesdeCosto(costoBaseVal, eq, margenEmp2, metodoMargenEmp);
+    const np3 = calcularPrecioDesdeCosto(costoBaseVal, eq, margenEmp3, metodoMargenEmp);
+    return {
+      ...u,
+      precio1: np1 !== null ? np1 : u.precio1,
+      precio2: np2 !== null ? np2 : u.precio2,
+      precio3: np3 !== null ? np3 : u.precio3
+    };
+  };
+
+  const proponerPreciosEmpresaAUnidades = () => {
+    const costo = Number(productoForm.costoUnitarioBase || 0);
+    if (costo <= 0) {
+      alert('⚠️ Indique primero el Costo Base ($) del ítem para proponer precios.');
+      return;
+    }
+    if (!tieneMargenesEmpresa) {
+      alert('⚠️ Configure al menos un % de margen en Configuración de Empresa → Márgenes Sugeridos.');
+      return;
+    }
+    setProductoForm((prev) => ({
+      ...prev,
+      unidades: prev.unidades.map((u) => aplicarMargenesEmpresaAUnidad(u, costo))
+    }));
+  };
+
   const agregarUnidadVenta = () => {
     const unidadDefault = unidadesMedida[0] || { idUnidad: '', nombreUnidad: '' };
     const precioSugeridoComida = productoForm.naturalezaItem === 'COMIDA'
       ? round2(Number(productoForm.costoServicioBase || 0) * (1 + Number(productoForm.porcentajeMargenDefecto || 0) / 100))
       : 0;
+    let nuevaUnidad = {
+      idProductoUnidad: 0,
+      idUnidad: unidadDefault.idUnidad || unidadDefault.IdUnidad || '',
+      nombreUnidad: (unidadDefault.nombreUnidad || unidadDefault.nombre || '').toUpperCase(),
+      CodigoBarras: '',
+      cantidadEquivalente: 1,
+      precio1: precioSugeridoComida,
+      precio2: 0,
+      precio3: 0
+    };
+    if (autoProponerMargenEmpresa && tieneMargenesEmpresa && Number(productoForm.costoUnitarioBase || 0) > 0 && productoForm.naturalezaItem !== 'COMIDA') {
+      nuevaUnidad = aplicarMargenesEmpresaAUnidad(nuevaUnidad, Number(productoForm.costoUnitarioBase));
+    }
     setProductoForm((prev) => ({
       ...prev,
       unidades: [
         ...prev.unidades,
-        {
-          idProductoUnidad: 0,
-          idUnidad: unidadDefault.idUnidad || unidadDefault.IdUnidad || '',
-          nombreUnidad: (unidadDefault.nombreUnidad || unidadDefault.nombre || '').toUpperCase(),
-          CodigoBarras: '',
-          cantidadEquivalente: 1,
-          precio1: precioSugeridoComida,
-          precio2: 0,
-          precio3: 0
-        }
+        nuevaUnidad
       ]
     }));
   };
@@ -867,6 +907,44 @@ const Productos = () => {
           precio1: listasAjuste.p1 ? sugerido : cur.precio1,
           precio2: listasAjuste.p2 ? sugerido : cur.precio2,
           precio3: listasAjuste.p3 ? sugerido : cur.precio3
+        };
+      });
+      return next;
+    });
+  };
+
+  const recalcularPorMargenesEmpresaMasivo = () => {
+    if (!validarListasSeleccionadas()) return;
+    if (!tieneMargenesEmpresa) {
+      alert('⚠️ Configure los porcentajes de P1 / P2 / P3 en Configuración de Empresa.');
+      return;
+    }
+    const destino = filasDestinoMasivo();
+    if (destino.length === 0) return;
+
+    setPreciosEditados((prev) => {
+      const next = { ...prev };
+      destino.forEach((f) => {
+        const p = f.producto;
+        const costoBase = String(p.naturalezaItem || '').toUpperCase() === 'COMIDA'
+          ? Number(p.costoServicioBase || p.costoUnitarioBase || 0)
+          : Number(p.costoUnitarioBase || 0);
+        if (costoBase <= 0) return;
+
+        const equiv = Number(f.unidad.cantidadEquivalente || 1);
+        const cur = next[f.unidad.idProductoUnidad] || {
+          precio1: f.precio1Orig,
+          precio2: f.precio2Orig,
+          precio3: f.precio3Orig
+        };
+        const s1 = calcularPrecioDesdeCosto(costoBase, equiv, margenEmp1, metodoMargenEmp);
+        const s2 = calcularPrecioDesdeCosto(costoBase, equiv, margenEmp2, metodoMargenEmp);
+        const s3 = calcularPrecioDesdeCosto(costoBase, equiv, margenEmp3, metodoMargenEmp);
+
+        next[f.unidad.idProductoUnidad] = {
+          precio1: listasAjuste.p1 && s1 !== null ? s1 : cur.precio1,
+          precio2: listasAjuste.p2 && s2 !== null ? s2 : cur.precio2,
+          precio3: listasAjuste.p3 && s3 !== null ? s3 : cur.precio3
         };
       });
       return next;
@@ -1545,6 +1623,14 @@ const Productos = () => {
             >
               📐 Recalcular Costo + Margen Categoría
             </button>
+            <button
+              type="button"
+              onClick={recalcularPorMargenesEmpresaMasivo}
+              title="Aplica los porcentajes P1 / P2 / P3 configurados en la empresa"
+              style={{ background: '#0284c7', color: '#fff', border: 'none', borderRadius: '7px', padding: '7px 12px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
+            >
+              📐 Recalcular P1/P2/P3 por % Empresa
+            </button>
 
             <span style={{ marginLeft: 'auto', fontSize: '0.76rem', color: '#94a3b8' }}>
               Alcance: <b>{Object.values(seleccionMasiva).filter(Boolean).length || filasPrecios.length}</b> presentación(es)
@@ -1900,7 +1986,17 @@ const Productos = () => {
                   step="0.01"
                   min="0"
                   value={productoForm.costoUnitarioBase}
-                  onChange={(e) => setProductoForm({ ...productoForm, costoUnitarioBase: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const numCosto = parseFloat(val) || 0;
+                    setProductoForm((prev) => ({
+                      ...prev,
+                      costoUnitarioBase: val,
+                      unidades: (autoProponerMargenEmpresa && tieneMargenesEmpresa && numCosto > 0)
+                        ? prev.unidades.map((u) => aplicarMargenesEmpresaAUnidad(u, numCosto))
+                        : prev.unidades
+                    }));
+                  }}
                   style={inputStyle}
                 />
               </div>
@@ -2058,8 +2154,18 @@ const Productos = () => {
 
             {/* Presentaciones y Precios */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-              <h4 style={{ margin: 0, color: '#34d399' }}>💰 Presentaciones de Venta y Precios ($)</h4>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div>
+                <h4 style={{ margin: 0, color: '#34d399' }}>💰 Presentaciones de Venta y Precios Base ($)</h4>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '4px', fontSize: '0.75rem', color: '#93c5fd', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={autoProponerMargenEmpresa}
+                    onChange={(e) => setAutoProponerMargenEmpresa(e.target.checked)}
+                  />
+                  Auto-proponer P1/P2/P3 al cambiar Costo Base
+                </label>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   onClick={() => setModalUnidadesOpen(true)}
@@ -2073,6 +2179,13 @@ const Productos = () => {
                   style={{ background: '#d97706', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 10px', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 'bold' }}
                 >
                   📐 Sugerir P1 por Margen
+                </button>
+                <button
+                  type="button"
+                  onClick={proponerPreciosEmpresaAUnidades}
+                  style={{ background: '#0284c7', color: '#fff', border: 'none', borderRadius: '6px', padding: '6px 10px', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 'bold' }}
+                >
+                  📐 Proponer P1/P2/P3 (% Empresa)
                 </button>
                 <button
                   type="button"
@@ -2094,12 +2207,16 @@ const Productos = () => {
                     <th style={thStyle}>Precio 1 ($)</th>
                     <th style={thStyle}>Precio 2 ($)</th>
                     <th style={thStyle}>Precio 3 ($)</th>
-                    <th style={{ ...thStyle, textAlign: 'right' }}>Ref. Bs (P1)</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>PVP P1 (c/IVA)</th>
                     <th style={thStyle}></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {productoForm.unidades.map((u, idx) => (
+                  {productoForm.unidades.map((u, idx) => {
+                    const tasaModalObj = tasasIva.find((t) => String(t.idTasaIVA) === String(productoForm.idTasaIVA));
+                    const pctModal = Number(tasaModalObj?.porcentaje ?? 0);
+                    const pvpP1 = calcularPvpLinea(u.precio1 || 0, pctModal, tasaCambio);
+                    return (
                     <tr key={idx}>
                       <td style={tdStyle}>
                         <select
@@ -2177,8 +2294,11 @@ const Productos = () => {
                           style={{ ...inputStyle, width: '82px' }}
                         />
                       </td>
-                      <td style={{ ...tdStyle, textAlign: 'right', color: '#60a5fa', fontWeight: 'bold' }}>
-                        {tasaCambio > 0 ? `${fmt(Number(u.precio1 || 0) * tasaCambio)} Bs` : '—'}
+                      <td style={{ ...tdStyle, textAlign: 'right', color: '#60a5fa', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
+                        <div>$ {fmt(pvpP1.pvpUsd)}</div>
+                        <div style={{ fontSize: '0.72rem', color: '#34d399' }}>
+                          {tasaCambio > 0 ? `${fmt(pvpP1.pvpBs)} Bs` : '—'}
+                        </div>
                       </td>
                       <td style={tdStyle}>
                         <button
@@ -2190,7 +2310,8 @@ const Productos = () => {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

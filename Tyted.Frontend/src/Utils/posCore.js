@@ -21,17 +21,101 @@ export const fmt2 = (v) => num(v).toFixed(2);
 export const fmtBs = (v) =>
   new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v));
 
-export const METODOS_LISTA = [
-  { codigo: 'EFECTIVO_USD', label: 'Efectivo USD ($)', moneda: 'USD', requiereBanco: false, requiereRef: false },
-  { codigo: 'EFECTIVO_VES', label: 'Efectivo Bs.', moneda: 'VES', requiereBanco: false, requiereRef: false },
-  { codigo: 'TRANSFERENCIA', label: 'Transferencia Bancaria (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: true },
-  { codigo: 'PAGO_MOVIL', label: 'Pago Móvil (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: true },
-  { codigo: 'PUNTO_VENTA', label: 'Punto de Venta (Bs.)', moneda: 'VES', requiereBanco: true, requiereRef: false },
-  { codigo: 'ZELLE', label: 'Zelle (USD $)', moneda: 'USD', requiereBanco: true, requiereRef: true }
+export const METODOS_CATALOGO_MAESTRO = [
+  { codigo: 'EFECTIVO_USD', label: 'Efectivo USD ($)', moneda: 'USD', activo: true, orden: 1, requiereBanco: false, requiereRef: false },
+  { codigo: 'EFECTIVO_VES', label: 'Efectivo Bs.', moneda: 'VES', activo: true, orden: 2, requiereBanco: false, requiereRef: false },
+  { codigo: 'TRANSFERENCIA', label: 'Transferencia Bancaria (Bs.)', moneda: 'VES', activo: true, orden: 3, requiereBanco: true, requiereRef: true },
+  { codigo: 'PAGO_MOVIL', label: 'Pago Móvil (Bs.)', moneda: 'VES', activo: true, orden: 4, requiereBanco: true, requiereRef: true },
+  { codigo: 'PUNTO_VENTA', label: 'Punto de Venta (Bs.)', moneda: 'VES', activo: true, orden: 5, requiereBanco: true, requiereRef: false },
+  { codigo: 'ZELLE', label: 'Zelle (USD $)', moneda: 'USD', activo: true, orden: 6, requiereBanco: true, requiereRef: true },
+  { codigo: 'BIOPAGO', label: 'Biopago BDV (Bs.)', moneda: 'VES', activo: false, orden: 7, requiereBanco: true, requiereRef: false },
+  { codigo: 'TARJETA_DEBITO', label: 'Tarjeta de Débito (Bs.)', moneda: 'VES', activo: false, orden: 8, requiereBanco: true, requiereRef: false },
+  { codigo: 'TARJETA_CREDITO', label: 'Tarjeta de Crédito (Bs.)', moneda: 'VES', activo: false, orden: 9, requiereBanco: true, requiereRef: false }
 ];
 
-export const infoMetodo = (cod) => METODOS_LISTA.find((m) => m.codigo === cod) || METODOS_LISTA[0];
-export const esMetodoUSD = (cod) => infoMetodo(cod).moneda === 'USD';
+export const METODOS_LISTA = METODOS_CATALOGO_MAESTRO.filter((m) => m.activo);
+
+export const infoMetodo = (cod, metodosEmpresa = null) => {
+  const k = String(cod || '').trim().toUpperCase();
+  const listaCustom = Array.isArray(metodosEmpresa) && metodosEmpresa.length > 0 ? metodosEmpresa : null;
+  if (listaCustom) {
+    const mCustom = listaCustom.find((m) => String(m.codigo || '').toUpperCase() === k);
+    if (mCustom) return mCustom;
+  }
+  return METODOS_CATALOGO_MAESTRO.find((m) => m.codigo === k) || METODOS_CATALOGO_MAESTRO[0];
+};
+
+export const esMetodoUSD = (cod) => {
+  const k = String(cod || '').trim().toUpperCase();
+  if (k === 'EFECTIVO_USD' || k === 'ZELLE') return true;
+  return infoMetodo(k).moneda === 'USD';
+};
+
+export const obtenerMetodosPagoEmpresa = (empresaActiva) => {
+  let lista = METODOS_CATALOGO_MAESTRO.map((m) => ({ ...m }));
+  const raw = empresaActiva?.metodosPagoConfigJson;
+  if (raw && String(raw).trim()) {
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const porCodigo = new Map();
+        parsed.forEach((item, idx) => {
+          const cod = String(item?.codigo || '').trim().toUpperCase();
+          if (!cod) return;
+          const base = METODOS_CATALOGO_MAESTRO.find((m) => m.codigo === cod);
+          const monedaSegura = cod === 'EFECTIVO_USD' || cod === 'ZELLE' ? 'USD' : 'VES';
+          porCodigo.set(cod, {
+            codigo: cod,
+            label: String(item?.label || base?.label || cod).trim(),
+            moneda: monedaSegura,
+            activo: item?.activo !== false,
+            orden: Number.isFinite(Number(item?.orden)) ? Number(item.orden) : (idx + 1),
+            requiereBanco: base?.requiereBanco ?? Boolean(item?.requiereBanco),
+            requiereRef: base?.requiereRef ?? Boolean(item?.requiereRef)
+          });
+        });
+        if (porCodigo.size > 0) {
+          lista = Array.from(porCodigo.values());
+        }
+      }
+    } catch { /* fallback a catálogo por defecto */ }
+  }
+
+  let activos = lista.filter((m) => m.activo).sort((a, b) => (a.orden ?? 99) - (b.orden ?? 99));
+  if (activos.length === 0) {
+    activos = METODOS_LISTA.map((m) => ({ ...m }));
+  }
+
+  const defRaw = String(empresaActiva?.metodoPagoDefecto || '').trim().toUpperCase();
+  const defEncontrado = activos.find((m) => m.codigo === defRaw);
+  const metodoDefecto = defEncontrado ? defEncontrado.codigo : activos[0].codigo;
+
+  const ordenados = [
+    ...activos.filter((m) => m.codigo === metodoDefecto),
+    ...activos.filter((m) => m.codigo !== metodoDefecto)
+  ];
+
+  return { metodosActivos: ordenados, metodoDefecto };
+};
+
+export const calcularPrecioDesdeCosto = (
+  costoUnitarioBase,
+  equivalencia = 1,
+  porcentaje,
+  metodo = 'SOBRE_COSTO'
+) => {
+  if (porcentaje === null || porcentaje === undefined || porcentaje === '') return null;
+  const costo = num(costoUnitarioBase);
+  const eq = num(equivalencia) > 0 ? num(equivalencia) : 1;
+  const pct = num(porcentaje);
+  if (costo <= 0 || !Number.isFinite(pct) || pct < 0) return null;
+  const metodoNorm = String(metodo || 'SOBRE_COSTO').trim().toUpperCase();
+  if (metodoNorm === 'MARGEN_VENTA') {
+    if (pct >= 100) return null;
+    return round2((costo * eq) / (1 - pct / 100));
+  }
+  return round2(costo * eq * (1 + pct / 100));
+};
 
 export const nuevoUid = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 

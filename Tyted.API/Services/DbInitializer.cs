@@ -409,6 +409,12 @@ namespace Tyted.API.Services
                 ALTER TABLE "Productos" ADD COLUMN IF NOT EXISTS "OrigenEspecie" character varying(15) NULL;
                 ALTER TABLE "Ventas" ADD COLUMN IF NOT EXISTS "EsDocumentoFiscal" boolean NOT NULL DEFAULT TRUE;
                 ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "PermitirFacturarSinStock" boolean NOT NULL DEFAULT FALSE;
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MargenPrecio1Defecto" numeric(6,2) NULL;
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MargenPrecio2Defecto" numeric(6,2) NULL;
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MargenPrecio3Defecto" numeric(6,2) NULL;
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MetodoCalculoMargen" character varying(20) NOT NULL DEFAULT 'SOBRE_COSTO';
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MetodosPagoConfigJson" text NULL;
+                ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MetodoPagoDefecto" character varying(40) NULL;
                 """;
             context.Database.ExecuteSqlRaw(ddl);
         }
