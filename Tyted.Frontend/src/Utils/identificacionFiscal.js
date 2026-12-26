@@ -21,7 +21,7 @@ export const limpiarDocumento = (valor) =>
 export const esClienteEventualDoc = (rif, nombre) => {
   const r = limpiarDocumento(rif);
   const n = normalizarMayusculas(nombre);
-  return r === 'V000000000' || n.includes('EVENTUAL');
+  return r === 'V000000000' || n.includes('EVENTUAL') || n.includes('CONSUMIDOR FINAL');
 };
 
 /**

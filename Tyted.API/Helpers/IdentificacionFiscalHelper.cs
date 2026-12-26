@@ -73,7 +73,9 @@ public static class IdentificacionFiscalHelper
     {
         var r = LimpiarParaComparacion(rif);
         var n = NormalizarTextoMaestro(nombre);
-        return r == "V000000000" || n.Contains("EVENTUAL", StringComparison.Ordinal);
+        return r == "V000000000"
+            || n.Contains("EVENTUAL", StringComparison.Ordinal)
+            || n.Contains("CONSUMIDOR FINAL", StringComparison.Ordinal);
     }
 
     public static int ObtenerValorPrefijo(char prefijo) => char.ToUpperInvariant(prefijo) switch

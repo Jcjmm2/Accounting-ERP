@@ -271,6 +271,7 @@ export default function FacturacionPOS() {
       try {
         const resultados = await Promise.allSettled([
           get('/Clientes?empresaId=' + empresaId),
+          get('/Clientes/eventual?empresaId=' + empresaId),
           get('/Productos?empresaId=' + empresaId),
           get('/contabilidad/cuentas?empresaId=' + empresaId),
           get('/Bancos/cuentas?empresaId=' + empresaId),
@@ -280,25 +281,22 @@ export default function FacturacionPOS() {
         ]);
         if (!activo) return;
 
-        const [resCli, resProd, resCtas, resCtasBco, resCja, resPeds, resPlanesCsh] = resultados;
+        const [resCli, resCliEv, resProd, resCtas, resCtasBco, resCja, resPeds, resPlanesCsh] = resultados;
         const erroresCriticos = [];
 
-        if (resCli.status === 'fulfilled') {
-          const cliLista = arr(resCli.value);
-          if (!cliLista.some((c) => esClienteEventual(c))) {
-            try {
-              const evRes = await get('/Clientes/buscar/EVENTUAL?empresaId=' + empresaId);
-              const evArr = arr(evRes);
-              if (evArr.length > 0) cliLista.unshift(evArr[0]);
-            } catch { /* sin eventual */ }
-          }
-          if (!activo) return;
-          setClientes(cliLista);
-        } else {
+        const cliLista = resCli.status === 'fulfilled' ? arr(resCli.value) : [];
+        if (resCli.status !== 'fulfilled') {
           console.error('Error cargando Clientes:', resCli.reason);
-          setClientes([]);
           erroresCriticos.push('Clientes');
         }
+        if (resCliEv.status === 'fulfilled' && resCliEv.value?.id) {
+          const ev = resCliEv.value;
+          if (!cliLista.some((c) => Number(c.id) === Number(ev.id))) {
+            cliLista.unshift(ev);
+          }
+        }
+        if (!activo) return;
+        setClientes(cliLista);
 
         if (resProd.status === 'fulfilled') {
           setProductos(arr(resProd.value));
@@ -646,7 +644,34 @@ export default function FacturacionPOS() {
   const hayDiscrepanciaInicialCashea = (esCashea && !sinInicialCashea && totalBase > 0 && diferenciaInicialCasheaUSD > 0.50);
   const esControlValido = modoEmision !== 'FORMA_LIBRE' || /^\d{2}-\d{6,8}$/.test(numeroControlInicial.trim());
 
+  const clientesSeleccionables = useMemo(
+    () => clientes.filter((c) => !esClienteEventual(c)),
+    [clientes]
+  );
+
   const buscarClienteEventual = () => clientes.find((c) => esClienteEventual(c)) || null;
+
+  const asegurarClienteEventual = async () => {
+    const local = buscarClienteEventual();
+    if (local) return local;
+    try {
+      const res = await fetch(`${API_URL}/Clientes/eventual?empresaId=${empresaId}`, { headers: headers() });
+      if (res.ok) {
+        const ev = await res.json();
+        if (ev?.id) {
+          setClientes((prev) => (prev.some((c) => Number(c.id) === Number(ev.id)) ? prev : [ev, ...prev]));
+          return ev;
+        }
+      }
+    } catch { /* fallback a eventual con id 0 para resolución en backend */ }
+    return {
+      id: 0,
+      nombre: 'CLIENTE EVENTUAL',
+      rif: 'V000000000',
+      tipoIdentificacion: 'RIF',
+      direccion: 'CIUDAD'
+    };
+  };
 
   const altaCliente = async () => {
     const nombre = normalizarMayusculas(clienteNuevo.nombre);
@@ -742,8 +767,17 @@ export default function FacturacionPOS() {
 
   const guardarEnEspera = async () => {
     if (carrito.length === 0) { alert('Agregue al menos un ítem para guardar en espera.'); return; }
-    const cli = clienteFiscal || buscarClienteEventual();
-    if (!cli) { alert('Seleccione o cree un cliente primero.'); return; }
+    if ((esCredito || esMixto) && (!clienteFiscal || esClienteEventual(clienteFiscal))) {
+      alert('Para Crédito o Modo Mixto seleccione un cliente registrado (no Cliente Eventual).');
+      return;
+    }
+    const cli = (clienteFiscal && !esClienteEventual(clienteFiscal))
+      ? clienteFiscal
+      : await asegurarClienteEventual();
+    if (!cli || !(cli.id > 0)) {
+      alert('No se pudo resolver el Cliente Eventual en el servidor. Seleccione o cree un cliente primero.');
+      return;
+    }
     try {
       const body = {
         empresaId,
@@ -783,7 +817,7 @@ export default function FacturacionPOS() {
       if (!res.ok) { alert('No se pudo cargar el pedido.'); return; }
       const ped = await res.json();
       const cli = clientes.find((c) => Number(c.id) === Number(ped.clienteId));
-      if (cli) setClienteFiscal(cli);
+      if (cli) setClienteFiscal(esClienteEventual(cli) ? null : cli);
       const dets = (ped.detalles || []).map((d, idx) => {
         const opCat = opcionesCatalogo.find((o) => Number(o.idProductoUnidad) === Number(d.idProductoUnidad))
           || opcionesCatalogo.find((o) => o.codigoProd === d.codigoProd);
@@ -831,9 +865,6 @@ export default function FacturacionPOS() {
       return;
     }
 
-    const clienteSeleccionado = clienteFiscal || buscarClienteEventual();
-    if (!clienteSeleccionado) { alert('Seleccione o registre un cliente antes de facturar.'); return; }
-
     if (!permitirFacturarSinStock) {
       for (const l of carrito) {
         if (!l.controlaInventario) continue;
@@ -846,7 +877,7 @@ export default function FacturacionPOS() {
     }
 
     if (modoEmision === 'DIGITAL') {
-      const errDigital = validarClienteParaEmisionDigital(clienteSeleccionado);
+      const errDigital = validarClienteParaEmisionDigital(clienteFiscal);
       if (errDigital) { alert(errDigital); return; }
     }
 
@@ -854,6 +885,10 @@ export default function FacturacionPOS() {
       alert('Para Crédito o Modo Mixto seleccione un cliente registrado (no Cliente Eventual).');
       return;
     }
+
+    const clienteSeleccionado = (clienteFiscal && !esClienteEventual(clienteFiscal))
+      ? clienteFiscal
+      : await asegurarClienteEventual();
     if (esCashea && !numeroOrdenCashea.trim()) {
       alert('Ingrese el N° de Orden Cashea.');
       return;
@@ -1385,25 +1420,29 @@ export default function FacturacionPOS() {
             </div>
             <div style={{ display: 'flex', gap: '8px' }}>
               <select
-                value={clienteFiscal?.id || ''}
-                onChange={(e) => setClienteFiscal(clientes.find((c) => Number(c.id) === Number(e.target.value)) || null)}
+                value={clienteFiscal && !esClienteEventual(clienteFiscal) ? clienteFiscal.id : ''}
+                onChange={(e) => setClienteFiscal(clientesSeleccionables.find((c) => Number(c.id) === Number(e.target.value)) || null)}
                 style={{ ...inputEstilo, flex: 1 }}
               >
                 <option value="">
                   {modoEmision === 'DIGITAL' ? '— Seleccione cliente con RIF/CI y Correo/Dirección —' : 'CLIENTE EVENTUAL (V-00000000-0)'}
                 </option>
-                {clientes.map((c) => (
+                {clientesSeleccionables.map((c) => (
                   <option key={c.id} value={c.id}>
                     {formatearDocumentoVisual(c.rif, c.tipoIdentificacion)} · {c.nombre} {c.email ? `(${c.email})` : ''}
                   </option>
                 ))}
               </select>
             </div>
-            {clienteFiscal && (
+            {clienteFiscal && !esClienteEventual(clienteFiscal) ? (
               <div style={{ fontSize: '0.74rem', color: C.mute, marginTop: '6px' }}>
                 📍 {clienteFiscal.direccion || 'Sin dirección'} · 📞 {clienteFiscal.telefono || 'S/T'} · ✉️ {clienteFiscal.email || 'Sin correo'}
               </div>
-            )}
+            ) : modoEmision !== 'DIGITAL' ? (
+              <div style={{ fontSize: '0.74rem', color: C.mute, marginTop: '6px' }}>
+                🧾 Facturando por defecto a: <b style={{ color: C.text }}>CLIENTE EVENTUAL (V-00000000-0)</b> (Contado sin datos fiscales)
+              </div>
+            ) : null}
           </div>
 
           {/* Buscador + Tabla carrito */}
@@ -2067,7 +2106,7 @@ export default function FacturacionPOS() {
               🧾 Ticket No Fiscal Registrado · {modalPostNoFiscal.venta?.numeroFactura}
             </h3>
             <div style={{ fontSize: '0.82rem', color: C.mute, marginBottom: '10px', lineHeight: 1.5 }}>
-              <div>Cliente: <b style={{ color: C.text }}>{modalPostNoFiscal.cliente?.nombre || 'CONSUMIDOR FINAL'}</b></div>
+              <div>Cliente: <b style={{ color: C.text }}>{modalPostNoFiscal.cliente?.nombre || 'CLIENTE EVENTUAL'} ({formatearDocumentoVisual(modalPostNoFiscal.cliente?.rif || 'V000000000', modalPostNoFiscal.cliente?.tipoIdentificacion || 'RIF')})</b></div>
               <div>
                 Total: <b style={{ color: C.verde }}>{fmtBs(modalPostNoFiscal.venta?.totalAPagarMonedaExt || modalPostNoFiscal.venta?.totalMonedaExt)} Bs.</b>
                 {' '}· Ref. USD: <b>${num(modalPostNoFiscal.venta?.totalAPagarMonedaBase || modalPostNoFiscal.venta?.totalMonedaBase).toFixed(2)}</b>
