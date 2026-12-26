@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, normalizarRol } from '../Context/ConfigContext';
 import { CATALOGO_UNECE_COMUN, calcularPrecioDesdeCosto, calcularPvpLinea } from '../Utils/posCore';
 import ModalImportarProductosCsv from './Productos/ModalImportarProductosCsv';
 import ModalEtiquetasProductos from './Productos/ModalEtiquetasProductos';
 import ModalReporteProductos from './Productos/ModalReporteProductos';
 
-const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin'];
+const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin', 'administrador', 'comprador', 'almacen'];
 
 const NATURALEZAS = [
   { valor: 'PRODUCTO', etiqueta: 'Producto / Farmacia', color: '#0ea5e9' },
@@ -97,7 +97,7 @@ const Productos = () => {
   const formatoEmisionEmpresa = String(empresaActiva?.formatoEmision || 'FORMA_LIBRE').toUpperCase();
   const habilitarModuloLicores = perfilEmpresa === 'ERP_COMERCIAL' && Boolean(empresaActiva?.habilitarModuloLicores);
   const mostrarDescripcionCorta = perfilEmpresa === 'ERP_COMERCIAL' || formatoEmisionEmpresa === 'MAQUINA_FISCAL';
-  const rolUsuario = String(rolEnEmpresaActiva || user?.rol || '').trim().toLowerCase();
+  const rolUsuario = normalizarRol(rolEnEmpresaActiva || user?.rol).toLowerCase();
   const puedeEditar = ROLES_EDICION.includes(rolUsuario);
 
   const getAuthHeaders = useCallback(() => ({

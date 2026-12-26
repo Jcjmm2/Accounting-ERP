@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, normalizarRol, esRolSupervisor } from '../Context/ConfigContext';
 import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
 import AuditoriaExpedienteCxc from './Clinica/AuditoriaExpedienteCxc';
 import {
@@ -57,14 +57,14 @@ const extraerMensajeError = async (res, fallback) => {
 };
 
 const Clientes = () => {
-    const { API_URL, empresaActiva, user } = useContext(ConfigContext);
+    const { API_URL, empresaActiva, rolEnEmpresaActiva, user } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 0);
     const tipoPerfil = empresaActiva?.tipoPerfil || 'CONTABLE';
     const esClinica = String(tipoPerfil).toUpperCase() === 'ERP_CLINICA';
     const esOperativo = ['ERP_CLINICA', 'ERP_COMERCIAL'].includes(String(tipoPerfil).toUpperCase());
 
-    const rolActual = empresaActiva?.rolEnEmpresa || user?.rol || '';
-    const esSupervisor = ['AdminEmpresa', 'AdministradorSistema'].includes(rolActual) || user?.rol === 'AdministradorSistema';
+    const rolActual = normalizarRol(rolEnEmpresaActiva || empresaActiva?.rolEnEmpresa || user?.rol);
+    const esSupervisor = esRolSupervisor(rolActual, user?.rol);
     const puedeCrearEditar = ['AdminEmpresa', 'AdministradorSistema', 'Contador', 'FacturacionCaja'].includes(rolActual) || esSupervisor;
     const puedeEliminar = ['AdminEmpresa', 'AdministradorSistema', 'Contador'].includes(rolActual) || esSupervisor;
     const puedeCorregirHc = esClinica && (['AdminEmpresa', 'AdministradorSistema', 'FacturacionCaja'].includes(rolActual) || esSupervisor);

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useContext, useCallback } from 'react';
-import { ConfigContext } from '../Context/ConfigContext';
+import { ConfigContext, normalizarRol } from '../Context/ConfigContext';
 
-const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin'];
+const ROLES_EDICION = ['adminempresa', 'almacencompras', 'administradorsistema', 'superadmin', 'administrador', 'comprador', 'almacen'];
 
 const cardStyle = {
   background: '#1e293b',
@@ -43,7 +43,7 @@ const Categorias = () => {
 
   const empresaId = Number(empresaActiva?.id ?? 0);
   const perfilEmpresa = String(empresaActiva?.tipoPerfil || 'CONTABLE').toUpperCase();
-  const rolUsuario = String(rolEnEmpresaActiva || user?.rol || '').trim().toLowerCase();
+  const rolUsuario = normalizarRol(rolEnEmpresaActiva || user?.rol).toLowerCase();
   const puedeEditar = ROLES_EDICION.includes(rolUsuario);
 
   const [categorias, setCategorias] = useState([]);
