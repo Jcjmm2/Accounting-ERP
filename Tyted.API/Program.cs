@@ -151,6 +151,7 @@ builder.Services.AddScoped<RetencionIvaService>();
 // Fiscal: retenciones de IVA recibidas de clientes + Libro de Ventas unificado
 builder.Services.AddScoped<RetencionIvaRecibidaService>();
 builder.Services.AddScoped<LibroVentasService>();
+builder.Services.AddScoped<ReporteCajaService>();
 // Fiscal: retenciones de ISLR emitidas (monto retenido congelado en Bs.)
 builder.Services.AddScoped<IMotorCalculoIslrService, MotorCalculoIslrService>();
 builder.Services.AddScoped<RetencionIslrService>();
