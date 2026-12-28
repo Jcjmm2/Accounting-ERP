@@ -195,6 +195,13 @@ export const ConfigProvider = ({ children }) => {
   // null => aún no resuelto; la UI no concede módulos mientras está cargando.
   const [rolEnEmpresaActiva, setRolEnEmpresaActiva] = useState(null);
   const [rolEnEmpresaCargando, setRolEnEmpresaCargando] = useState(true);
+  const [moduloActual, setModuloActual] = useState(() => localStorage.getItem('tyted_vista') || 'contabilidad');
+  const [avisoMantenimiento, setAvisoMantenimiento] = useState({
+    activo: false,
+    mensaje: '',
+    activadoPor: null,
+    activadoUtc: null
+  });
   const permisosRequestRef = useRef(0);
 
   // Generador de cabeceras seguras con JWT para endpoints protegidos
@@ -426,6 +433,50 @@ export const ConfigProvider = ({ children }) => {
     cargarTasaActual();
   }, [API_URL, empresaActiva?.id, empresas.length, contextoCargado, getAuthHeaders]);
 
+  // Heartbeat ligero de presencia (al iniciar sesión, cambiar empresa/módulo y cada 60 s si la pestaña está visible)
+  const enviarHeartbeat = useCallback(async () => {
+    const tokenActual = localStorage.getItem('token');
+    if (!tokenActual || !API_URL || !user?.token) return;
+    try {
+      const empId = Number(empresaActiva?.id ?? 0);
+      const res = await fetch(`${API_URL}/Sistema/heartbeat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${tokenActual}`
+        },
+        body: JSON.stringify({
+          empresaId: empId > 0 ? empId : null,
+          empresaNombre: empresaActiva?.razonSocial || empresaActiva?.nombre || null,
+          moduloActual: moduloActual || null
+        })
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data?.mantenimiento) {
+        setAvisoMantenimiento({
+          activo: Boolean(data.mantenimiento.activo),
+          mensaje: data.mantenimiento.mensaje || '',
+          activadoPor: data.mantenimiento.activadoPor || null,
+          activadoUtc: data.mantenimiento.activadoUtc || null
+        });
+      }
+    } catch {
+      // Silencioso: errores de red nunca deben interrumpir al cajero
+    }
+  }, [API_URL, user?.token, empresaActiva?.id, empresaActiva?.razonSocial, empresaActiva?.nombre, moduloActual]);
+
+  useEffect(() => {
+    if (!user?.token || !contextoCargado) return;
+    enviarHeartbeat();
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        enviarHeartbeat();
+      }
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [user?.token, contextoCargado, enviarHeartbeat]);
+
   const login = (userData) => {
     localStorage.setItem('token', userData.token);
     localStorage.setItem('usuario', userData.usuario);
@@ -446,6 +497,12 @@ export const ConfigProvider = ({ children }) => {
     localStorage.removeItem('rol');
     setUser(null);
     setRolEnEmpresaActiva(null);
+    setAvisoMantenimiento({
+      activo: false,
+      mensaje: '',
+      activadoPor: null,
+      activadoUtc: null
+    });
   };
 
   return (
@@ -468,7 +525,11 @@ export const ConfigProvider = ({ children }) => {
       contextoError,
       seleccionarEmpresa,
       seleccionarPeriodo,
-      refrescarContextoContable: cargarContextoContable
+      refrescarContextoContable: cargarContextoContable,
+      avisoMantenimiento,
+      setAvisoMantenimiento,
+      moduloActual,
+      setModuloActual
     }}>
       {children}
     </ConfigContext.Provider>
