@@ -1059,7 +1059,13 @@ export default function FacturacionPOS() {
           conceptoOperacionalId: l.conceptoOperacionalId ?? null,
           esCuentaDeTerceros: false,
           naturalezaItem: l.naturalezaItem || 'PRODUCTO',
-          descripcionSnapshot: l.descripcion
+          descripcionSnapshot: l.descripcion,
+          nivelPrecio: l.nivelPrecio === 'MANUAL'
+            ? 'MANUAL'
+            : ([2, 3, '2', '3', 'P2', 'P3'].includes(l.nivelPrecio)
+              ? `P${String(l.nivelPrecio).replace(/^P/i, '')}`
+              : 'P1'),
+          autorizadoPorPrecio: l.autorizadoPor || null
         };
       })
     };

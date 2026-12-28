@@ -4963,6 +4963,10 @@ namespace Tyted.API.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("IdDetalle"));
 
+                    b.Property<string>("AutorizadoPorPrecio")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<decimal>("Cantidad")
                         .HasColumnType("decimal(18, 4)");
 
@@ -5017,6 +5021,10 @@ namespace Tyted.API.Migrations
                     b.Property<string>("NaturalezaItem")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
+
+                    b.Property<string>("NivelPrecio")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
                     b.Property<string>("NombreUnidad")
                         .HasColumnType("text");

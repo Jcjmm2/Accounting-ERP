@@ -415,6 +415,8 @@ namespace Tyted.API.Services
                 ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MetodoCalculoMargen" character varying(20) NOT NULL DEFAULT 'SOBRE_COSTO';
                 ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MetodosPagoConfigJson" text NULL;
                 ALTER TABLE "Empresa" ADD COLUMN IF NOT EXISTS "MetodoPagoDefecto" character varying(40) NULL;
+                ALTER TABLE "VentasDetalle" ADD COLUMN IF NOT EXISTS "NivelPrecio" character varying(10) NULL;
+                ALTER TABLE "VentasDetalle" ADD COLUMN IF NOT EXISTS "AutorizadoPorPrecio" character varying(100) NULL;
                 """;
             context.Database.ExecuteSqlRaw(ddl);
         }
