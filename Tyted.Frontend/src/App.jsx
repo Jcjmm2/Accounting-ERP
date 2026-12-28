@@ -4,6 +4,7 @@ import FacturacionPOS from './components/FacturacionPOS';
 import FacturacionClinica from './components/FacturacionClinica';
 import TasaDeCambio from './components/TasaDeCambio';
 import ModalConfirmarTasaDia from './components/Tasa/ModalConfirmarTasaDia';
+import MonitorDeployModal from './components/Sistema/MonitorDeployModal';
 import { ConfigContext } from './Context/ConfigContext';
 import './App.css';
 
@@ -234,9 +235,16 @@ function App() {
     periodos,
     rolEnEmpresaActiva,
     rolEnEmpresaCargando,
+    avisoMantenimiento,
+    setModuloActual,
     seleccionarEmpresa,
     seleccionarPeriodo
   } = useContext(ConfigContext);
+
+  const [monitorDeployAbierto, setMonitorDeployAbierto] = useState(false);
+  const [otrosActivosMonitor, setOtrosActivosMonitor] = useState(null);
+  const rolGlobalNorm = String(user?.rol || '').trim().toLowerCase();
+  const esAdminMonitor = rolGlobalNorm === 'administradorsistema' || rolGlobalNorm === 'superadmin';
 
   // =========================================================================
   // AISLAMIENTO MULTI-EMPRESA Y RBAC — resolvación del menú y guard de vistas
@@ -270,6 +278,12 @@ function App() {
   // no reintroducir renders en cascada: la fuente de verdad al navegar sigue
   // siendo `cambiarVista`, que sólo expone vistas del menú permitido.
   const vistaSegura = vistasPermitidas.includes(vista) ? vista : vistaDefecto;
+
+  useEffect(() => {
+    if (user?.token && vistaSegura && setModuloActual) {
+      setModuloActual(vistaSegura);
+    }
+  }, [user?.token, vistaSegura, setModuloActual]);
 
   const toggleGrupo = (grupoId) => {
     setGruposAbiertos(prev => ({ ...prev, [grupoId]: !prev[grupoId] }));
@@ -670,6 +684,33 @@ function App() {
           </button>
         </div>
 
+        {esAdminMonitor && (
+          <div style={{ marginBottom: '8px' }}>
+            <button
+              type="button"
+              onClick={() => setMonitorDeployAbierto(true)}
+              style={{
+                width: '100%',
+                background: otrosActivosMonitor > 0 ? 'rgba(239, 68, 68, 0.16)' : 'rgba(16, 185, 129, 0.14)',
+                color: otrosActivosMonitor > 0 ? '#fca5a5' : '#6ee7b7',
+                border: `1px solid ${otrosActivosMonitor > 0 ? 'rgba(239, 68, 68, 0.45)' : 'rgba(16, 185, 129, 0.4)'}`,
+                borderRadius: '6px',
+                padding: '5px 8px',
+                fontSize: '0.74rem',
+                fontWeight: '700',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px'
+              }}
+              title="Abrir Monitor de Usuarios Conectados y Semáforo Pre-Deploy"
+            >
+              {otrosActivosMonitor > 0 ? `🔴 ${otrosActivosMonitor} activo(s)` : '🟢 Monitor Deploy'}
+            </button>
+          </div>
+        )}
+
         {/* 3. Selectores de Empresa y Periodo compactos y colapsables */}
         <div className="sb-context-box">
           <button
@@ -776,9 +817,35 @@ function App() {
         className="main-content"
         key={`ctx-${empresaActiva?.id ?? 'x'}-${periodoActivo?.id ?? 'x'}`}
       >
+        {avisoMantenimiento?.activo && (
+          <div style={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 950,
+            background: '#451a03',
+            color: '#fef3c7',
+            borderBottom: '1px solid #d97706',
+            padding: '8px 14px',
+            fontSize: '0.84rem',
+            fontWeight: '600',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px'
+          }}>
+            <span>⚠️ Aviso de sistema: {avisoMantenimiento.mensaje || 'Mantenimiento programado.'} Finalice su operación actual.</span>
+          </div>
+        )}
         <ModalConfirmarTasaDia />
         {renderVista()}
       </main>
+
+      {esAdminMonitor && (
+        <MonitorDeployModal
+          abierto={monitorDeployAbierto}
+          onCerrar={() => setMonitorDeployAbierto(false)}
+          onActualizarResumen={setOtrosActivosMonitor}
+        />
+      )}
     </div>
   );
 }

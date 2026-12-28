@@ -75,8 +75,13 @@ export default function FacturacionPOS() {
   const habilitarCashea = Boolean(empresaActiva?.habilitarCashea);
   const esSupervisor = esRolSupervisor(rolEnEmpresaActiva || empresaActiva?.rolEnEmpresa || user?.rol, user?.rol);
 
-  const token = localStorage.getItem('token') || sessionStorage.getItem('token');
-  const headers = () => ({ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token });
+  const headers = () => {
+    const tokenActual = localStorage.getItem('token') || sessionStorage.getItem('token') || '';
+    return {
+      'Content-Type': 'application/json',
+      ...(tokenActual ? { Authorization: `Bearer ${tokenActual}` } : {})
+    };
+  };
 
   // --- Catálogos ---
   const [clientes, setClientes] = useState([]);
@@ -159,7 +164,9 @@ export default function FacturacionPOS() {
   const [accionDigitalId, setAccionDigitalId] = useState(null);
 
   // --- Caja y Modo Emisión ---
-  const [cajaAbierta, setCajaAbierta] = useState(false);
+  const [estadoCaja, setEstadoCaja] = useState('cargando'); // 'cargando' | 'abierta' | 'cerrada' | 'error'
+  const cajaAbierta = estadoCaja === 'abierta';
+  const setCajaAbierta = (abierta) => setEstadoCaja(abierta ? 'abierta' : 'cerrada');
   const [mostrarControlCaja, setMostrarControlCaja] = useState(false);
   const [modoEmision, setModoEmision] = useState(empresaActiva?.formatoEmision || 'FORMA_LIBRE');
   const [numeroControlInicial, setNumeroControlInicial] = useState('');
@@ -261,6 +268,7 @@ export default function FacturacionPOS() {
     async function cargar() {
       if (!empresaId) return;
       setCargando(true);
+      setEstadoCaja('cargando');
       const get = async (u) => {
         const r = await fetch(API_URL + u, { headers: headers() });
         if (!r.ok) throw new Error('GET ' + u + ' -> ' + r.status);
@@ -340,10 +348,13 @@ export default function FacturacionPOS() {
 
         if (resCja.status === 'fulfilled') {
           const cja = resCja.value;
-          setCajaAbierta(Boolean(cja?.abierta ?? cja?.isAbierta));
+          const abierta = typeof cja === 'boolean'
+            ? cja
+            : Boolean(cja?.abierta ?? cja?.isAbierta);
+          setEstadoCaja(abierta ? 'abierta' : 'cerrada');
         } else {
           console.warn('No se pudo consultar estado de caja:', resCja.reason);
-          setCajaAbierta(false);
+          setEstadoCaja('error');
         }
 
         if (resPeds.status === 'fulfilled') {
@@ -852,8 +863,33 @@ export default function FacturacionPOS() {
     }
   };
 
+  const reintentarEstadoCaja = async () => {
+    if (!empresaId) return;
+    setEstadoCaja('cargando');
+    try {
+      const r = await fetch(`${API_URL}/Ventas/estado-caja?empresaId=${empresaId}`, { headers: headers() });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const cja = await r.json();
+      const abierta = typeof cja === 'boolean'
+        ? cja
+        : Boolean(cja?.abierta ?? cja?.isAbierta);
+      setEstadoCaja(abierta ? 'abierta' : 'cerrada');
+    } catch (e) {
+      console.warn('Reintento de estado de caja fallido:', e);
+      setEstadoCaja('error');
+    }
+  };
+
   const finalizarVenta = async () => {
     if (carrito.length === 0) { alert('Agregue al menos un ítem.'); return; }
+    if (estadoCaja === 'cargando') {
+      alert('Verificando el estado de la caja en el servidor. Intente de nuevo en unos segundos.');
+      return;
+    }
+    if (estadoCaja === 'error') {
+      alert('No se pudo verificar si la caja está abierta. Presione "Reintentar" en la barra superior antes de facturar.');
+      return;
+    }
     if (!cajaAbierta) {
       alert('La caja está cerrada. Abra el turno en Control de Caja antes de facturar.');
       setMostrarControlCaja(true);
@@ -1237,7 +1273,21 @@ export default function FacturacionPOS() {
             <span>
               Tasa BCV: <b style={{ color: C.ambar }}>{num(tasa).toFixed(4)} Bs./$</b> · Emisión:{' '}
               <b style={{ color: modoEmision === 'DIGITAL' ? C.verde : (esTicketNoFiscal ? '#fbbf24' : C.azul) }}>{modoEmision}</b> · Caja:{' '}
-              <b style={{ color: cajaAbierta ? C.verde : C.rojo }}>{cajaAbierta ? 'ABIERTA' : 'CERRADA'}</b>
+              {estadoCaja === 'abierta' && <b style={{ color: C.verde }}>ABIERTA</b>}
+              {estadoCaja === 'cargando' && <b style={{ color: C.mute }}>VERIFICANDO...</b>}
+              {estadoCaja === 'cerrada' && <b style={{ color: C.rojo }}>CERRADA</b>}
+              {estadoCaja === 'error' && (
+                <>
+                  <b style={{ color: C.ambar }}>⚠️ Error verificando caja</b>
+                  <button
+                    type="button"
+                    onClick={reintentarEstadoCaja}
+                    style={{ ...bEstilo(C.ambar), padding: '1px 7px', fontSize: '0.7rem', marginLeft: '6px' }}
+                  >
+                    Reintentar
+                  </button>
+                </>
+              )}
             </span>
             {esTicketNoFiscal && (
               <span style={{

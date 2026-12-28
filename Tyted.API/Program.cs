@@ -13,6 +13,7 @@ using Scalar.AspNetCore;
 using QuestPDF.Infrastructure;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
+using Tyted.API.Helpers;
 using Tyted.API.Middleware;
 
 // ===========================================================================
@@ -60,10 +61,7 @@ builder.Services.AddHttpClient("TFHKA", client =>
 // alcanzable desde la red interna del compose, así que ese header es confiable);
 // sin proxy (dotnet run en desarrollo) se usa la IP de conexión. Cada cliente
 // recibe su propia cuota: un atacante no puede consumirla de otros usuarios.
-static string IpCliente(HttpContext ctx) =>
-    ctx.Request.Headers["X-Real-IP"].FirstOrDefault()
-    ?? ctx.Connection.RemoteIpAddress?.ToString()
-    ?? "desconocida";
+static string IpCliente(HttpContext ctx) => IpClienteHelper.ObtenerIpCliente(ctx);
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -176,6 +174,7 @@ builder.Services.AddScoped<AuditoriaExpedienteCxcService>();
 builder.Services.AddScoped<TfhkaImprentaProvider>();
 builder.Services.AddScoped<IImprentaDigitalProvider>(sp => sp.GetRequiredService<TfhkaImprentaProvider>());
 builder.Services.AddScoped<ImprentaDigitalService>();
+builder.Services.AddSingleton<PresenciaUsuariosService>();
 builder.Services.AddHostedService<BcvTasaBackgroundService>();
 builder.Services.AddHostedService<BcvSyncBackgroundService>();
 builder.Services.AddHostedService<ImprentaDigitalRetryService>();
@@ -295,6 +294,7 @@ app.UseRateLimiter();
 // 2. Autenticación y Autorización (Descoméntalos si vas a usar seguridad JWT)
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<PresenciaUsuariosMiddleware>();
 
 // Health check del orquestador (docker compose / Coolify): responde siempre
 // 200 si la API está viva. Se sirve también desde nginx (location = /health).
