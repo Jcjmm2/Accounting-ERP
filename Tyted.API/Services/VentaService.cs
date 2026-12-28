@@ -336,6 +336,14 @@ namespace Tyted.API.Services
 
                     if (detalle.NaturalezaItem == "COMIDA" && detalle.CostoUnitarioMonedaBase == 0m)
                         detalle.CostoUnitarioMonedaBase = producto.CostoServicioBase;
+
+                    detalle.AutorizadoPorPrecio = string.IsNullOrWhiteSpace(detalle.AutorizadoPorPrecio)
+                        ? null
+                        : detalle.AutorizadoPorPrecio.Trim();
+                    detalle.NivelPrecio = EstadisticasService.ResolverNivelPrecio(
+                        detalle.NivelPrecio,
+                        detalle.PrecioUnitarioMonedaBase,
+                        unidad);
                 }
 
                 // Candado de Accesoriedad Fiscal (Art. 18 num. 3 y Art. 19 num. 5 LIVA):

@@ -2,6 +2,7 @@ import { useState, useEffect, useContext } from 'react';
 import { ConfigContext } from '../Context/ConfigContext';
 import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../Services/Fiscal/FiscalAgentClient';
 import { infoMetodo, esMetodoUSD, obtenerMetodosPagoEmpresa } from '../Utils/posCore';
+import ModalReportesCaja from './POS/ModalReportesCaja';
 
 // =============================================================================
 // ArqueoCaja.jsx — Módulo unificado de Apertura, Caja Chica, Cortes X/Z (solo
@@ -115,6 +116,8 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
   const [observaciones, setObservaciones] = useState('');
   const [resultadoCuadre, setResultadoCuadre] = useState(null);
   const [cerrado, setCerrado] = useState(false);
+  const [mostrarReportesCaja, setMostrarReportesCaja] = useState(false);
+  const [ultimaSesionCerradaId, setUltimaSesionCerradaId] = useState(null);
 
   // Caja chica
   const [movimientos, setMovimientos] = useState([]);
@@ -371,6 +374,8 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
         body: JSON.stringify(payload)
       });
       if (!r.ok) { const t = await r.text(); alert('Error: ' + t); return; }
+      const resCierre = await r.json().catch(() => null);
+      setUltimaSesionCerradaId(resCierre?.cajaSesionId || resultadoCuadre?.cajaSesionId || null);
       setCajaAbierta(false);
       setCerrado(true);
       setLotesLiquidacion([]);
@@ -529,7 +534,14 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
             {empresaActiva?.razonSocial || empresaActiva?.nombre || ''} · Emisión: <b style={{ color: C.ambar }}>{formatoEmision}</b> · Cajero: <b>{user?.username || '—'}</b>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setMostrarReportesCaja(true)}
+            style={{ background: '#14b8a6', color: '#0b1220', border: 'none', borderRadius: '6px', padding: '5px 10px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.75rem' }}
+          >
+            🖨️ Reimprimir Cierres / Reportes
+          </button>
           <span style={{ fontSize: '0.75rem', fontWeight: 'bold', color: cajaAbierta ? C.verde : C.rojo }}>
             {cajaAbierta ? '🔓 Turno abierto' : '🔒 Turno cerrado'}
           </span>
@@ -1064,7 +1076,12 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
               <div style={{ fontSize: '2rem' }}>✅</div>
               <h3 style={{ color: C.verde, margin: '8px 0' }}>Cierre exitoso</h3>
               <p style={{ color: C.mute }}>El turno ha sido cerrado y registrado.</p>
-              {onClose && <button onClick={onClose} style={bEstilo(C.azul)}>Volver</button>}
+              <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                <button type="button" onClick={() => setMostrarReportesCaja(true)} style={bEstilo('#14b8a6')}>
+                  🖨️ Reimprimir Cierre Recién Cerrado
+                </button>
+                {onClose && <button onClick={onClose} style={bEstilo(C.azul)}>Volver</button>}
+              </div>
             </div>
           ) : (
             <>
@@ -1339,11 +1356,31 @@ export default function ArqueoCaja({ abierto = true, onClose, onEstadoCajaChange
 
   if (onClose) {
     return (
-      <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 250 }}>
-        {contenido}
-      </div>
+      <>
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 250 }}>
+          {contenido}
+        </div>
+        {mostrarReportesCaja && (
+          <ModalReportesCaja
+            abierto={mostrarReportesCaja}
+            onCerrar={() => setMostrarReportesCaja(false)}
+            sesionInicialId={ultimaSesionCerradaId}
+          />
+        )}
+      </>
     );
   }
 
-  return <div style={{ padding: '20px', display: 'flex', justifyContent: 'center', background: C.bg, minHeight: '100vh' }}>{contenido}</div>;
+  return (
+    <div style={{ padding: '20px', display: 'flex', justifyContent: 'center', background: C.bg, minHeight: '100vh' }}>
+      {contenido}
+      {mostrarReportesCaja && (
+        <ModalReportesCaja
+          abierto={mostrarReportesCaja}
+          onCerrar={() => setMostrarReportesCaja(false)}
+          sesionInicialId={ultimaSesionCerradaId}
+        />
+      )}
+    </div>
+  );
 }

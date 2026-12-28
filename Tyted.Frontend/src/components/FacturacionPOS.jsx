@@ -2,6 +2,7 @@ import { useState, useEffect, useContext, useRef, useMemo } from 'react';
 import { ConfigContext, esRolSupervisor } from '../Context/ConfigContext';
 import ArqueoCaja from './ArqueoCaja';
 import ModalNotasYAnulacion from './Clinica/ModalNotasYAnulacion';
+import ModalReportesCaja from './POS/ModalReportesCaja';
 import InputIdentificacionFiscal from './Common/InputIdentificacionFiscal';
 import BannerRefacturacionNC from './Common/BannerRefacturacionNC';
 import {
@@ -168,6 +169,7 @@ export default function FacturacionPOS() {
   const cajaAbierta = estadoCaja === 'abierta';
   const setCajaAbierta = (abierta) => setEstadoCaja(abierta ? 'abierta' : 'cerrada');
   const [mostrarControlCaja, setMostrarControlCaja] = useState(false);
+  const [mostrarReportesCaja, setMostrarReportesCaja] = useState(false);
   const [modoEmision, setModoEmision] = useState(empresaActiva?.formatoEmision || 'FORMA_LIBRE');
   const [numeroControlInicial, setNumeroControlInicial] = useState('');
   const [ultimoControlEmitido, setUltimoControlEmitido] = useState('');
@@ -1057,7 +1059,13 @@ export default function FacturacionPOS() {
           conceptoOperacionalId: l.conceptoOperacionalId ?? null,
           esCuentaDeTerceros: false,
           naturalezaItem: l.naturalezaItem || 'PRODUCTO',
-          descripcionSnapshot: l.descripcion
+          descripcionSnapshot: l.descripcion,
+          nivelPrecio: l.nivelPrecio === 'MANUAL'
+            ? 'MANUAL'
+            : ([2, 3, '2', '3', 'P2', 'P3'].includes(l.nivelPrecio)
+              ? `P${String(l.nivelPrecio).replace(/^P/i, '')}`
+              : 'P1'),
+          autorizadoPorPrecio: l.autorizadoPor || null
         };
       })
     };
@@ -1370,6 +1378,9 @@ export default function FacturacionPOS() {
           </button>
           <button type="button" onClick={() => setMostrarControlCaja(true)} style={bEstilo(cajaAbierta ? C.verde : C.ambar)}>
             💼 Control de Caja / Arqueo
+          </button>
+          <button type="button" onClick={() => setMostrarReportesCaja(true)} style={bEstilo('#14b8a6')}>
+            📊 Reportes de Caja
           </button>
           <button type="button" onClick={() => setMostrarEspera(true)} style={bEstilo(C.morado)}>
             🕒 Cuentas en Espera ({pedidosEspera.length})
@@ -2275,6 +2286,13 @@ export default function FacturacionPOS() {
           abierto={mostrarControlCaja}
           onClose={() => setMostrarControlCaja(false)}
           onEstadoCajaChange={setCajaAbierta}
+        />
+      )}
+
+      {mostrarReportesCaja && (
+        <ModalReportesCaja
+          abierto={mostrarReportesCaja}
+          onCerrar={() => setMostrarReportesCaja(false)}
         />
       )}
 

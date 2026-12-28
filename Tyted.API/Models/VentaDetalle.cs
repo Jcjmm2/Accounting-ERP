@@ -107,6 +107,14 @@ namespace Tyted.API.Models
         /// <summary>Indica si el renglón de NC devolvió físicamente existencias al inventario.</summary>
         public bool ReingresaInventario { get; set; } = true;
 
+        /// <summary>Nivel de precio aplicado en POS Comercial: P1 | P2 | P3 | MANUAL (null en registros históricos).</summary>
+        [StringLength(10)]
+        public string? NivelPrecio { get; set; }
+
+        /// <summary>Username del supervisor que autorizó P2, P3 o ajuste MANUAL de precio.</summary>
+        [StringLength(100)]
+        public string? AutorizadoPorPrecio { get; set; }
+
         // RELACIONES
         [ForeignKey("VentaId")]
         public virtual Venta? Venta { get; set; }

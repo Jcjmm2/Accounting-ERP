@@ -24,6 +24,7 @@ namespace Tyted.API.Controllers
         private readonly EmpresaAccessService _access;
         private readonly LibroVentasService _libroVentas;
         private readonly ImprentaDigitalService? _imprentaService;
+        private readonly ReporteCajaService _reporteCajaService;
 
         public VentasController(
             VentaService ventaService,
@@ -31,7 +32,8 @@ namespace Tyted.API.Controllers
             MotorAsientosAutomaticos motor,
             EmpresaAccessService access,
             LibroVentasService? libroVentas = null,
-            ImprentaDigitalService? imprentaService = null)
+            ImprentaDigitalService? imprentaService = null,
+            ReporteCajaService? reporteCajaService = null)
         {
             _ventaService = ventaService;
             _context = context;
@@ -39,6 +41,7 @@ namespace Tyted.API.Controllers
             _access = access;
             _libroVentas = libroVentas ?? new LibroVentasService(context);
             _imprentaService = imprentaService;
+            _reporteCajaService = reporteCajaService ?? new ReporteCajaService(context);
         }
         // --- GESTIÓN DE VENTAS ---
 
@@ -1360,8 +1363,98 @@ namespace Tyted.API.Controllers
                 .Where(e => e.Id == caja.EmpresaId)
                 .Select(e => e.FormatoEmision)
                 .FirstOrDefaultAsync();
-            return Ok(new { message = "Caja cerrada exitosamente", formatoEmision = formato });
+            return Ok(new { message = "Caja cerrada exitosamente", formatoEmision = formato, cajaSesionId = caja.Id });
         }
+
+        [HttpGet("sesiones-caja")]
+        public async Task<IActionResult> GetSesionesCaja(
+            [FromQuery] int empresaId,
+            [FromQuery] DateTime? desde = null,
+            [FromQuery] DateTime? hasta = null,
+            [FromQuery] string? usuario = null,
+            [FromQuery] bool soloCerradas = false)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            var usuarioActual = ObtenerUsuarioAutenticado();
+            if (string.IsNullOrWhiteSpace(usuarioActual))
+                return Unauthorized();
+
+            var rolEfectivo = await _access.ObtenerRolEfectivoAsync(User, empresaId);
+            var esSupervisor = EsRolSupervisorCaja(rolEfectivo);
+            var filtroUsuario = esSupervisor ? usuario : usuarioActual;
+
+            var sesiones = await _reporteCajaService.ObtenerSesionesCajaAsync(
+                empresaId, desde, hasta, filtroUsuario, soloCerradas);
+            return Ok(sesiones);
+        }
+
+        [HttpGet("reporte-cierre-caja")]
+        public async Task<IActionResult> GetReporteCierreCaja(
+            [FromQuery] int empresaId,
+            [FromQuery] int? cajaSesionId = null,
+            [FromQuery] DateTime? desde = null,
+            [FromQuery] DateTime? hasta = null,
+            [FromQuery] string? usuario = null,
+            [FromQuery] string nivel = "RESUMEN",
+            [FromQuery] bool incluirNoFiscales = true,
+            [FromQuery] bool incluirFiscales = true)
+        {
+            if (empresaId <= 0)
+                return BadRequest(new { message = "empresaId es obligatorio y debe ser mayor que cero." });
+
+            await _access.ValidarAccesoYRolAsync(User, empresaId,
+                "AdminEmpresa", "Contador", "Auditor", "FacturacionCaja");
+
+            var usuarioActual = ObtenerUsuarioAutenticado();
+            if (string.IsNullOrWhiteSpace(usuarioActual))
+                return Unauthorized();
+
+            var rolEfectivo = await _access.ObtenerRolEfectivoAsync(User, empresaId);
+            var esSupervisor = EsRolSupervisorCaja(rolEfectivo);
+
+            if (cajaSesionId.HasValue && cajaSesionId.Value > 0)
+            {
+                var sesion = await _context.CajaSesiones
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == cajaSesionId.Value && c.EmpresaId == empresaId);
+                if (sesion == null)
+                    return NotFound(new { message = $"Sesión de caja #{cajaSesionId.Value} no encontrada." });
+
+                if (!esSupervisor && !string.Equals(sesion.Usuario, usuarioActual, StringComparison.OrdinalIgnoreCase))
+                    throw new ForbiddenAccessException("No tiene permiso para consultar cierres de caja de otro usuario.");
+            }
+            else if (!esSupervisor)
+            {
+                if (string.IsNullOrWhiteSpace(usuario)
+                    || !string.Equals(usuario.Trim(), usuarioActual, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ForbiddenAccessException("Solo un supervisor puede consultar reportes consolidados o de otros cajeros.");
+                }
+            }
+
+            var usuarioEfectivo = esSupervisor ? usuario : usuarioActual;
+            var reporte = await _reporteCajaService.GenerarReporteCierreAsync(
+                empresaId,
+                cajaSesionId,
+                desde,
+                hasta,
+                usuarioEfectivo,
+                nivel,
+                incluirNoFiscales,
+                incluirFiscales);
+
+            return Ok(reporte);
+        }
+
+        private static bool EsRolSupervisorCaja(string? rolEfectivo)
+            => string.Equals(rolEfectivo, "AdminEmpresa", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEfectivo, "AdministradorSistema", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEfectivo, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
 
         [HttpGet("estado-caja")]
         public async Task<IActionResult> GetEstadoCaja([FromQuery] int empresaId)
