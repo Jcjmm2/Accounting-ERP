@@ -104,6 +104,35 @@ const construirMetodosDesdeEmpresa = (rawJson) => {
     }
 };
 
+const crearEstadoInicialNuevaEmpresa = () => ({
+    razonSocial: '',
+    rif: '',
+    direccion: '',
+    telefono: '',
+    email: '',
+    tipoContribuyente: 'Ordinario',
+    tasaRetencionIvaDefecto: 0,
+    tipoPerfil: 'CONTABLE',
+    formatoEmision: 'FORMA_LIBRE',
+    habilitarCashea: false,
+    habilitarModuloLicores: false,
+    numeroLicenciaLicores: '',
+    permitirFacturarSinStock: false,
+    momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
+    incluirFechaOperacionXml: false,
+    urlAgenteFiscal: 'http://localhost:5180',
+    apiKeyAgenteFiscal: '',
+    serialMaquinaFiscal: '',
+    puertoComFiscal: 'COM3',
+    mapaMediosPagoFiscalJson: JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2),
+    margenPrecio1Defecto: '',
+    margenPrecio2Defecto: '',
+    margenPrecio3Defecto: '',
+    metodoCalculoMargen: 'SOBRE_COSTO',
+    metodosPagoConfig: construirMetodosDesdeEmpresa(null),
+    metodoPagoDefecto: 'EFECTIVO_USD'
+});
+
 const ConfiguracionEmpresa = () => {
     // 1. Extraemos el contexto global para gobernar toda la app
     const { 
@@ -156,30 +185,7 @@ const ConfiguracionEmpresa = () => {
     const [estacionLocalInfo, setEstacionLocalInfo] = useState(() => obtenerEstacionLocal(empresaActiva?.id));
 
     // Estado para crear una NUEVA Empresa
-    const [nuevaEmpresa, setNuevaEmpresa] = useState({
-        razonSocial: '', rif: '', direccion: '', telefono: '', email: '',
-        tipoContribuyente: 'Ordinario',
-        tasaRetencionIvaDefecto: 0,
-        tipoPerfil: 'CONTABLE',
-        formatoEmision: 'FORMA_LIBRE',
-        habilitarCashea: false,
-        habilitarModuloLicores: false,
-        numeroLicenciaLicores: '',
-        permitirFacturarSinStock: false,
-        momentoRetencionIslrDefecto: 'ABONO_EN_CUENTA',
-        incluirFechaOperacionXml: false,
-        urlAgenteFiscal: 'http://localhost:5180',
-        apiKeyAgenteFiscal: '',
-        serialMaquinaFiscal: '',
-        puertoComFiscal: 'COM3',
-        mapaMediosPagoFiscalJson: JSON.stringify(MAPA_MEDIOS_HKA80_DEFECTO, null, 2),
-        margenPrecio1Defecto: '',
-        margenPrecio2Defecto: '',
-        margenPrecio3Defecto: '',
-        metodoCalculoMargen: 'SOBRE_COSTO',
-        metodosPagoConfig: construirMetodosDesdeEmpresa(null),
-        metodoPagoDefecto: 'EFECTIVO_USD'
-    });
+    const [nuevaEmpresa, setNuevaEmpresa] = useState(crearEstadoInicialNuevaEmpresa);
 
     // --- Configuración de Imprenta Digital (TFHKA v2.3) ---
     const [imprentaCfg, setImprentaCfg] = useState({
@@ -285,8 +291,9 @@ const ConfiguracionEmpresa = () => {
     }, [empresaActiva]);
 
     useEffect(() => {
-        cargarAjustesSistemas();
-    }, []);
+        cargarAjustesSistemas(empresaActiva?.id);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [empresaActiva?.id]);
 
     // Normaliza la respuesta de la API de cuentas (array o $values de .NET)
     const normalizarCuentas = (data) => Array.isArray(data) ? data : (data?.$values || []);
@@ -591,11 +598,20 @@ const ConfiguracionEmpresa = () => {
         }
     };
 
-    const cargarAjustesSistemas = async () => {
+    const cargarAjustesSistemas = async (empIdParam = empresaActiva?.id) => {
+        const empId = Number(empIdParam ?? 0);
+        if (!empId) {
+            setAjustes([]);
+            setLoading(false);
+            return;
+        }
         try {
             setLoading(true);
-            const resAjustes = await fetch(`${API_URL}/Empresa/ajustes`, { headers: getAuthHeaders() });
-            if (resAjustes.ok) setAjustes(await resAjustes.json());
+            const resAjustes = await fetch(`${API_URL}/Empresa/ajustes?empresaId=${empId}`, { headers: getAuthHeaders() });
+            if (resAjustes.ok) {
+                const raw = await resAjustes.json();
+                setAjustes(Array.isArray(raw) ? raw : (raw?.$values || []));
+            }
         } catch (error) {
             console.error("Error al cargar ajustes:", error);
         } finally {
@@ -838,29 +854,73 @@ const ConfiguracionEmpresa = () => {
     // Registrar NUEVA Empresa en la Base de Datos
     const crearNuevaEmpresa = async (e) => {
         e.preventDefault();
-        if (!nuevaEmpresa.razonSocial || !nuevaEmpresa.rif) {
+        const razonLimpia = String(nuevaEmpresa.razonSocial || '').trim();
+        const rifLimpio = String(nuevaEmpresa.rif || '').trim().toUpperCase();
+        if (!razonLimpia || !rifLimpio) {
             alert("⚠️ La Razón Social y el RIF son obligatorios.");
             return;
         }
+
+        const toNullableDec = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
+        const listaMetodos = Array.isArray(nuevaEmpresa.metodosPagoConfig)
+            ? nuevaEmpresa.metodosPagoConfig.map((m, idx) => ({ ...m, orden: idx + 1 }))
+            : construirMetodosDesdeEmpresa(null);
+        const activos = listaMetodos.filter((m) => m.activo);
+        const defectoFinal = activos.some((m) => m.codigo === nuevaEmpresa.metodoPagoDefecto)
+            ? nuevaEmpresa.metodoPagoDefecto
+            : (activos[0]?.codigo || 'EFECTIVO_USD');
+
+        const payload = {
+            ...nuevaEmpresa,
+            razonSocial: razonLimpia,
+            rif: rifLimpio,
+            numeroLicenciaLicores: String(nuevaEmpresa.numeroLicenciaLicores || '').trim() || null,
+            margenPrecio1Defecto: toNullableDec(nuevaEmpresa.margenPrecio1Defecto),
+            margenPrecio2Defecto: toNullableDec(nuevaEmpresa.margenPrecio2Defecto),
+            margenPrecio3Defecto: toNullableDec(nuevaEmpresa.margenPrecio3Defecto),
+            metodoCalculoMargen: nuevaEmpresa.metodoCalculoMargen || 'SOBRE_COSTO',
+            metodosPagoConfigJson: JSON.stringify(listaMetodos),
+            metodoPagoDefecto: defectoFinal
+        };
+        delete payload.metodosPagoConfig;
 
         try {
             const res = await fetch(`${API_URL}/Empresa`, {
                 method: 'POST',
                 headers: getAuthHeaders(),
-                body: JSON.stringify(nuevaEmpresa)
+                body: JSON.stringify(payload)
             });
             if (res.ok) {
                 const creada = await res.json().catch(() => null);
                 alert("✅ Nueva empresa registrada con éxito.");
-                setNuevaEmpresa({ razonSocial: '', rif: '', direccion: '', telefono: '', email: '', tipoContribuyente: 'Ordinario', tasaRetencionIvaDefecto: 0, tipoPerfil: 'CONTABLE', formatoEmision: 'FORMA_LIBRE', habilitarCashea: false, habilitarModuloLicores: false, numeroLicenciaLicores: '', permitirFacturarSinStock: false });
+                setNuevaEmpresa(crearEstadoInicialNuevaEmpresa());
                 // Seleccionamos la nueva empresa para que el panel valide de inmediato
                 // si posee plan de cuentas (recién creada, siempre estará vacía).
                 if (creada?.id) localStorage.setItem('empresaActivaId', String(creada.id));
                 await refrescarContextoContable();
                 await validarPlanCuentas();
             } else {
-                const detalle = await res.json().catch(() => null);
-                alert(`❌ ${detalle?.message || 'Error al registrar la nueva empresa.'}`);
+                const rawTxt = await res.text().catch(() => '');
+                let msgServidor = '';
+                if (rawTxt) {
+                    try {
+                        const detalle = JSON.parse(rawTxt);
+                        if (typeof detalle === 'string') {
+                            msgServidor = detalle;
+                        } else if (detalle?.message) {
+                            msgServidor = detalle.message;
+                        } else if (detalle?.errors && typeof detalle.errors === 'object') {
+                            msgServidor = Object.entries(detalle.errors)
+                                .flatMap(([k, v]) => (Array.isArray(v) ? v : [v]).map((m) => `${k}: ${m}`))
+                                .join('\n');
+                        } else if (detalle?.title) {
+                            msgServidor = detalle.title;
+                        }
+                    } catch {
+                        msgServidor = rawTxt;
+                    }
+                }
+                alert(`❌ ${msgServidor || `Error al registrar la nueva empresa (HTTP ${res.status}).`}`);
             }
         } catch (error) {
             console.error("Error al crear empresa:", error);
@@ -869,13 +929,15 @@ const ConfiguracionEmpresa = () => {
     };
 
     const guardarAjuste = async (clave, nuevoValor) => {
+        const empId = Number(empresaActiva?.id ?? 0);
+        if (!empId) return;
         try {
-            const res = await fetch(`${API_URL}/Empresa/ajustes/${clave}`, {
+            const res = await fetch(`${API_URL}/Empresa/ajustes/${clave}?empresaId=${empId}`, {
                 method: 'PUT',
                 headers: getAuthHeaders(),
                 body: JSON.stringify(nuevoValor)
             });
-            if (res.ok) cargarAjustesSistemas();
+            if (res.ok) cargarAjustesSistemas(empId);
         } catch {
             alert("Error al actualizar ajuste técnico.");
         }

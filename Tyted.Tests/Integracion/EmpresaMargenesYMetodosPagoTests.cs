@@ -184,4 +184,57 @@ public class EmpresaMargenesYMetodosPagoTests
         });
         Assert.IsType<BadRequestObjectResult>(bad);
     }
+
+    [Fact]
+    public async Task CreateEmpresa_DeserializaPayloadFrontendConMargenesNullYMetodosJson_RetornaOk()
+    {
+        using var ctx = CrearContexto();
+        var ctrl = await CrearControllerAsync(ctx);
+
+        var jsonPayload = """
+        {
+          "razonSocial": "LICORES Y VIVERES NUEVA CAMPIÑA, C.A.",
+          "rif": "J305076308",
+          "direccion": "",
+          "telefono": "",
+          "email": "",
+          "tipoContribuyente": "Ordinario",
+          "tasaRetencionIvaDefecto": 0,
+          "tipoPerfil": "ERP_COMERCIAL",
+          "formatoEmision": "FORMA_LIBRE",
+          "habilitarCashea": false,
+          "habilitarModuloLicores": false,
+          "numeroLicenciaLicores": null,
+          "permitirFacturarSinStock": false,
+          "momentoRetencionIslrDefecto": "ABONO_EN_CUENTA",
+          "incluirFechaOperacionXml": false,
+          "urlAgenteFiscal": "http://localhost:5180",
+          "apiKeyAgenteFiscal": "",
+          "serialMaquinaFiscal": "",
+          "puertoComFiscal": "COM3",
+          "margenPrecio1Defecto": null,
+          "margenPrecio2Defecto": null,
+          "margenPrecio3Defecto": null,
+          "metodoCalculoMargen": "SOBRE_COSTO",
+          "metodosPagoConfigJson": "[{\"codigo\":\"EFECTIVO_USD\",\"label\":\"Efectivo USD ($)\",\"moneda\":\"USD\",\"activo\":true,\"orden\":1}]",
+          "metodoPagoDefecto": "EFECTIVO_USD"
+        }
+        """;
+
+        var opts = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var empresa = System.Text.Json.JsonSerializer.Deserialize<Empresa>(jsonPayload, opts);
+        Assert.NotNull(empresa);
+
+        var res = await ctrl.CreateEmpresa(empresa!);
+        var ok = Assert.IsType<OkObjectResult>(res.Result);
+        var creada = Assert.IsType<Empresa>(ok.Value);
+        Assert.Equal("LICORES Y VIVERES NUEVA CAMPIÑA, C.A.", creada.RazonSocial);
+        Assert.Equal("J305076308", creada.RIF);
+        Assert.Null(creada.MargenPrecio1Defecto);
+        Assert.Equal("EFECTIVO_USD", creada.MetodoPagoDefecto);
+
+        // Para ERP_COMERCIAL debe crear Cliente Eventual automáticamente
+        var eventual = await ctx.Clientes.AsNoTracking().FirstOrDefaultAsync(c => c.EmpresaId == creada.Id);
+        Assert.NotNull(eventual);
+    }
 }
