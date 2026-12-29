@@ -51,6 +51,14 @@ namespace Tyted.API.Models
         [Required, StringLength(30)]
         public string FormatoEmision { get; set; } = "FORMA_LIBRE";
 
+        /// <summary>
+        /// Formato de papel predeterminado para documentos no fiscales (TICKET_NO_FISCAL en ERP_COMERCIAL):
+        ///   "80MM"  -> Ticket térmico 80 mm
+        ///   "CARTA" -> Nota de Entrega en hoja blanca tamaño Carta
+        /// </summary>
+        [Required, StringLength(15)]
+        public string FormatoPapelNoFiscal { get; set; } = "80MM";
+
         /// <summary>Habilita el submódulo de cesión de cartera Cashea (true por defecto en ERP_CLINICA; opcional en ERP_COMERCIAL).</summary>
         public bool HabilitarCashea { get; set; } = false;
 

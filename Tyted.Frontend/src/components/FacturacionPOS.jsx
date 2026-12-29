@@ -38,9 +38,18 @@ import {
   calcularPvpLinea
 } from '../Utils/posCore';
 import { imprimirFacturaClinica, obtenerYImprimirDocumentoClinico } from '../Utils/impresionClinica';
-import { imprimirTicketNoFiscal80mm, construirLineasNoFiscalHka80 } from '../Utils/ticketNoFiscalPrint';
+import {
+  imprimirTicketNoFiscal80mm,
+  imprimirNotaEntregaCartaNoFiscal,
+  descargarPdfNotaEntregaCartaNoFiscal,
+  construirLineasNoFiscalHka80
+} from '../Utils/ticketNoFiscalPrint';
 import FiscalAgentClient, { cfgAgenteDesdeEmpresa } from '../Services/Fiscal/FiscalAgentClient';
-import { obtenerEstacionLocal } from '../Services/Fiscal/EstacionLocalStorage';
+import {
+  obtenerEstacionLocal,
+  guardarEstacionLocal,
+  resolverFormatoPapelNoFiscal
+} from '../Services/Fiscal/EstacionLocalStorage';
 import ConfigurarCajaModal from './Fiscal/ConfigurarCajaModal';
 import ModalConsultorPrecios from './POS/ModalConsultorPrecios';
 import ModalAutorizacionPrecio from './POS/ModalAutorizacionPrecio';
@@ -184,6 +193,11 @@ export default function FacturacionPOS() {
   const [anulandoNoFiscalId, setAnulandoNoFiscalId] = useState(null);
   const [imprimiendoHkaNoFiscal, setImprimiendoHkaNoFiscal] = useState(false);
   const [estacionLocal, setEstacionLocal] = useState(() => obtenerEstacionLocal(empresaId));
+  const formatoPapelNoFiscalEfectivo = resolverFormatoPapelNoFiscal(empresaActiva, estacionLocal);
+  const cambiarPapelNoFiscalLocal = (nuevoFormato) => {
+    if (!empresaId) return;
+    setEstacionLocal(guardarEstacionLocal(empresaId, { formatoPapelNoFiscal: nuevoFormato }));
+  };
   const agenteLocalActivo = esMaquinaFiscal && estacionLocal?.modoPc === 'CAJA_FISCAL';
   const empresaActivaEfectiva = useMemo(() => (
     agenteLocalActivo
@@ -1197,20 +1211,26 @@ export default function FacturacionPOS() {
             ? round2(Math.max(0, totalPagadoBs - totalAPagarBs))
             : (Math.abs(totalPagadoBase - totalAPagarUSD) <= 0.005 ? 0 : round2(Math.max(0, totalPagadoBase - totalAPagarUSD) * tasaVal));
           const pagosSnapshot = sinInicialCashea ? [] : asignados;
-          imprimirTicketNoFiscal80mm({
+          const datosImpresionNoFiscal = {
             venta: ventaCreada,
             empresa: empresaActivaEfectiva,
             cliente: clienteSeleccionado,
             items: itemsSnapshot,
             pagos: pagosSnapshot,
             vueltoBs
-          });
+          };
+          if (formatoPapelNoFiscalEfectivo === 'CARTA') {
+            imprimirNotaEntregaCartaNoFiscal(datosImpresionNoFiscal);
+          } else {
+            imprimirTicketNoFiscal80mm(datosImpresionNoFiscal);
+          }
           setModalPostNoFiscal({
             venta: ventaCreada,
             cliente: clienteSeleccionado,
             items: itemsSnapshot,
             pagos: pagosSnapshot,
-            vueltoBs
+            vueltoBs,
+            formatoPapelUsado: formatoPapelNoFiscalEfectivo
           });
         } else {
           imprimirFacturaClinica([{
@@ -1328,9 +1348,30 @@ export default function FacturacionPOS() {
                 padding: '2px 9px',
                 borderRadius: '999px',
                 fontSize: '0.72rem',
-                fontWeight: 'bold'
+                fontWeight: 'bold',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
               }}>
-                🧾 Modo Ticket No Fiscal (Control Interno)
+                <span>{formatoPapelNoFiscalEfectivo === 'CARTA' ? '📄 Control Interno (Nota de Entrega)' : '🧾 Control Interno (Ticket 80 mm)'}</span>
+                <select
+                  aria-label="Formato de papel no fiscal para esta PC"
+                  value={estacionLocal?.formatoPapelNoFiscal || 'HEREDAR'}
+                  onChange={(e) => cambiarPapelNoFiscalLocal(e.target.value)}
+                  style={{
+                    background: '#1e293b',
+                    color: '#fde68a',
+                    border: '1px solid #b45309',
+                    borderRadius: '6px',
+                    fontSize: '0.68rem',
+                    padding: '1px 5px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <option value="HEREDAR">Papel: Empresa ({String(empresaActiva?.formatoPapelNoFiscal || '80MM').toUpperCase() === 'CARTA' ? 'Carta' : '80 mm'})</option>
+                  <option value="CARTA">Papel PC: Nota de Entrega (Carta)</option>
+                  <option value="80MM">Papel PC: Ticket 80 mm</option>
+                </select>
               </span>
             )}
             {permitirFacturarSinStock && (
@@ -2095,14 +2136,32 @@ export default function FacturacionPOS() {
                             <td style={{ padding: '6px', textAlign: 'right' }}>{fmtBs(v.totalMonedaExt)} Bs.</td>
                             <td style={{ padding: '6px', textAlign: 'center', display: 'flex', gap: '4px', justifyContent: 'center' }}>
                               {esNoFiscalDoc ? (
-                                <button
-                                  type="button"
-                                  onClick={() => imprimirTicketNoFiscal80mm({ venta: v, empresa: empresaActivaEfectiva, cliente: v.cliente, items: v.detalles, pagos: v.pagos })}
-                                  style={{ ...bEstilo(C.ambar), padding: '3px 7px', fontSize: '0.72rem' }}
-                                  title="Reimprimir Ticket No Fiscal (80 mm)"
-                                >
-                                  🖨️ Reimprimir
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => imprimirNotaEntregaCartaNoFiscal({ venta: v, empresa: empresaActivaEfectiva, cliente: v.cliente, items: v.detalles, pagos: v.pagos })}
+                                    style={{ ...bEstilo('#2563eb'), color: '#fff', padding: '3px 7px', fontSize: '0.72rem' }}
+                                    title="Imprimir Nota de Entrega — Control Interno (Hoja Blanca Carta)"
+                                  >
+                                    📄 Carta
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => descargarPdfNotaEntregaCartaNoFiscal({ venta: v, empresa: empresaActivaEfectiva, cliente: v.cliente, items: v.detalles, pagos: v.pagos })}
+                                    style={{ ...bEstilo('#0f766e'), color: '#fff', padding: '3px 7px', fontSize: '0.72rem' }}
+                                    title="Descargar PDF Nota de Entrega — Control Interno (Carta)"
+                                  >
+                                    📥 PDF
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => imprimirTicketNoFiscal80mm({ venta: v, empresa: empresaActivaEfectiva, cliente: v.cliente, items: v.detalles, pagos: v.pagos })}
+                                    style={{ ...bEstilo(C.ambar), padding: '3px 7px', fontSize: '0.72rem' }}
+                                    title="Reimprimir Ticket No Fiscal (80 mm)"
+                                  >
+                                    🧾 80mm
+                                  </button>
+                                </>
                               ) : timbradaDig ? (
                                 <button type="button" onClick={() => obtenerYImprimirDocumentoClinico({ API_URL, headers, empresaId, ventaId: vid, tipo: 'factura', forzarResumen: false }).catch((e) => alert(e.message))} style={{ ...bEstilo(C.azul), padding: '3px 7px', fontSize: '0.72rem' }} title={esDig ? 'PDF oficial TFHKA' : 'Imprimir'}>
                                   {esDig ? '📄 PDF' : '🖨️'}
@@ -2215,9 +2274,11 @@ export default function FacturacionPOS() {
 
       {modalPostNoFiscal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 230 }}>
-          <div style={{ background: C.panel, border: '1px solid #d97706', borderRadius: '12px', padding: '20px', width: '480px', maxWidth: '95vw' }}>
+          <div style={{ background: C.panel, border: '1px solid #d97706', borderRadius: '12px', padding: '20px', width: '540px', maxWidth: '95vw' }}>
             <h3 style={{ margin: '0 0 8px 0', color: '#fbbf24' }}>
-              🧾 Ticket No Fiscal Registrado · {modalPostNoFiscal.venta?.numeroFactura}
+              {modalPostNoFiscal.formatoPapelUsado === 'CARTA'
+                ? `📄 Nota de Entrega Registrada · ${modalPostNoFiscal.venta?.numeroFactura}`
+                : `🧾 Ticket No Fiscal Registrado · ${modalPostNoFiscal.venta?.numeroFactura}`}
             </h3>
             <div style={{ fontSize: '0.82rem', color: C.mute, marginBottom: '10px', lineHeight: 1.5 }}>
               <div>Cliente: <b style={{ color: C.text }}>{modalPostNoFiscal.cliente?.nombre || 'CLIENTE EVENTUAL'} ({formatearDocumentoVisual(modalPostNoFiscal.cliente?.rif || 'V000000000', modalPostNoFiscal.cliente?.tipoIdentificacion || 'RIF')})</b></div>
@@ -2235,6 +2296,34 @@ export default function FacturacionPOS() {
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 type="button"
+                onClick={() => imprimirNotaEntregaCartaNoFiscal({
+                  venta: modalPostNoFiscal.venta,
+                  empresa: empresaActivaEfectiva,
+                  cliente: modalPostNoFiscal.cliente,
+                  items: modalPostNoFiscal.items,
+                  pagos: modalPostNoFiscal.pagos,
+                  vueltoBs: modalPostNoFiscal.vueltoBs
+                })}
+                style={{ ...bEstilo('#2563eb'), color: '#fff', flex: '1 1 180px' }}
+              >
+                📄 Imprimir Nota de Entrega (Carta)
+              </button>
+              <button
+                type="button"
+                onClick={() => descargarPdfNotaEntregaCartaNoFiscal({
+                  venta: modalPostNoFiscal.venta,
+                  empresa: empresaActivaEfectiva,
+                  cliente: modalPostNoFiscal.cliente,
+                  items: modalPostNoFiscal.items,
+                  pagos: modalPostNoFiscal.pagos,
+                  vueltoBs: modalPostNoFiscal.vueltoBs
+                })}
+                style={{ ...bEstilo('#0f766e'), color: '#fff', flex: '1 1 150px' }}
+              >
+                📥 Descargar PDF (Carta)
+              </button>
+              <button
+                type="button"
                 onClick={() => imprimirTicketNoFiscal80mm({
                   venta: modalPostNoFiscal.venta,
                   empresa: empresaActivaEfectiva,
@@ -2243,9 +2332,9 @@ export default function FacturacionPOS() {
                   pagos: modalPostNoFiscal.pagos,
                   vueltoBs: modalPostNoFiscal.vueltoBs
                 })}
-                style={{ ...bEstilo(C.ambar), flex: 1 }}
+                style={{ ...bEstilo(C.ambar), flex: '1 1 150px' }}
               >
-                🖨️ Reimprimir 80 mm
+                🧾 Imprimir Ticket (80 mm)
               </button>
               {estacionLocal?.modoPc === 'CAJA_FISCAL' && (
                 <button

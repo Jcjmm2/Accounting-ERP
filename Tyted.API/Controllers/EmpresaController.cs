@@ -20,6 +20,7 @@ namespace Tyted.API.Controllers
         // fuente de verdad para validar el valor que llega del frontend.
         private static readonly string[] PerfilesValidos = { "CONTABLE", "ERP_CLINICA", "ERP_COMERCIAL" };
         private static readonly string[] FormatosEmisionValidos = { "FORMA_LIBRE", "DIGITAL", "MAQUINA_FISCAL", "TICKET_NO_FISCAL" };
+        private static readonly string[] FormatosPapelNoFiscalValidos = { "80MM", "CARTA" };
         private static readonly string[] MomentosRetencionIslrValidos = { "ABONO_EN_CUENTA", "AL_PAGAR" };
         private static readonly string[] MetodosCalculoMargenValidos = { "SOBRE_COSTO", "MARGEN_VENTA" };
 
@@ -147,6 +148,29 @@ namespace Tyted.API.Controllers
 
         private static bool EsMomentoRetencionIslrValido(string? momento)
             => !string.IsNullOrWhiteSpace(momento) && MomentosRetencionIslrValidos.Contains(momento.Trim().ToUpperInvariant());
+
+        /// <summary>Valida y normaliza el tamaño de papel para documentos no fiscales (solo ERP_COMERCIAL: 80MM o CARTA).</summary>
+        private static string? NormalizarYValidarFormatoPapelNoFiscal(Empresa empresa)
+        {
+            if (!string.Equals(empresa.TipoPerfil, "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase))
+            {
+                empresa.FormatoPapelNoFiscal = "80MM";
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(empresa.FormatoPapelNoFiscal))
+            {
+                empresa.FormatoPapelNoFiscal = "80MM";
+                return null;
+            }
+
+            var norm = empresa.FormatoPapelNoFiscal.Trim().ToUpperInvariant();
+            if (!FormatosPapelNoFiscalValidos.Contains(norm))
+                return "Formato de papel no fiscal inválido. Use: 80MM o CARTA.";
+
+            empresa.FormatoPapelNoFiscal = norm;
+            return null;
+        }
 
         // --- MÉTODOS PARA DATOS DE LA EMPRESA (Encabezado) ---
 
@@ -409,6 +433,10 @@ namespace Tyted.API.Controllers
             if (empresa.Id <= 0)
                 return BadRequest("Debe indicar una empresa existente.");
 
+            var errPapelNoFiscal = NormalizarYValidarFormatoPapelNoFiscal(empresa);
+            if (errPapelNoFiscal != null)
+                return BadRequest(errPapelNoFiscal);
+
             var errMargenPagos = NormalizarYValidarMargenesYMetodosPago(empresa);
             if (errMargenPagos != null)
                 return BadRequest(errMargenPagos);
@@ -578,6 +606,10 @@ namespace Tyted.API.Controllers
                 ? null
                 : empresa.NumeroLicenciaLicores.Trim();
         }
+
+        var errPapelNoFiscal = NormalizarYValidarFormatoPapelNoFiscal(empresa);
+        if (errPapelNoFiscal != null)
+            return BadRequest(errPapelNoFiscal);
 
         var errMargenPagos = NormalizarYValidarMargenesYMetodosPago(empresa);
         if (errMargenPagos != null)

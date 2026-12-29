@@ -114,6 +114,7 @@ const crearEstadoInicialNuevaEmpresa = () => ({
     tasaRetencionIvaDefecto: 0,
     tipoPerfil: 'CONTABLE',
     formatoEmision: 'FORMA_LIBRE',
+    formatoPapelNoFiscal: '80MM',
     habilitarCashea: false,
     habilitarModuloLicores: false,
     numeroLicenciaLicores: '',
@@ -159,6 +160,7 @@ const ConfiguracionEmpresa = () => {
         tasaRetencionIvaDefecto: 0,
         tipoPerfil: 'CONTABLE',
         formatoEmision: 'FORMA_LIBRE',
+        formatoPapelNoFiscal: '80MM',
         habilitarCashea: false,
         habilitarModuloLicores: false,
         numeroLicenciaLicores: '',
@@ -260,6 +262,9 @@ const ConfiguracionEmpresa = () => {
                 // Perfil de entorno (Nivel 1 de aislamiento): CONTABLE | ERP_CLINICA | ERP_COMERCIAL
                 tipoPerfil: empresaActiva.tipoPerfil || 'CONTABLE',
                 formatoEmision: empresaActiva.formatoEmision || 'FORMA_LIBRE',
+                formatoPapelNoFiscal: String(empresaActiva.tipoPerfil || '').toUpperCase() === 'ERP_COMERCIAL'
+                    ? (empresaActiva.formatoPapelNoFiscal || '80MM')
+                    : '80MM',
                 habilitarCashea: String(empresaActiva.tipoPerfil || '').toUpperCase() === 'ERP_CLINICA'
                     ? true
                     : Boolean(empresaActiva.habilitarCashea),
@@ -1317,13 +1322,27 @@ const ConfiguracionEmpresa = () => {
                             <option value="DIGITAL">💻 Facturación Digital / Imprenta Digital</option>
                             <option value="MAQUINA_FISCAL">🖨️ Máquina Fiscal (Corte X / Corte Z)</option>
                             {empresaEdit.tipoPerfil === 'ERP_COMERCIAL' && (
-                                <option value="TICKET_NO_FISCAL">🧾 Ticket No Fiscal (Control Interno / Sin Libro de Ventas)</option>
+                                <option value="TICKET_NO_FISCAL">🧾 Control Interno / No Fiscal (Ticket 80 mm o Nota de Entrega Carta)</option>
                             )}
                         </select>
-                        {empresaEdit.formatoEmision === 'TICKET_NO_FISCAL' && (
-                            <div style={{ fontSize: '0.74rem', color: '#fde68a', background: '#451a03', border: '1px solid #d97706', borderRadius: '6px', padding: '7px 10px', marginTop: '2px' }}>
-                                ⚠️ Las ventas descuentan inventario y cuadran caja, pero <b>NO</b> se emiten en la impresora fiscal ni se incluyen en el Libro de Ventas SENIAT. (Sus parámetros guardados de HKA80 se conservan intactos si decide activar Máquina Fiscal más adelante).
-                            </div>
+                        {empresaEdit.tipoPerfil === 'ERP_COMERCIAL' && empresaEdit.formatoEmision === 'TICKET_NO_FISCAL' && (
+                            <>
+                                <div style={{ fontSize: '0.74rem', color: '#fde68a', background: '#451a03', border: '1px solid #d97706', borderRadius: '6px', padding: '7px 10px', marginTop: '2px' }}>
+                                    ⚠️ Las ventas descuentan inventario y cuadran caja, pero <b>NO</b> se emiten en la impresora fiscal ni se incluyen en el Libro de Ventas SENIAT. (Sus parámetros guardados de HKA80 se conservan intactos si decide activar Máquina Fiscal más adelante).
+                                </div>
+                                <label style={{ fontSize: '0.8rem', color: '#93c5fd', marginTop: '6px' }}>Formato de Papel Predeterminado (Control Interno):</label>
+                                <select
+                                    value={empresaEdit.formatoPapelNoFiscal || '80MM'}
+                                    onChange={e => setEmpresaEdit({ ...empresaEdit, formatoPapelNoFiscal: e.target.value })}
+                                    style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #d97706', color: '#fff' }}
+                                >
+                                    <option value="80MM">🧾 Ticket Térmico (80 mm)</option>
+                                    <option value="CARTA">📄 Nota de Entrega — Hoja Blanca Tamaño Carta</option>
+                                </select>
+                                <small style={{ color: '#94a3b8', fontSize: '0.7rem' }}>
+                                    Define la salida automática al cobrar en POS Comercial. Cada caja/PC también puede ajustarlo localmente y descargar PDF o reimprimir en ambos formatos.
+                                </small>
+                            </>
                         )}
 
                         {/* --- CLASIFICACIÓN FISCAL SENIAT --- */}
@@ -1918,9 +1937,23 @@ const ConfiguracionEmpresa = () => {
                                 <option value="DIGITAL">💻 Facturación Digital</option>
                                 <option value="MAQUINA_FISCAL">🖨️ Máquina Fiscal</option>
                                 {nuevaEmpresa.tipoPerfil === 'ERP_COMERCIAL' && (
-                                    <option value="TICKET_NO_FISCAL">🧾 Ticket No Fiscal (Control Interno / Sin Libro de Ventas)</option>
+                                    <option value="TICKET_NO_FISCAL">🧾 Control Interno / No Fiscal (Ticket 80 mm o Nota de Entrega Carta)</option>
                                 )}
                             </select>
+
+                            {nuevaEmpresa.tipoPerfil === 'ERP_COMERCIAL' && nuevaEmpresa.formatoEmision === 'TICKET_NO_FISCAL' && (
+                                <>
+                                    <label style={{ fontSize: '0.8rem', color: '#93c5fd' }}>Formato de Papel Predeterminado (Control Interno):</label>
+                                    <select
+                                        value={nuevaEmpresa.formatoPapelNoFiscal || '80MM'}
+                                        onChange={e => setNuevaEmpresa({ ...nuevaEmpresa, formatoPapelNoFiscal: e.target.value })}
+                                        style={{ padding: '8px', borderRadius: '6px', background: '#0f172a', border: '1px solid #d97706', color: '#fff' }}
+                                    >
+                                        <option value="80MM">🧾 Ticket Térmico (80 mm)</option>
+                                        <option value="CARTA">📄 Nota de Entrega — Hoja Blanca Tamaño Carta</option>
+                                    </select>
+                                </>
+                            )}
 
                             <button type="submit" style={{ padding: '8px', background: '#059669', color: 'white', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 'bold' }}>
                                 🚀 Crear Empresa

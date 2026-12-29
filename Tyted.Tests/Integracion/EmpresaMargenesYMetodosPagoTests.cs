@@ -89,6 +89,7 @@ public class EmpresaMargenesYMetodosPagoTests
             RIF = "J095186938",
             TipoPerfil = "ERP_COMERCIAL",
             FormatoEmision = "TICKET_NO_FISCAL",
+            FormatoPapelNoFiscal = "carta",
             PermitirFacturarSinStock = true,
             HabilitarModuloLicores = true,
             NumeroLicenciaLicores = "LIC-98",
@@ -106,6 +107,8 @@ public class EmpresaMargenesYMetodosPagoTests
         var lista = Assert.IsAssignableFrom<IEnumerable<Empresa>>(okGet.Value);
         var emp = Assert.Single(lista, e => e.Id == 98);
 
+        Assert.Equal("TICKET_NO_FISCAL", emp.FormatoEmision);
+        Assert.Equal("CARTA", emp.FormatoPapelNoFiscal);
         Assert.True(emp.PermitirFacturarSinStock);
         Assert.True(emp.HabilitarModuloLicores);
         Assert.Equal("LIC-98", emp.NumeroLicenciaLicores);
@@ -236,5 +239,37 @@ public class EmpresaMargenesYMetodosPagoTests
         // Para ERP_COMERCIAL debe crear Cliente Eventual automáticamente
         var eventual = await ctx.Clientes.AsNoTracking().FirstOrDefaultAsync(c => c.EmpresaId == creada.Id);
         Assert.NotNull(eventual);
+    }
+
+    [Fact]
+    public async Task UpdateEmpresa_ValidaFormatoPapelNoFiscal_YLoFuerzaA80MmFueraDeErpComercial()
+    {
+        using var ctx = CrearContexto();
+        var ctrl = await CrearControllerAsync(ctx);
+
+        var invalido = await ctrl.UpdateEmpresa(new Empresa
+        {
+            Id = 98,
+            RazonSocial = "Bodegón Test C.A.",
+            RIF = "J095186938",
+            TipoPerfil = "ERP_COMERCIAL",
+            FormatoEmision = "TICKET_NO_FISCAL",
+            FormatoPapelNoFiscal = "OFICIO"
+        });
+        Assert.IsType<BadRequestObjectResult>(invalido);
+
+        var okClinica = await ctrl.UpdateEmpresa(new Empresa
+        {
+            Id = 98,
+            RazonSocial = "Clínica Test C.A.",
+            RIF = "J095186938",
+            TipoPerfil = "ERP_CLINICA",
+            FormatoEmision = "FORMA_LIBRE",
+            FormatoPapelNoFiscal = "CARTA"
+        });
+        Assert.IsType<OkObjectResult>(okClinica);
+
+        var empClinica = await ctx.Empresa.AsNoTracking().SingleAsync(e => e.Id == 98);
+        Assert.Equal("80MM", empClinica.FormatoPapelNoFiscal);
     }
 }

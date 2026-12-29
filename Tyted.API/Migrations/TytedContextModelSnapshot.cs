@@ -1760,6 +1760,11 @@ namespace Tyted.API.Migrations
                         .HasColumnType("character varying(30)")
                         .HasDefaultValue("FORMA_LIBRE");
 
+                    b.Property<string>("FormatoPapelNoFiscal")
+                        .IsRequired()
+                        .HasMaxLength(15)
+                        .HasColumnType("character varying(15)");
+
                     b.Property<bool>("HabilitarCashea")
                         .HasColumnType("boolean");
 
