@@ -5,7 +5,8 @@ import {
   imprimirReporteCaja80mm,
   imprimirReporteCajaCarta,
   descargarPdfReporteCaja,
-  exportarCsvReporteCaja
+  exportarCsvReporteCaja,
+  formatearMetodoPagoDocumento
 } from '../../Utils/reportesCajaPrint';
 
 const C = {
@@ -549,24 +550,36 @@ export default function ModalReportesCaja({
                       <th style={{ padding: '4px' }}>Tipo</th>
                       <th style={{ padding: '4px' }}>Cliente</th>
                       <th style={{ padding: '4px' }}>Cajero</th>
+                      <th style={{ padding: '4px' }}>Condición</th>
+                      <th style={{ padding: '4px' }}>Método de Pago</th>
                       <th style={{ padding: '4px', textAlign: 'right' }}>Total Bs.</th>
                       <th style={{ padding: '4px', textAlign: 'right' }}>USD</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {documentos.map((d) => (
-                      <tr key={d.ventaId} style={{ borderBottom: '1px solid rgba(51,65,85,0.45)', opacity: d.isAnulada ? 0.65 : 1 }}>
-                        <td style={{ padding: '4px' }}>{fmtFechaHora(d.fechaVenta)}</td>
-                        <td style={{ padding: '4px', fontWeight: 'bold' }}>
-                          {d.tipoDocumento} {d.numeroFactura} {d.isAnulada && <span style={{ color: C.rojo }}>[ANULADA]</span>}
-                        </td>
-                        <td style={{ padding: '4px' }}>{d.esDocumentoFiscal ? 'Fiscal' : 'No Fiscal'}</td>
-                        <td style={{ padding: '4px' }}>{d.clienteNombre}</td>
-                        <td style={{ padding: '4px' }}>{d.usuario}</td>
-                        <td style={{ padding: '4px', textAlign: 'right' }}>Bs. {fmtBs(d.totalBs)}</td>
-                        <td style={{ padding: '4px', textAlign: 'right' }}>${fmt2(d.totalUSD)}</td>
-                      </tr>
-                    ))}
+                    {documentos.map((d) => {
+                      const mpInfo = formatearMetodoPagoDocumento(d, metodosActivos);
+                      return (
+                        <tr key={d.ventaId} style={{ borderBottom: '1px solid rgba(51,65,85,0.45)', opacity: d.isAnulada ? 0.65 : 1 }}>
+                          <td style={{ padding: '4px', whiteSpace: 'nowrap' }}>{fmtFechaHora(d.fechaVenta)}</td>
+                          <td style={{ padding: '4px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
+                            {d.tipoDocumento} {d.numeroFactura} {d.isAnulada && <span style={{ color: C.rojo }}>[ANULADA]</span>}
+                          </td>
+                          <td style={{ padding: '4px' }}>{d.esDocumentoFiscal ? 'Fiscal' : 'No Fiscal'}</td>
+                          <td style={{ padding: '4px' }}>{d.clienteNombre}</td>
+                          <td style={{ padding: '4px' }}>{d.usuario}</td>
+                          <td style={{ padding: '4px' }}>{d.condicionPago}</td>
+                          <td style={{ padding: '4px', maxWidth: '230px' }}>
+                            <div>{mpInfo.texto}</div>
+                            {mpInfo.referencias && (
+                              <div style={{ fontSize: '0.68rem', color: C.mute }}>Ref: {mpInfo.referencias}</div>
+                            )}
+                          </td>
+                          <td style={{ padding: '4px', textAlign: 'right', whiteSpace: 'nowrap' }}>Bs. {fmtBs(d.totalBs)}</td>
+                          <td style={{ padding: '4px', textAlign: 'right', whiteSpace: 'nowrap' }}>${fmt2(d.totalUSD)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
