@@ -14,6 +14,8 @@ const evaluarCumplimiento = (p) => {
 const Proveedores = () => {
     const { API_URL, empresaActiva } = useContext(ConfigContext);
     const empresaId = Number(empresaActiva?.id ?? 1);
+    const esEmpresaEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+    const tasaRetencionEmpresa = Number(empresaActiva?.tasaRetencionIvaDefecto) || 75;
     const getAuthHeaders = (json = true) => {
         const token = localStorage.getItem('token') || sessionStorage.getItem('token');
         const h = { Authorization: `Bearer ${token}` };
@@ -204,9 +206,11 @@ const Proveedores = () => {
                                                 <span style={{ background: '#f1f5f9', color: '#334155', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>
                                                     IVA: {p.condicionIva || 'Ordinario'}
                                                 </span>
-                                                <span style={{ background: '#fdf2f8', color: '#be185d', padding: '1px 6px', borderRadius: '4px', fontWeight: 700 }}>
-                                                    Ret. IVA: {pctHabitual === null || pctHabitual === undefined ? 'Regla (75%)' : `${pctHabitual}%`}
-                                                </span>
+                                                {esEmpresaEspecial && (
+                                                    <span style={{ background: '#fdf2f8', color: '#be185d', padding: '1px 6px', borderRadius: '4px', fontWeight: 700 }}>
+                                                        Ret. IVA: {pctHabitual === null || pctHabitual === undefined ? `Regla (${tasaRetencionEmpresa}%)` : `${pctHabitual}%`}
+                                                    </span>
+                                                )}
                                                 {p.esExentoIslr && (
                                                     <span style={{ background: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: '4px', fontWeight: 700 }}>
                                                         🛡️ Exento ISLR

@@ -35,6 +35,8 @@ export default function ModalConsultaEdicionDocFiscal({
   periodos = [],
   retencionIva = null,
   retencionIslr = null,
+  anulando = false,
+  onAnularDocumento,
   onCerrar,
   onGuardarCambios
 }) {
@@ -231,6 +233,14 @@ export default function ModalConsultaEdicionDocFiscal({
               <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#fff' }}>
                 {modoEdicion ? '✏️ Editando registro fiscal' : '🔍 Consulta de registro fiscal'} #{doc.id}
               </h3>
+              {doc.isAnulada && (
+                <span style={{
+                  background: '#7f1d1d', color: '#fecaca', padding: '2px 8px',
+                  borderRadius: '6px', fontSize: '0.7rem', fontWeight: 'bold'
+                }}>
+                  ⛔ ANULADA
+                </span>
+              )}
             </div>
             <span style={{ fontSize: '0.76rem', color: '#94a3b8' }}>
               {tieneAsiento
@@ -243,16 +253,32 @@ export default function ModalConsultaEdicionDocFiscal({
 
           <div style={{ display: 'flex', gap: '8px' }}>
             {!modoEdicion && !doc.isAnulada && (
-              <button
-                type="button"
-                onClick={() => setModoEdicion(true)}
-                style={{
-                  background: '#2563eb', color: '#fff', border: 'none', borderRadius: '7px',
-                  padding: '7px 14px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.82rem'
-                }}
-              >
-                ✏️ Editar registro
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setModoEdicion(true)}
+                  style={{
+                    background: '#2563eb', color: '#fff', border: 'none', borderRadius: '7px',
+                    padding: '7px 14px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.82rem'
+                  }}
+                >
+                  ✏️ Editar registro
+                </button>
+                {onAnularDocumento && (
+                  <button
+                    type="button"
+                    disabled={anulando}
+                    onClick={() => onAnularDocumento(doc, esGasto)}
+                    style={{
+                      background: '#dc2626', color: '#fff', border: 'none', borderRadius: '7px',
+                      padding: '7px 14px', cursor: anulando ? 'wait' : 'pointer',
+                      fontWeight: 'bold', fontSize: '0.82rem', opacity: anulando ? 0.65 : 1
+                    }}
+                  >
+                    {anulando ? '⏳ Anulando…' : '🚫 Anular'}
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"

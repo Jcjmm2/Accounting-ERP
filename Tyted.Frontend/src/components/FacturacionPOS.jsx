@@ -634,7 +634,22 @@ export default function FacturacionPOS() {
     [anticiposAplicados]
   );
 
+  const totalAnticiposBs = useMemo(
+    () => round2(anticiposAplicados.reduce((s, a) => (
+      s + (num(a.montoVES) > 0 ? num(a.montoVES) : round2(num(a.montoUSD) * tasaEfectiva))
+    ), 0)),
+    [anticiposAplicados, tasaEfectiva]
+  );
+
+  const totalPagosBs = useMemo(() => round2(pagosActivos.reduce((s, r) => {
+    const m = num(r.monto);
+    return s + (esMetodoUSD(r.metodoPago) ? round2(m * tasaEfectiva) : m);
+  }, 0)), [pagosActivos, tasaEfectiva]);
+
   const totalPagadoBase = round2(totalPagosUSD + totalAnticiposUSD);
+  const totalPagadoBs = round2(totalPagosBs + totalAnticiposBs);
+  const hayPagoVES = pagosActivos.some((r) => !esMetodoUSD(r.metodoPago));
+  const sinPagos = pagosActivos.length === 0 && totalAnticiposUSD <= 0;
   const igtfResumen = calcularIgtf({
     tipoContribuyente: empresaActiva?.tipoContribuyente,
     exonerarIgtf,
@@ -931,9 +946,12 @@ export default function FacturacionPOS() {
       alert('Ingrese el N° de Orden Cashea.');
       return;
     }
-    if (condicion === 'contado' && totalPagadoBase < totalAPagarUSD - 0.005) {
+    const pagoInsuficienteContado = hayPagoVES
+      ? totalPagadoBs < totalAPagarBs - 0.01
+      : totalPagadoBase < totalAPagarUSD - 0.005;
+    if (condicion === 'contado' && pagoInsuficienteContado) {
       alert(igtfResumen.montoIgtfUSD > 0
-        ? `Pago insuficiente. Con IGTF (3%), el total a pagar es $${fmt2(totalAPagarUSD)} USD.`
+        ? `Pago insuficiente. Con IGTF (3%), el total a pagar es ${fmtBs(totalAPagarBs)} Bs. ($${fmt2(totalAPagarUSD)} USD).`
         : 'Pago insuficiente para facturar de contado.');
       return;
     }
@@ -973,7 +991,10 @@ export default function FacturacionPOS() {
     const inicialObj = (esCredito || sinInicialCashea)
       ? 0
       : (esMixto ? round2(Math.min(totalAPagarUSD, totalPagadoBase)) : totalAPagarUSD);
-    const { apps, asignados } = (esCredito || sinInicialCashea) ? { apps: [], asignados: [] } : asignarPagos(inicialObj);
+    const inicialBsObj = (esCredito || sinInicialCashea)
+      ? 0
+      : (esMixto ? round2(Math.min(totalAPagarBs, totalPagadoBs)) : totalAPagarBs);
+    const { apps, asignados } = (esCredito || sinInicialCashea) ? { apps: [], asignados: [] } : asignarPagos(inicialObj, inicialBsObj);
     const inicialReal = round2(asignados.reduce((s, p) => s + num(p.montoMonedaBase), 0) + apps.reduce((s, a) => s + num(a.montoUSD), 0));
     const inicialNetaFactura = sinInicialCashea ? 0 : round2(Math.max(0, inicialReal - igtfResumen.montoIgtfUSD));
     const financiadoUSD = esMixto ? round2(Math.max(0, totalBase - inicialNetaFactura)) : 0;
@@ -1172,7 +1193,9 @@ export default function FacturacionPOS() {
               totalLineaMonedaExt: round2(subBs + ivaBs)
             };
           });
-          const vueltoBs = round2(Math.max(0, totalPagadoBase - totalAPagarUSD) * tasaVal);
+          const vueltoBs = hayPagoVES
+            ? round2(Math.max(0, totalPagadoBs - totalAPagarBs))
+            : (Math.abs(totalPagadoBase - totalAPagarUSD) <= 0.005 ? 0 : round2(Math.max(0, totalPagadoBase - totalAPagarUSD) * tasaVal));
           const pagosSnapshot = sinInicialCashea ? [] : asignados;
           imprimirTicketNoFiscal80mm({
             venta: ventaCreada,
@@ -1810,6 +1833,10 @@ export default function FacturacionPOS() {
                     const m = num(r.monto);
                     return s + (esMetodoUSD(r.metodoPago) ? m : (tasaEfectiva > 0 ? m / tasaEfectiva : 0));
                   }, 0) + totalAnticiposUSD);
+                  const otrosBs = round2(otrasFilas.reduce((s, r) => {
+                    const m = num(r.monto);
+                    return s + (esMetodoUSD(r.metodoPago) ? round2(m * tasaEfectiva) : m);
+                  }, 0) + totalAnticiposBs);
                   const remFactura = Math.max(0, round2(totalBase - otrosUsd));
                   const conActual = esMetodoUSD(p.metodoPago)
                     ? [...otrasFilas, { metodoPago: p.metodoPago, monto: remFactura }]
@@ -1823,11 +1850,20 @@ export default function FacturacionPOS() {
                     pagos: conActual,
                     anticiposUSD: totalAnticiposUSD
                   });
-                  const faltanteUsd = round2(Math.max(0, resIgtf.totalAPagarUSD - otrosUsd));
-                  if (faltanteUsd <= 0) return;
-                  const valExacto = esMetodoUSD(p.metodoPago)
-                    ? String(faltanteUsd.toFixed(2))
-                    : String(round2(faltanteUsd * tasaEfectiva).toFixed(2));
+
+                  let valExacto = null;
+                  if (!esMetodoUSD(p.metodoPago)) {
+                    const faltanteBs = round2(Math.max(0, resIgtf.totalAPagarBs - otrosBs));
+                    if (faltanteBs <= 0) return;
+                    valExacto = String(faltanteBs.toFixed(2));
+                  } else {
+                    const hayOtrasVes = otrasFilas.some((r) => !esMetodoUSD(r.metodoPago));
+                    const faltanteUsd = hayOtrasVes
+                      ? round2(Math.max(0, resIgtf.totalAPagarBs - otrosBs) / (tasaEfectiva > 0 ? tasaEfectiva : 1))
+                      : round2(Math.max(0, resIgtf.totalAPagarUSD - otrosUsd));
+                    if (faltanteUsd <= 0) return;
+                    valExacto = String(faltanteUsd.toFixed(2));
+                  }
                   setPagosLista((arr) => arr.map((x) => (x.uid === p.uid ? { ...x, monto: valExacto } : x)));
                 };
                 return (
@@ -1879,9 +1915,33 @@ export default function FacturacionPOS() {
               )}
 
               {carrito.length > 0 && (() => {
-                const diffUsd = round2(totalPagadoBase - totalAPagarUSD);
-                const diffBs = round2(diffUsd * tasaEfectiva);
-                if (diffUsd < -0.005) {
+                let esExacto = false;
+                let diffBs = 0;
+                let diffUsd = 0;
+
+                if (sinPagos) {
+                  diffBs = -totalAPagarBs;
+                  diffUsd = -totalAPagarUSD;
+                } else if (hayPagoVES) {
+                  diffBs = round2(totalPagadoBs - totalAPagarBs);
+                  esExacto = Math.abs(diffBs) <= 0.01;
+                  diffUsd = esExacto
+                    ? 0
+                    : round2(diffBs / (tasaEfectiva > 0 ? tasaEfectiva : 1));
+                } else {
+                  diffUsd = round2(totalPagadoBase - totalAPagarUSD);
+                  esExacto = Math.abs(diffUsd) <= 0.005;
+                  diffBs = esExacto ? 0 : round2(diffUsd * tasaEfectiva);
+                }
+
+                if (esExacto) {
+                  return (
+                    <div style={{ background: '#052e16', border: '1px solid #10b981', borderRadius: '8px', padding: '7px 10px', textAlign: 'center', fontWeight: 'bold', fontSize: '0.86rem', color: '#34d399' }}>
+                      ✅ Pago exacto ({fmtBs(totalAPagarBs)} Bs. · $ {fmt2(totalAPagarUSD)} USD)
+                    </div>
+                  );
+                }
+                if (diffBs < -0.01 || (!hayPagoVES && diffUsd < -0.005)) {
                   return (
                     <div style={{ background: '#451a03', border: '1px solid #f59e0b', borderRadius: '8px', padding: '8px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span style={{ fontSize: '0.82rem', fontWeight: 'bold', color: '#fde68a' }}>⏳ Falta por cobrar:</span>
@@ -1892,20 +1952,13 @@ export default function FacturacionPOS() {
                     </div>
                   );
                 }
-                if (diffUsd > 0.005) {
-                  return (
-                    <div style={{ background: '#052e16', border: '1px solid #10b981', borderRadius: '8px', padding: '8px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.82rem', fontWeight: 'bold', color: '#a7f3d0' }}>💵 Vuelto a entregar:</span>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '1.05rem', fontWeight: '900', color: '#34d399' }}>{fmtBs(diffBs)} Bs.</div>
-                        <div style={{ fontSize: '0.76rem', color: '#a7f3d0' }}>$ {fmt2(diffUsd)} USD</div>
-                      </div>
-                    </div>
-                  );
-                }
                 return (
-                  <div style={{ background: '#052e16', border: '1px solid #10b981', borderRadius: '8px', padding: '7px 10px', textAlign: 'center', fontWeight: 'bold', fontSize: '0.86rem', color: '#34d399' }}>
-                    ✅ Pago exacto ($ {fmt2(totalPagadoBase)} USD · {fmtBs(round2(totalPagadoBase * tasaEfectiva))} Bs.)
+                  <div style={{ background: '#052e16', border: '1px solid #10b981', borderRadius: '8px', padding: '8px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '0.82rem', fontWeight: 'bold', color: '#a7f3d0' }}>💵 Vuelto a entregar:</span>
+                    <div style={{ textAlign: 'right' }}>
+                      <div style={{ fontSize: '1.05rem', fontWeight: '900', color: '#34d399' }}>{fmtBs(diffBs)} Bs.</div>
+                      <div style={{ fontSize: '0.76rem', color: '#a7f3d0' }}>$ {fmt2(diffUsd)} USD</div>
+                    </div>
                   </div>
                 );
               })()}

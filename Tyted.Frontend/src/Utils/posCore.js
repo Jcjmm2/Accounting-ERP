@@ -237,44 +237,52 @@ export const validarClienteParaEmisionDigital = (cliente, configDigital = null) 
 };
 
 /**
- * Reparte anticipos y pagos de caja/banco hacia un monto objetivo USD sin descuadres de céntimos.
+ * Reparte anticipos y pagos de caja/banco hacia un monto objetivo USD (y opcionalmente Bs exacto)
+ * sin descuadres de céntimos al convertir pagos recibidos en Bolívares.
  */
 export const crearAsignadorPagosLote = (pagosActivos, anticiposAplicados, tasaVal) => {
+  const tasa = num(tasaVal);
   const bolsaAnticipos = (anticiposAplicados || [])
     .filter((a) => num(a.montoUSD) > 0)
     .map((a) => ({
       anticipoPacienteId: a.anticipoPacienteId,
       disponibleUsd: round2(a.montoUSD),
       disponibleVes: round2(a.montoVES),
-      tasaDeCambio: a.tasaDeCambio || num(tasaVal)
+      tasaDeCambio: a.tasaDeCambio || tasa
     }));
 
   const bolsaPagos = (pagosActivos || []).map((p) => {
     const esDolar = esMetodoUSD(p.metodoPago);
-    const val = num(p.monto);
-    const disponibleUsd = esDolar ? round2(val) : round2(val / num(tasaVal));
+    const val = round2(num(p.monto));
+    const disponibleUsd = esDolar ? val : (tasa > 0 ? round2(val / tasa) : 0);
+    const disponibleBs = esDolar ? round2(val * tasa) : val;
     return {
       metodoPago: p.metodoPago,
       esDolar,
       disponibleUsd,
+      disponibleBs,
       cuentaBancariaId: p.cuentaBancariaId ? Number(p.cuentaBancariaId) : null,
       referencia: String(p.referencia || '').trim() || null
     };
   });
 
-  return (montoObjetivoUsd) => {
-    let restante = round2(montoObjetivoUsd);
+  return (montoObjetivoUsd, montoObjetivoBs = null) => {
+    const usarObjetivoBs = montoObjetivoBs !== null && montoObjetivoBs !== undefined && Number.isFinite(Number(montoObjetivoBs));
+    let restanteUsd = round2(montoObjetivoUsd);
+    let restanteBs = usarObjetivoBs ? round2(Number(montoObjetivoBs)) : round2(restanteUsd * tasa);
+
     const apps = [];
     for (const a of bolsaAnticipos) {
-      if (restante <= 0.004) break;
+      if (restanteUsd <= 0.004 && (!usarObjetivoBs || restanteBs <= 0.01)) break;
       if (a.disponibleUsd <= 0.004) continue;
-      const tomarUsd = round2(Math.min(restante, a.disponibleUsd));
+      const tomarUsd = round2(Math.min(restanteUsd, a.disponibleUsd));
       const tomarVes = Math.abs(tomarUsd - a.disponibleUsd) <= 0.005
         ? a.disponibleVes
         : round2(a.disponibleVes * (tomarUsd / a.disponibleUsd));
       a.disponibleUsd = round2(a.disponibleUsd - tomarUsd);
       a.disponibleVes = round2(Math.max(0, a.disponibleVes - tomarVes));
-      restante = round2(restante - tomarUsd);
+      restanteUsd = round2(Math.max(0, restanteUsd - tomarUsd));
+      restanteBs = round2(Math.max(0, restanteBs - tomarVes));
       apps.push({
         anticipoPacienteId: a.anticipoPacienteId,
         montoUSD: tomarUsd,
@@ -284,19 +292,65 @@ export const crearAsignadorPagosLote = (pagosActivos, anticiposAplicados, tasaVa
 
     const asignados = [];
     for (const b of bolsaPagos) {
-      if (restante <= 0.004) break;
-      if (b.disponibleUsd <= 0.004) continue;
-      const tomarUsd = round2(Math.min(restante, b.disponibleUsd));
-      b.disponibleUsd = round2(b.disponibleUsd - tomarUsd);
-      restante = round2(restante - tomarUsd);
-      asignados.push({
-        metodoPago: b.metodoPago,
-        montoMonedaBase: tomarUsd,
-        montoMonedaExt: round2(tomarUsd * num(tasaVal)),
-        tasaDeCambio: b.esDolar ? 1 : num(tasaVal),
-        cuentaBancariaId: b.cuentaBancariaId,
-        referencia: b.referencia
-      });
+      if (usarObjetivoBs) {
+        if (restanteBs <= 0.01 && restanteUsd <= 0.004) break;
+      } else if (restanteUsd <= 0.004) {
+        break;
+      }
+
+      if (b.esDolar) {
+        if (b.disponibleUsd <= 0.004) continue;
+        const tomarUsd = round2(Math.min(restanteUsd > 0 ? restanteUsd : b.disponibleUsd, b.disponibleUsd));
+        const tomarBs = round2(tomarUsd * tasa);
+        b.disponibleUsd = round2(Math.max(0, b.disponibleUsd - tomarUsd));
+        b.disponibleBs = round2(Math.max(0, b.disponibleBs - tomarBs));
+        restanteUsd = round2(Math.max(0, restanteUsd - tomarUsd));
+        restanteBs = round2(Math.max(0, restanteBs - tomarBs));
+        asignados.push({
+          metodoPago: b.metodoPago,
+          montoMonedaBase: tomarUsd,
+          montoMonedaExt: tomarBs,
+          tasaDeCambio: 1,
+          cuentaBancariaId: b.cuentaBancariaId,
+          referencia: b.referencia
+        });
+      } else if (usarObjetivoBs) {
+        if (b.disponibleBs <= 0.01) continue;
+        const tomarBs = round2(Math.min(restanteBs, b.disponibleBs));
+        const cubreTodoRestanteBs = Math.abs(tomarBs - restanteBs) <= 0.01;
+        const tomarUsd = cubreTodoRestanteBs && restanteUsd > 0
+          ? restanteUsd
+          : round2(Math.min(restanteUsd > 0 ? restanteUsd : b.disponibleUsd, tasa > 0 ? tomarBs / tasa : 0));
+        b.disponibleBs = round2(Math.max(0, b.disponibleBs - tomarBs));
+        b.disponibleUsd = round2(Math.max(0, b.disponibleUsd - tomarUsd));
+        restanteBs = round2(Math.max(0, restanteBs - tomarBs));
+        restanteUsd = round2(Math.max(0, restanteUsd - tomarUsd));
+        asignados.push({
+          metodoPago: b.metodoPago,
+          montoMonedaBase: tomarUsd,
+          montoMonedaExt: tomarBs,
+          tasaDeCambio: tasa,
+          cuentaBancariaId: b.cuentaBancariaId,
+          referencia: b.referencia
+        });
+      } else {
+        if (b.disponibleUsd <= 0.004) continue;
+        const tomarUsd = round2(Math.min(restanteUsd, b.disponibleUsd));
+        const cubreTodoPagoBs = Math.abs(tomarUsd - b.disponibleUsd) <= 0.005 && b.disponibleBs > 0;
+        const tomarBs = cubreTodoPagoBs ? b.disponibleBs : round2(tomarUsd * tasa);
+        b.disponibleUsd = round2(Math.max(0, b.disponibleUsd - tomarUsd));
+        b.disponibleBs = round2(Math.max(0, b.disponibleBs - tomarBs));
+        restanteUsd = round2(Math.max(0, restanteUsd - tomarUsd));
+        restanteBs = round2(Math.max(0, restanteBs - tomarBs));
+        asignados.push({
+          metodoPago: b.metodoPago,
+          montoMonedaBase: tomarUsd,
+          montoMonedaExt: tomarBs,
+          tasaDeCambio: tasa,
+          cuentaBancariaId: b.cuentaBancariaId,
+          referencia: b.referencia
+        });
+      }
     }
     return { apps, asignados };
   };

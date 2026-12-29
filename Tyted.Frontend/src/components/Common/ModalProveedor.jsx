@@ -41,8 +41,10 @@ export default function ModalProveedor({
   onCerrar,
   onGuardado
 }) {
-  const { API_URL } = useContext(ConfigContext);
+  const { API_URL, empresaActiva } = useContext(ConfigContext);
   const dark = tema === 'dark';
+  const esEmpresaEspecial = String(empresaActiva?.tipoContribuyente || '').toLowerCase().includes('especial');
+  const tasaRetencionEmpresa = Number(empresaActiva?.tasaRetencionIvaDefecto) || 75;
 
   const [formData, setFormData] = useState(FORM_INICIAL);
   const [conceptosIslr, setConceptosIslr] = useState([]);
@@ -168,7 +170,9 @@ export default function ModalProveedor({
       esRadioemisora: Boolean(formData.esRadioemisora),
       condicionIva: formData.condicionIva || 'Ordinario',
       porcentajeRetencionIvaHabitual:
-        formData.porcentajeRetencionIvaHabitual === '' ? null : Number(formData.porcentajeRetencionIvaHabitual),
+        !esEmpresaEspecial && !editando
+          ? null
+          : (formData.porcentajeRetencionIvaHabitual === '' ? null : Number(formData.porcentajeRetencionIvaHabitual)),
       conceptoIslrSugeridoId: formData.conceptoIslrSugeridoId ? Number(formData.conceptoIslrSugeridoId) : null,
       diasCredito: dias,
       cuentaContableCxpId: formData.cuentaContableCxpId ? Number(formData.cuentaContableCxpId) : null,
@@ -334,19 +338,21 @@ export default function ModalProveedor({
                   <option value="EntePublico">Ente Público / Exento</option>
                 </select>
               </div>
-              <div>
-                <label style={labelStyle}>% Retención IVA Habitual</label>
-                <select
-                  value={formData.porcentajeRetencionIvaHabitual}
-                  onChange={(e) => setFormData((prev) => ({ ...prev, porcentajeRetencionIvaHabitual: e.target.value }))}
-                  style={inputStyle}
-                >
-                  <option value="">Según regla de la empresa (75%)</option>
-                  <option value="0">0% — Excluido Art. 3 / No retener</option>
-                  <option value="75">75% — General SPE</option>
-                  <option value="100">100% — Especial / Omisión deberes</option>
-                </select>
-              </div>
+              {esEmpresaEspecial && (
+                <div>
+                  <label style={labelStyle}>% Retención IVA Habitual</label>
+                  <select
+                    value={formData.porcentajeRetencionIvaHabitual}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, porcentajeRetencionIvaHabitual: e.target.value }))}
+                    style={inputStyle}
+                  >
+                    <option value="">Según regla de la empresa ({tasaRetencionEmpresa}%)</option>
+                    <option value="0">0% — Excluido Art. 3 / No retener</option>
+                    <option value="75">75% — General SPE</option>
+                    <option value="100">100% — Especial / Omisión deberes</option>
+                  </select>
+                </div>
+              )}
               <div>
                 <label style={labelStyle}>Concepto ISLR Sugerido (Decreto 1.808)</label>
                 <select
