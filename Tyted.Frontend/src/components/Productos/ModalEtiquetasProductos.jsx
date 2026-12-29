@@ -12,6 +12,12 @@ import {
   descargarPdfEtiquetasProductos
 } from '../../Utils/etiquetasProductosPrint';
 
+const normTexto = (s) =>
+  String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
 const claveStorage = (empresaId) => `tyted_etiquetas_cfg_${empresaId || 0}`;
 
 const cargarCfgGuardada = (empresaId) => {
@@ -56,8 +62,8 @@ export default function ModalEtiquetasProductos({
   const [seleccionMap, setSeleccionMap] = useState({}); // { [codigoProd]: true }
   const [copiasMap, setCopiasMap] = useState({}); // { [codigoProd]: number }
   const [modoCopias, setModoCopias] = useState('UNO'); // 'UNO' | 'STOCK'
-  const [busqManual, setBusqManual] = useState('');
-  const [catManual, setCatManual] = useState('');
+  const [busqProducto, setBusqProducto] = useState('');
+  const [catFiltro, setCatFiltro] = useState('');
   const [msgEstado, setMsgEstado] = useState('');
 
   useEffect(() => {
@@ -75,6 +81,8 @@ export default function ModalEtiquetasProductos({
   useEffect(() => {
     if (!abierto) return;
     setTasaTemp(Number(tasaBcv) > 0 ? String(Number(tasaBcv).toFixed(4)) : '1.0000');
+    setBusqProducto('');
+    setCatFiltro('');
     setMsgEstado('');
 
     const ini = (codigosIniciales || []).filter(Boolean);
@@ -102,21 +110,42 @@ export default function ModalEtiquetasProductos({
     [productosTodos, seleccionMap]
   );
 
-  const listaVisibleTab = useMemo(() => {
-    if (tabAlcance === 'SELECCIONADOS') return productosSeleccionadosList;
-    if (tabAlcance === 'RECIENTES') return productosRecientes;
-    if (tabAlcance === 'FILTRADOS') return productosFiltrados;
+  const buscandoEnCatalogoDesdeSeleccionados = tabAlcance === 'SELECCIONADOS'
+    && (busqProducto.trim() !== '' || catFiltro !== '');
 
-    const q = busqManual.trim().toLowerCase();
-    return productosTodos.filter((p) => {
-      const okCat = !catManual || String(p.idCategoria) === String(catManual);
-      const okTxt = !q
-        || String(p.codigoProd || '').toLowerCase().includes(q)
-        || String(p.descripcion || '').toLowerCase().includes(q)
-        || String(p.codigoBarras || '').toLowerCase().includes(q);
-      return okCat && okTxt;
+  const listaVisibleTab = useMemo(() => {
+    let base = productosTodos;
+    if (tabAlcance === 'SELECCIONADOS') {
+      base = buscandoEnCatalogoDesdeSeleccionados ? productosTodos : productosSeleccionadosList;
+    } else if (tabAlcance === 'RECIENTES') {
+      base = productosRecientes;
+    } else if (tabAlcance === 'FILTRADOS') {
+      base = productosFiltrados;
+    }
+
+    const q = normTexto(busqProducto.trim());
+    if (!q && !catFiltro) return base;
+
+    return base.filter((p) => {
+      const okCat = !catFiltro || String(p.idCategoria) === String(catFiltro);
+      if (!okCat) return false;
+      if (!q) return true;
+      if (normTexto(p.codigoProd).includes(q)) return true;
+      if (normTexto(p.descripcion).includes(q)) return true;
+      if (normTexto(p.codigoBarras).includes(q)) return true;
+      const unidades = extraerLista(p.unidadesDeVenta);
+      return unidades.some((u) => normTexto(u?.codigoBarras).includes(q));
     });
-  }, [tabAlcance, productosSeleccionadosList, productosRecientes, productosFiltrados, productosTodos, busqManual, catManual]);
+  }, [
+    tabAlcance,
+    buscandoEnCatalogoDesdeSeleccionados,
+    productosSeleccionadosList,
+    productosRecientes,
+    productosFiltrados,
+    productosTodos,
+    busqProducto,
+    catFiltro
+  ]);
 
   const obtenerCopias = (p) => {
     if (copiasMap[p.codigoProd] != null) {
@@ -518,22 +547,66 @@ export default function ModalEtiquetasProductos({
                 ))}
               </div>
 
-              {tabAlcance === 'MANUAL' && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '8px', marginBottom: '8px' }}>
+              {/* Buscador permanente por nombre, código o código de barras */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: '8px', marginBottom: '6px' }}>
+                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                   <input
-                    value={busqManual}
-                    onChange={(e) => setBusqManual(e.target.value)}
-                    placeholder="Buscar código, barras o nombre..."
-                    style={inputSt}
+                    type="text"
+                    value={busqProducto}
+                    onChange={(e) => setBusqProducto(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape' && busqProducto) {
+                        e.stopPropagation();
+                        setBusqProducto('');
+                      }
+                    }}
+                    placeholder="🔍 Escribir nombre, código o código de barras para buscar y tildar..."
+                    style={{ ...inputSt, paddingRight: busqProducto ? '28px' : '9px' }}
                   />
-                  <select value={catManual} onChange={(e) => setCatManual(e.target.value)} style={inputSt}>
-                    <option value="">Todas las categorías</option>
-                    {categorias.map((c) => (
-                      <option key={c.idCategoria} value={c.idCategoria}>{c.nombre || c.nombreCategoria}</option>
-                    ))}
-                  </select>
+                  {busqProducto && (
+                    <button
+                      type="button"
+                      onClick={() => setBusqProducto('')}
+                      title="Limpiar búsqueda (Esc)"
+                      style={{
+                        position: 'absolute',
+                        right: '5px',
+                        background: '#334155',
+                        color: '#e2e8f0',
+                        border: 'none',
+                        borderRadius: '4px',
+                        width: '20px',
+                        height: '20px',
+                        lineHeight: '18px',
+                        textAlign: 'center',
+                        cursor: 'pointer',
+                        fontSize: '0.72rem',
+                        fontWeight: 'bold',
+                        padding: 0
+                      }}
+                    >
+                      ✕
+                    </button>
+                  )}
                 </div>
-              )}
+                <select value={catFiltro} onChange={(e) => setCatFiltro(e.target.value)} style={inputSt}>
+                  <option value="">Todas las categorías</option>
+                  {categorias.map((c) => (
+                    <option key={c.idCategoria} value={c.idCategoria}>{c.nombre || c.nombreCategoria}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '6px', fontSize: '0.73rem', color: '#94a3b8' }}>
+                <span>
+                  Mostrando <b style={{ color: '#e2e8f0' }}>{listaVisibleTab.length}</b> · Seleccionados: <b style={{ color: '#38bdf8' }}>{productosSeleccionadosList.length}</b>
+                </span>
+                {buscandoEnCatalogoDesdeSeleccionados && (
+                  <span style={{ background: 'rgba(56, 189, 248, 0.14)', color: '#7dd3fc', border: '1px solid rgba(56, 189, 248, 0.35)', borderRadius: '5px', padding: '2px 7px', fontWeight: 600 }}>
+                    Mostrando coincidencias del catálogo — Tildados: {productosSeleccionadosList.length}
+                  </span>
+                )}
+              </div>
 
               {/* Herramientas de lote y copias */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '8px', fontSize: '0.76rem' }}>

@@ -32,7 +32,9 @@ export default function TablaDocumentosCombinados({
   empresaActiva,
   esContribuyenteEspecial = false,
   procesandoId,
+  procesandoKey = null,
   abrirConsultaEdicion,
+  anularDocumentoAccion,
   contabilizar,
   contabilizarGastoAccion,
   emitirRetencion,
@@ -94,6 +96,8 @@ export default function TablaDocumentosCombinados({
               : retencionIslrPorCompra?.get(Number(doc.id));
 
             const rowBg = doc.isAnulada ? '#2d1215' : (idx % 2 === 0 ? '#111827' : '#0f172a');
+            const docKey = `${esGasto ? 'G' : 'C'}-${doc.id}`;
+            const procesandoAnulacion = procesandoKey === docKey;
 
             return (
               <tr key={`${esGasto ? 'G' : 'C'}-${doc.id}`} style={{ background: rowBg, opacity: doc.isAnulada ? 0.65 : 1 }}>
@@ -174,6 +178,14 @@ export default function TablaDocumentosCombinados({
                 </td>
 
                 <td style={{ ...tdStyle, whiteSpace: 'nowrap', fontSize: '0.72rem' }}>
+                  {doc.isAnulada && (
+                    <span style={{
+                      background: '#7f1d1d', color: '#fecaca', padding: '2px 6px',
+                      borderRadius: '4px', fontWeight: 'bold', display: 'inline-block', marginBottom: '2px'
+                    }}>
+                      ⛔ ANULADA
+                    </span>
+                  )}
                   {doc.asientoContableId ? (
                     <span style={{ color: '#34d399', fontWeight: 'bold', display: 'block' }}>
                       ✅ Asiento #{doc.asientoContableId}
@@ -207,14 +219,30 @@ export default function TablaDocumentosCombinados({
                     <button
                       type="button"
                       onClick={() => abrirConsultaEdicion({ esGasto, dato: doc })}
-                      title="Consultar detalle y editar datos fiscales del registro"
+                      title={doc.isAnulada ? 'Consultar detalle del registro anulado' : 'Consultar detalle y editar datos fiscales del registro'}
                       style={{
                         background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px',
                         padding: '5px 9px', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.74rem'
                       }}
                     >
-                      🔍✏️ Editar
+                      {doc.isAnulada ? '🔍 Ver' : '🔍✏️ Editar'}
                     </button>
+
+                    {!doc.isAnulada && anularDocumentoAccion && (
+                      <button
+                        type="button"
+                        onClick={() => anularDocumentoAccion(doc, esGasto)}
+                        disabled={procesandoAnulacion}
+                        title={`Anular ${esGasto ? 'gasto' : 'compra'} fiscal`}
+                        style={{
+                          background: '#dc2626', color: '#fff', border: 'none', borderRadius: '6px',
+                          padding: '5px 9px', cursor: procesandoAnulacion ? 'wait' : 'pointer',
+                          fontWeight: 'bold', fontSize: '0.74rem', opacity: procesandoAnulacion ? 0.65 : 1
+                        }}
+                      >
+                        {procesandoAnulacion ? '⏳' : '🚫 Anular'}
+                      </button>
+                    )}
 
                     {!doc.asientoContableId && !doc.isAnulada && (
                       <button

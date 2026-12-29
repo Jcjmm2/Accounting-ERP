@@ -60,6 +60,7 @@ export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrir
   // --- MODAL DE CONSULTA Y EDICIÓN UNIFICADO (Gastos y Facturas) ---
   const [docConsultaEdicion, setDocConsultaEdicion] = useState(null);
   const [procesandoId, setProcesandoId] = useState(null);
+  const [procesandoKey, setProcesandoKey] = useState(null);
 
   useEffect(() => {
     if (mostrarConsultas || mostrarReporte) libro.cargarCompras();
@@ -200,6 +201,49 @@ export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrir
       return false;
     }
   };
+  const anularDocumentoAccion = async (doc, esGasto = false) => {
+    if (!doc || doc.isAnulada) return;
+    const key = `${esGasto ? 'G' : 'C'}-${doc.id}`;
+    const tipoTxt = esGasto ? 'el gasto fiscal' : 'la factura de compra fiscal';
+    const refDoc = doc.numeroFactura || doc.concepto || `#${doc.id}`;
+
+    const motivo = window.prompt(
+      `Motivo de anulación para ${tipoTxt} «${refDoc}»:\n` +
+      '(Se anularán retenciones de IVA/ISLR asociadas y se reversará el asiento contable si existe)',
+      'Error en registro fiscal'
+    );
+    if (motivo === null) return;
+    const motivoLimpio = motivo.trim();
+    if (!motivoLimpio) {
+      alert('⚠️ Indique un motivo breve para anular el registro.');
+      return;
+    }
+
+    const confirmado = window.confirm(
+      `¿Confirma ANULAR ${tipoTxt} «${refDoc}» por Bs. ${fmt(doc.total ?? doc.totalMonedaExt ?? 0)}?\n\n` +
+      `Motivo: ${motivoLimpio}\n` +
+      'Esta acción reversará el asiento contable (si aplica) y anulará las retenciones vinculadas.'
+    );
+    if (!confirmado) return;
+
+    setProcesandoKey(key);
+    try {
+      const r = esGasto
+        ? await fiscalApi.anularGasto(doc.id, motivoLimpio)
+        : await fiscalApi.anularCompra(doc.id);
+      alert(`✅ ${r?.message || 'Documento anulado correctamente.'}`);
+      if (docConsultaEdicion && (docConsultaEdicion.dato?.id ?? docConsultaEdicion.id) === doc.id && Boolean(docConsultaEdicion.esGasto) === Boolean(esGasto)) {
+        setDocConsultaEdicion(null);
+      }
+      await libro.cargarCompras();
+    } catch (error) {
+      console.error('Error anulando documento fiscal:', error);
+      alert(`❌ No se pudo anular el registro:\n${mensajeErrorApi(error)}`);
+    } finally {
+      setProcesandoKey(null);
+    }
+  };
+
   const contabilizar = async (c) => {
     const confirmado = window.confirm(
       `Generar el comprobante contable de la compra ${c.numeroFactura || '(s/n)'}?\n\n` +
@@ -551,7 +595,9 @@ export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrir
                   empresaActiva={empresaActiva}
                   esContribuyenteEspecial={esContribuyenteEspecial}
                   procesandoId={procesandoId}
+                  procesandoKey={procesandoKey}
                   abrirConsultaEdicion={abrirConsultaEdicion}
+                  anularDocumentoAccion={anularDocumentoAccion}
                   contabilizar={contabilizar}
                   contabilizarGastoAccion={contabilizarGastoAccion}
                   emitirRetencion={emitirRetencion}
@@ -576,6 +622,8 @@ export default function RegistroComprasFiscal({ modoInicialAlta = 'GASTO', abrir
         periodos={periodos || []}
         retencionIva={retIvaModal}
         retencionIslr={retIslrModal}
+        anulando={Boolean(docActual && procesandoKey === `${docConsultaEdicion?.esGasto ? 'G' : 'C'}-${docActual.id}`)}
+        onAnularDocumento={anularDocumentoAccion}
         onCerrar={() => setDocConsultaEdicion(null)}
         onGuardarCambios={guardarConsultaEdicion}
       />
