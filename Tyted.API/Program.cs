@@ -176,6 +176,7 @@ builder.Services.AddScoped<TfhkaImprentaProvider>();
 builder.Services.AddScoped<IImprentaDigitalProvider>(sp => sp.GetRequiredService<TfhkaImprentaProvider>());
 builder.Services.AddScoped<ImprentaDigitalService>();
 builder.Services.AddSingleton<PresenciaUsuariosService>();
+builder.Services.AddScoped<IRespaldosBdService, RespaldosBdService>();
 builder.Services.AddHostedService<BcvTasaBackgroundService>();
 builder.Services.AddHostedService<BcvSyncBackgroundService>();
 builder.Services.AddHostedService<ImprentaDigitalRetryService>();

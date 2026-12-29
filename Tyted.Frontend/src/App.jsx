@@ -5,6 +5,7 @@ import FacturacionClinica from './components/FacturacionClinica';
 import TasaDeCambio from './components/TasaDeCambio';
 import ModalConfirmarTasaDia from './components/Tasa/ModalConfirmarTasaDia';
 import MonitorDeployModal from './components/Sistema/MonitorDeployModal';
+import RespaldosBd from './components/Sistema/RespaldosBd';
 import { ConfigContext } from './Context/ConfigContext';
 import './App.css';
 
@@ -95,6 +96,7 @@ const GRUPOS_MENU = [
       { id: 'tasa', icono: '💵', label: 'Tasa de Cambio', mostrarTasa: true },
       { id: 'usuarios', icono: '👤', label: 'Usuarios' },
       { id: 'config', icono: '⚙️', label: 'Configuración' },
+      { id: 'respaldos-bd', icono: '💾', label: 'Respaldos BD' },
     ],
   },
 ];
@@ -110,7 +112,7 @@ const MODULOS_POR_PERFIL = {
     'clientes', 'proveedores',
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
-    'reportes', 'tasa', 'usuarios', 'config'
+    'reportes', 'tasa', 'usuarios', 'config', 'respaldos-bd'
   ],
   ERP_CLINICA: [
     'dashboard', 'facturacion-clinica', 'medicos', 'honorarios-medicos', 'cashea', 'cxc', 'clientes', // Se omite 'pedidos' (la clínica no lo usa)
@@ -118,7 +120,7 @@ const MODULOS_POR_PERFIL = {
     'compras', 'gastos-servicios', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
-    'reportes', 'tasa', 'usuarios', 'config'
+    'reportes', 'tasa', 'usuarios', 'config', 'respaldos-bd'
   ],
   ERP_COMERCIAL: [
     'dashboard', 'pos', 'cashea', 'cxc', 'clientes', 'pedidos',
@@ -126,7 +128,7 @@ const MODULOS_POR_PERFIL = {
     'compras', 'gastos-servicios', 'cxp', 'proveedores',
     'contabilidad', 'bancos',
     'ventas-fiscal', 'compras-fiscal', 'forma30', 'conceptos-fiscal', 'declaraciones-seniat',
-    'reportes', 'tasa', 'usuarios', 'config'
+    'reportes', 'tasa', 'usuarios', 'config', 'respaldos-bd'
   ]
 };
 
@@ -194,21 +196,22 @@ const normalizarRolMenu = (rolUsuario) => {
 // Filtra GRUPOS_MENU por perfil de empresa (Nivel 1) y rol de usuario (Nivel 2).
 // Los acordeones que quedan sin items (p.ej. VENTAS/ALMACÉN/COMPRAS para un
 // contador independiente, o CONTABILIDAD/FISCAL para una cajera) desaparecen.
-const obtenerMenuFiltrado = (gruposMenu, perfilEmpresa = 'CONTABLE', rolUsuario = 'AdministradorSistema', habilitarCashea = false) => {
+const obtenerMenuFiltrado = (gruposMenu, perfilEmpresa = 'CONTABLE', rolUsuario = 'AdministradorSistema', habilitarCashea = false, rolGlobalUsuario = '') => {
   const permitidosBase = MODULOS_POR_PERFIL[perfilEmpresa] || MODULOS_POR_PERFIL.CONTABLE;
   const permitidosEmpresa = permitidosBase.filter((m) => m !== 'cashea' || perfilEmpresa === 'ERP_CLINICA' || habilitarCashea);
 
   const rolCanonico = normalizarRolMenu(rolUsuario);
   const permitidosRol = VISTAS_POR_ROL[rolCanonico] || [];
   const esTotal = permitidosRol.includes('*');
+  const esAdminSistemaGlobal = String(rolGlobalUsuario || '').trim().toLowerCase() === 'administradorsistema';
 
   return gruposMenu
     .map(grupo => ({
       ...grupo,
-      items: grupo.items.filter(item =>
-        permitidosEmpresa.includes(item.id) &&
-        (esTotal || permitidosRol.includes(item.id))
-      )
+      items: grupo.items.filter(item => {
+        if (item.id === 'respaldos-bd' && !esAdminSistemaGlobal) return false;
+        return permitidosEmpresa.includes(item.id) && (esTotal || permitidosRol.includes(item.id));
+      })
     }))
     .filter(grupo => grupo.items.length > 0);
 };
@@ -255,8 +258,8 @@ function App() {
 
   // Menú lateral ya filtrado por perfil de empresa + rol del usuario.
   const menuFiltrado = useMemo(
-    () => rolUsuario ? obtenerMenuFiltrado(GRUPOS_MENU, perfilEmpresa, rolUsuario, habilitarCashea) : [],
-    [perfilEmpresa, rolUsuario, habilitarCashea]
+    () => rolUsuario ? obtenerMenuFiltrado(GRUPOS_MENU, perfilEmpresa, rolUsuario, habilitarCashea, user?.rol) : [],
+    [perfilEmpresa, rolUsuario, habilitarCashea, user?.rol]
   );
 
   // Lista plana de vistas permitidas (para el guard de renderizado).
@@ -356,6 +359,7 @@ function App() {
       case 'tasa': return <TasaDeCambio />;
       case 'usuarios': return <Usuarios />;
       case 'config': return <ConfiguracionEmpresa />;
+      case 'respaldos-bd': return rolGlobalNorm === 'administradorsistema' ? <RespaldosBd /> : null;
       case 'clientes': return <Clientes />;
       case 'ventas-fiscal': return <RegistroVentasFiscal />;
       case 'compras-fiscal': return <RegistroComprasFiscal key="compras-fiscal" modoInicialAlta="GASTO" />;
@@ -844,6 +848,12 @@ function App() {
           abierto={monitorDeployAbierto}
           onCerrar={() => setMonitorDeployAbierto(false)}
           onActualizarResumen={setOtrosActivosMonitor}
+          onAbrirRespaldos={rolGlobalNorm === 'administradorsistema'
+            ? () => {
+                setMonitorDeployAbierto(false);
+                cambiarVista('respaldos-bd');
+              }
+            : undefined}
         />
       )}
     </div>

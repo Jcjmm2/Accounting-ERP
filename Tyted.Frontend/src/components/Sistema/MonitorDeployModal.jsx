@@ -28,14 +28,38 @@ const fmtFechaHora = (v) => {
   });
 };
 
-export default function MonitorDeployModal({ abierto, onCerrar, onActualizarResumen }) {
-  const { API_URL, avisoMantenimiento, setAvisoMantenimiento } = useContext(ConfigContext);
+export default function MonitorDeployModal({ abierto, onCerrar, onActualizarResumen, onAbrirRespaldos }) {
+  const { API_URL, avisoMantenimiento, setAvisoMantenimiento, user } = useContext(ConfigContext);
   const [ventanaMinutos, setVentanaMinutos] = useState(5);
   const [cargando, setCargando] = useState(false);
   const [guardandoAviso, setGuardandoAviso] = useState(false);
   const [error, setError] = useState('');
   const [datos, setDatos] = useState(null);
   const [mensajeInput, setMensajeInput] = useState(() => avisoMantenimiento?.mensaje || MENSAJE_DEFECTO);
+  const [estadoRespaldo, setEstadoRespaldo] = useState(null);
+  const [disparandoRespaldo, setDisparandoRespaldo] = useState(false);
+  const [msgRespaldo, setMsgRespaldo] = useState('');
+
+  const esAdminSistema = String(user?.rol || '').trim().toLowerCase() === 'administradorsistema';
+
+  const cargarEstadoRespaldo = useCallback(async () => {
+    if (!esAdminSistema) return;
+    const token = localStorage.getItem('token') || sessionStorage.getItem('token') || '';
+    if (!API_URL || !token) return;
+    try {
+      const res = await fetch(`${API_URL}/Sistema/respaldos/estado`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      if (res.ok) {
+        setEstadoRespaldo(await res.json());
+      }
+    } catch {
+      /* silencioso si el módulo o volumen no está disponible */
+    }
+  }, [API_URL, esAdminSistema]);
 
   const cargarEstado = useCallback(async (ventana = ventanaMinutos) => {
     const token = localStorage.getItem('token') || sessionStorage.getItem('token') || '';
@@ -79,7 +103,16 @@ export default function MonitorDeployModal({ abierto, onCerrar, onActualizarResu
   useEffect(() => {
     if (!abierto) return;
     cargarEstado(ventanaMinutos);
-  }, [abierto, ventanaMinutos, cargarEstado]);
+    cargarEstadoRespaldo();
+  }, [abierto, ventanaMinutos, cargarEstado, cargarEstadoRespaldo]);
+
+  useEffect(() => {
+    if (!abierto || !esAdminSistema) return undefined;
+    const est = estadoRespaldo?.estado;
+    if (est !== 'RUNNING' && est !== 'SOLICITADO') return undefined;
+    const id = setInterval(() => { cargarEstadoRespaldo(); }, 4000);
+    return () => clearInterval(id);
+  }, [abierto, esAdminSistema, estadoRespaldo?.estado, cargarEstadoRespaldo]);
 
   if (!abierto) return null;
 
@@ -111,6 +144,35 @@ export default function MonitorDeployModal({ abierto, onCerrar, onActualizarResu
           titulo: '🟢 SEGURO PARA DEPLOY',
           detalle: `0 otros usuarios activos en los últimos ${datos?.ventanaMinutos || ventanaMinutos} min y sin cajas abiertas.`
         };
+
+  const dispararRespaldoPreDeploy = async () => {
+    const token = localStorage.getItem('token') || sessionStorage.getItem('token') || '';
+    if (!API_URL || !token || disparandoRespaldo) return;
+    if (!window.confirm('¿Desea generar un respaldo manual de la base de datos PostgreSQL antes de desplegar?')) {
+      return;
+    }
+    setDisparandoRespaldo(true);
+    setMsgRespaldo('');
+    try {
+      const res = await fetch(`${API_URL}/Sistema/respaldos/ejecutar`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(body?.message || `HTTP ${res.status}`);
+      }
+      setMsgRespaldo(body?.message || 'Respaldo manual solicitado.');
+      await cargarEstadoRespaldo();
+    } catch (e) {
+      setMsgRespaldo(`⚠️ ${e?.message || 'No se pudo solicitar el respaldo.'}`);
+    } finally {
+      setDisparandoRespaldo(false);
+    }
+  };
 
   const toggleMantenimiento = async (activar) => {
     const token = localStorage.getItem('token') || sessionStorage.getItem('token') || '';
@@ -201,6 +263,80 @@ export default function MonitorDeployModal({ abierto, onCerrar, onActualizarResu
           <div style={{ background: semaforo.bg, border: semaforo.border, borderRadius: '10px', padding: '12px 14px', marginBottom: '14px' }}>
             <div style={{ fontWeight: 'bold', fontSize: '0.94rem', color: semaforo.color }}>{semaforo.titulo}</div>
             <div style={{ fontSize: '0.8rem', color: C.text, marginTop: '3px' }}>{semaforo.detalle}</div>
+          </div>
+        )}
+
+        {/* Pill compacto de respaldo pre-deploy (solo AdministradorSistema) */}
+        {esAdminSistema && (
+          <div style={{
+            background: C.panel2,
+            border: `1px solid ${
+              estadoRespaldo?.ultimoResultado === 'ERROR' || estadoRespaldo?.alertaDesactualizado
+                ? 'rgba(239, 68, 68, 0.45)'
+                : (estadoRespaldo?.horasDesdeUltimoRespaldo != null && estadoRespaldo.horasDesdeUltimoRespaldo > 24)
+                  ? 'rgba(245, 158, 11, 0.45)'
+                  : C.border
+            }`,
+            borderRadius: '10px',
+            padding: '10px 14px',
+            marginBottom: '14px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '10px'
+          }}>
+            <div style={{ fontSize: '0.8rem' }}>
+              <div style={{ fontWeight: 'bold', color: C.text }}>
+                {estadoRespaldo?.estado === 'RUNNING' || estadoRespaldo?.estado === 'SOLICITADO'
+                  ? '⏳ Respaldo BD en curso...'
+                  : estadoRespaldo?.ultimoResultado === 'ERROR'
+                    ? '🔴 Último respaldo con error'
+                    : estadoRespaldo?.horasDesdeUltimoRespaldo != null
+                      ? `${estadoRespaldo.horasDesdeUltimoRespaldo > 24 ? '🟡' : '💾'} Último respaldo: hace ${Number(estadoRespaldo.horasDesdeUltimoRespaldo).toFixed(1)} h`
+                      : '💾 Sin información de respaldo reciente'}
+              </div>
+              {msgRespaldo && (
+                <div style={{ fontSize: '0.74rem', color: C.mute, marginTop: '2px' }}>{msgRespaldo}</div>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                disabled={disparandoRespaldo || estadoRespaldo?.estado === 'RUNNING' || estadoRespaldo?.estado === 'SOLICITADO' || estadoRespaldo?.volumenLocalDisponible === false}
+                onClick={dispararRespaldoPreDeploy}
+                style={{
+                  background: (disparandoRespaldo || estadoRespaldo?.estado === 'RUNNING' || estadoRespaldo?.estado === 'SOLICITADO' || estadoRespaldo?.volumenLocalDisponible === false) ? '#334155' : C.verde,
+                  color: (disparandoRespaldo || estadoRespaldo?.estado === 'RUNNING' || estadoRespaldo?.estado === 'SOLICITADO' || estadoRespaldo?.volumenLocalDisponible === false) ? '#94a3b8' : '#0b1220',
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '6px 11px',
+                  fontWeight: 'bold',
+                  fontSize: '0.76rem',
+                  cursor: 'pointer'
+                }}
+              >
+                {disparandoRespaldo ? '⏳ Solicitando…' : '💾 Respaldar BD antes de deploy'}
+              </button>
+              {onAbrirRespaldos && (
+                <button
+                  type="button"
+                  onClick={onAbrirRespaldos}
+                  style={{
+                    background: 'rgba(96, 165, 250, 0.16)',
+                    color: C.azul,
+                    border: '1px solid rgba(96, 165, 250, 0.45)',
+                    borderRadius: '6px',
+                    padding: '6px 11px',
+                    fontWeight: 'bold',
+                    fontSize: '0.76rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  🗄️ Abrir Respaldos BD
+                </button>
+              )}
+            </div>
           </div>
         )}
 
