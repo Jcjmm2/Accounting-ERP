@@ -585,3 +585,119 @@ export const baseDesdePvpUsd = (pvpUsd, porcentajeIva) => {
   const pct = num(porcentajeIva);
   return pct > 0 ? round2(num(pvpUsd) / (1 + pct / 100)) : round2(num(pvpUsd));
 };
+
+const normalizarCodigoMetodoDoc = (cod) => {
+  const k = String(cod || '').trim().toUpperCase();
+  if (k === 'EFECTIVO_BS') return 'EFECTIVO_VES';
+  if (k === 'TRANSFERENCIA_VES') return 'TRANSFERENCIA';
+  if (k === 'PUNTO') return 'PUNTO_VENTA';
+  return k;
+};
+
+const etiquetaMetodoDocumento = (cod, metodosActivos = null) => {
+  const norm = normalizarCodigoMetodoDoc(cod);
+  if (!norm) return 'Pago';
+  const listaCustom = Array.isArray(metodosActivos) && metodosActivos.length > 0 ? metodosActivos : null;
+  const existeEnEmpresa = listaCustom?.some((m) => String(m?.codigo || '').toUpperCase() === norm);
+  const existeEnMaestro = METODOS_CATALOGO_MAESTRO.some((m) => m.codigo === norm);
+  if (existeEnEmpresa || existeEnMaestro) {
+    return infoMetodo(norm, metodosActivos)?.label || norm;
+  }
+  if (norm === 'CREDITO') return 'Crédito';
+  if (norm === 'MIXTO') return 'Mixto';
+  if (norm === 'CASHEA' || norm === 'CASHEA_MIXTO') return 'Cashea';
+  if (norm === 'ANTICIPO') return 'Anticipo';
+  if (norm === 'NOTA_CREDITO') return 'Nota de Crédito';
+  return norm;
+};
+
+const montoPagoDocumentoStr = (p) => {
+  const cod = normalizarCodigoMetodoDoc(p?.codigoMetodo || p?.metodoPago);
+  const mon = String(p?.moneda || '').trim().toUpperCase() || (esMetodoUSD(cod) ? 'USD' : 'VES');
+  const orig = num(p?.montoOriginal ?? p?.monto);
+  if (mon === 'USD') {
+    const val = orig > 0 ? orig : num(p?.montoUSD);
+    return `$${fmtBs(val)}`;
+  }
+  const val = orig > 0 ? orig : num(p?.montoBs);
+  return `Bs. ${fmtBs(val)}`;
+};
+
+/**
+ * Formatea de manera legible el método o combinación de métodos de pago aplicados
+ * en un documento del reporte de caja, junto con sus referencias bancarias.
+ */
+export const formatearMetodoPagoDocumento = (doc, metodosActivos = null) => {
+  const pagos = Array.isArray(doc?.pagos) ? doc.pagos : (doc?.pagos?.$values || []);
+  const anticiposUsd = round2(num(doc?.anticiposUSD));
+  const condicion = String(doc?.condicionPago || 'CONTADO').trim().toUpperCase();
+  const esCredito = Boolean(doc?.esCredito) || condicion === 'CREDITO';
+  const esCashea = Boolean(doc?.esVentaCashea) || condicion === 'CASHEA';
+  const esMixto = Boolean(doc?.esVentaMixta) || condicion === 'MIXTO';
+  const tieneFinanciamiento = esCredito || esCashea || esMixto;
+  const tieneAnticipo = anticiposUsd > 0.004;
+  const codigoCabecera = normalizarCodigoMetodoDoc(doc?.metodoPago);
+  const tipoDoc = String(doc?.tipoDocumento || 'FAC').trim().toUpperCase();
+
+  const refsSet = [];
+  const seen = new Set();
+  for (const p of pagos) {
+    const r = String(p?.referencia || '').trim();
+    if (r && !seen.has(r.toUpperCase())) {
+      seen.add(r.toUpperCase());
+      refsSet.push(r);
+    }
+  }
+  const referencias = refsSet.length > 0
+    ? refsSet.join(', ')
+    : String(doc?.referencias || '').trim();
+
+  if (pagos.length === 1 && !tieneFinanciamiento && !tieneAnticipo) {
+    const codUnico = pagos[0]?.codigoMetodo || pagos[0]?.metodoPago;
+    return {
+      texto: etiquetaMetodoDocumento(codUnico, metodosActivos),
+      referencias
+    };
+  }
+
+  if (pagos.length === 0) {
+    let texto = 'Contado';
+    if (esCashea) {
+      texto = tieneAnticipo ? `Anticipo ($${fmtBs(anticiposUsd)}) + Cashea` : 'Cashea';
+    } else if (esCredito) {
+      texto = tieneAnticipo ? `Anticipo ($${fmtBs(anticiposUsd)}) + Crédito` : 'Crédito';
+    } else if (tieneAnticipo) {
+      texto = esMixto ? `Anticipo ($${fmtBs(anticiposUsd)}) + Crédito` : 'Anticipo';
+    } else if (esMixto) {
+      texto = codigoCabecera && codigoCabecera !== 'MIXTO'
+        ? etiquetaMetodoDocumento(codigoCabecera, metodosActivos)
+        : 'Mixto';
+    } else if (tipoDoc === 'NC' && (!codigoCabecera || codigoCabecera === 'NOTA_CREDITO')) {
+      texto = 'Nota de Crédito';
+    } else if (codigoCabecera) {
+      texto = etiquetaMetodoDocumento(codigoCabecera, metodosActivos);
+    } else if (String(doc?.metodosPagoTexto || '').trim()) {
+      texto = String(doc.metodosPagoTexto).trim();
+    }
+    return { texto, referencias };
+  }
+
+  const partes = [];
+  if (tieneAnticipo) {
+    partes.push(`Anticipo ($${fmtBs(anticiposUsd)})`);
+  }
+  for (const p of pagos) {
+    const label = etiquetaMetodoDocumento(p?.codigoMetodo || p?.metodoPago, metodosActivos);
+    partes.push(`${label} (${montoPagoDocumentoStr(p)})`);
+  }
+  if (esCashea) {
+    partes.push('Cashea');
+  } else if (esCredito || esMixto) {
+    partes.push('Crédito');
+  }
+
+  return {
+    texto: partes.join(' + '),
+    referencias
+  };
+};

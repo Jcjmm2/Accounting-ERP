@@ -355,4 +355,153 @@ public class ReportesCajaTests
         Assert.Equal(38m, dtoAll.ResumenFacturado.TotalFacturadoUSD);
         Assert.Equal(1900m, dtoAll.ResumenFacturado.TotalFacturadoBs);
     }
+
+    [Fact]
+    public async Task ReporteCierreCaja_Documentos_ResuelveMetodosYReferenciasEnSesionYConsolidado()
+    {
+        using var ctx = CrearContexto();
+        var hoy = FechaVenezuelaHelper.AhoraVenezuela();
+
+        ctx.Empresa.Add(new Empresa
+        {
+            Id = 18,
+            RazonSocial = "COMERCIAL NAVEGANTE C.A.",
+            RIF = "J095186938",
+            TipoPerfil = "ERP_COMERCIAL",
+            TipoContribuyente = "Ordinario",
+            FormatoEmision = "TICKET_NO_FISCAL"
+        });
+        ctx.Usuarios.AddRange(
+            new Usuario { Id = 1, Username = "admin_sys", Rol = "AdministradorSistema", PasswordHash = "h", Activo = true },
+            new Usuario { Id = 2, Username = "cajero1", Rol = "FacturacionCaja", PasswordHash = "h", Activo = true }
+        );
+        ctx.UsuariosEmpresas.Add(new UsuarioEmpresa { UsuarioId = 2, EmpresaId = 18, RolEnEmpresa = "FacturacionCaja", Activo = true });
+        ctx.Clientes.Add(new Cliente { Id = 20, EmpresaId = 18, Nombre = "MARIA PEREZ", Rif = "V123456780", TipoIdentificacion = "V" });
+        ctx.CuentasBancarias.Add(new CuentaBancaria { Id = 7, EmpresaId = 18, Banco = "BANESCO", NumeroCuenta = "013499998888", Moneda = "VES", Activa = true });
+        ctx.CajaSesiones.Add(new CajaSesion { Id = 201, EmpresaId = 18, Usuario = "cajero1", FechaApertura = hoy.AddHours(-3), IsAbierta = true });
+
+        // 1. 1 pago PAGO_MOVIL con referencia
+        ctx.Ventas.Add(new Venta
+        {
+            VentaId = 2001, EmpresaId = 18, CajaSesionId = 201, ClienteId = 20, Usuario = "cajero1",
+            FechaVenta = hoy.AddMinutes(-50), NumeroFactura = "NF-0001", FormatoEmision = "TICKET_NO_FISCAL",
+            EsDocumentoFiscal = false, EstadoFiscal = "NO_FISCAL", Origen = "POS", TasaDeCambio = 50m,
+            MetodoPago = "PAGO_MOVIL", SubtotalMonedaBase = 20m, TotalMonedaBase = 20m, TotalAPagarMonedaBase = 20m,
+            SubtotalMonedaExt = 1000m, TotalMonedaExt = 1000m, TotalAPagarMonedaExt = 1000m,
+            Pagos = new List<VentaPago>
+            {
+                new() { MetodoPago = "PAGO_MOVIL", MontoMonedaBase = 20m, MontoMonedaExt = 1000m, TasaDeCambio = 50m, CuentaBancariaId = 7, Referencia = "045812" }
+            }
+        });
+
+        // 2. Pago combinado EFECTIVO_VES (1.500,00) + PAGO_MOVIL (2.838,33) con referencia
+        ctx.Ventas.Add(new Venta
+        {
+            VentaId = 2002, EmpresaId = 18, CajaSesionId = 201, ClienteId = 20, Usuario = "cajero1",
+            FechaVenta = hoy.AddMinutes(-40), NumeroFactura = "NF-0002", FormatoEmision = "TICKET_NO_FISCAL",
+            EsDocumentoFiscal = false, EstadoFiscal = "NO_FISCAL", Origen = "POS", TasaDeCambio = 50m,
+            MetodoPago = "EFECTIVO_VES", SubtotalMonedaBase = 86.77m, TotalMonedaBase = 86.77m, TotalAPagarMonedaBase = 86.77m,
+            SubtotalMonedaExt = 4338.33m, TotalMonedaExt = 4338.33m, TotalAPagarMonedaExt = 4338.33m,
+            Pagos = new List<VentaPago>
+            {
+                new() { MetodoPago = "EFECTIVO_VES", MontoMonedaBase = 30m, MontoMonedaExt = 1500m, TasaDeCambio = 50m },
+                new() { MetodoPago = "PAGO_MOVIL", MontoMonedaBase = 56.77m, MontoMonedaExt = 2838.33m, TasaDeCambio = 50m, CuentaBancariaId = 7, Referencia = "991204" }
+            }
+        });
+
+        // 3. Crédito puro
+        ctx.Ventas.Add(new Venta
+        {
+            VentaId = 2003, EmpresaId = 18, CajaSesionId = 201, ClienteId = 20, Usuario = "cajero1",
+            FechaVenta = hoy.AddMinutes(-30), NumeroFactura = "NF-0003", FormatoEmision = "TICKET_NO_FISCAL",
+            EsDocumentoFiscal = false, EstadoFiscal = "NO_FISCAL", Origen = "POS", TasaDeCambio = 50m,
+            EsCredito = true, MetodoPago = "CREDITO", SubtotalMonedaBase = 15m, TotalMonedaBase = 15m, TotalAPagarMonedaBase = 15m,
+            SubtotalMonedaExt = 750m, TotalMonedaExt = 750m, TotalAPagarMonedaExt = 750m
+        });
+
+        // 4. Mixta con inicial
+        ctx.Ventas.Add(new Venta
+        {
+            VentaId = 2004, EmpresaId = 18, CajaSesionId = 201, ClienteId = 20, Usuario = "cajero1",
+            FechaVenta = hoy.AddMinutes(-20), NumeroFactura = "NF-0004", FormatoEmision = "TICKET_NO_FISCAL",
+            EsDocumentoFiscal = false, EstadoFiscal = "NO_FISCAL", Origen = "POS", TasaDeCambio = 50m,
+            EsVentaMixta = true, MetodoPago = "MIXTO", SubtotalMonedaBase = 25m, TotalMonedaBase = 25m, TotalAPagarMonedaBase = 25m,
+            SubtotalMonedaExt = 1250m, TotalMonedaExt = 1250m, TotalAPagarMonedaExt = 1250m,
+            Pagos = new List<VentaPago>
+            {
+                new() { MetodoPago = "EFECTIVO_VES", MontoMonedaBase = 12m, MontoMonedaExt = 600m, TasaDeCambio = 50m }
+            }
+        });
+
+        // 5. Cashea con inicial USD + Cashea sin inicial
+        ctx.Ventas.Add(new Venta
+        {
+            VentaId = 2005, EmpresaId = 18, CajaSesionId = 201, ClienteId = 20, Usuario = "cajero1",
+            FechaVenta = hoy.AddMinutes(-15), NumeroFactura = "NF-0005", FormatoEmision = "TICKET_NO_FISCAL",
+            EsDocumentoFiscal = false, EstadoFiscal = "NO_FISCAL", Origen = "POS", TasaDeCambio = 50m,
+            EsVentaCashea = true, MetodoPago = "CASHEA_MIXTO", MontoFinanciadoCasheaUSD = 30m,
+            SubtotalMonedaBase = 40m, TotalMonedaBase = 40m, TotalAPagarMonedaBase = 40m,
+            SubtotalMonedaExt = 2000m, TotalMonedaExt = 2000m, TotalAPagarMonedaExt = 2000m,
+            Pagos = new List<VentaPago>
+            {
+                new() { MetodoPago = "EFECTIVO_USD", MontoMonedaBase = 10m, MontoMonedaExt = 500m, TasaDeCambio = 1m }
+            }
+        });
+        ctx.Ventas.Add(new Venta
+        {
+            VentaId = 2006, EmpresaId = 18, CajaSesionId = 201, ClienteId = 20, Usuario = "cajero1",
+            FechaVenta = hoy.AddMinutes(-10), NumeroFactura = "NF-0006", FormatoEmision = "TICKET_NO_FISCAL",
+            EsDocumentoFiscal = false, EstadoFiscal = "NO_FISCAL", Origen = "POS", TasaDeCambio = 50m,
+            EsVentaCashea = true, MetodoPago = "CASHEA", MontoFinanciadoCasheaUSD = 20m,
+            SubtotalMonedaBase = 20m, TotalMonedaBase = 20m, TotalAPagarMonedaBase = 20m,
+            SubtotalMonedaExt = 1000m, TotalMonedaExt = 1000m, TotalAPagarMonedaExt = 1000m
+        });
+
+        await ctx.SaveChangesAsync();
+
+        var ctrlAdmin = CrearController(ctx, CrearUsuario(1, "admin_sys", "AdministradorSistema"));
+
+        // Validar tanto en Sesión Individual (Reimprimir Cierre) como en Consolidado por Rango
+        var resSesion = Assert.IsType<OkObjectResult>(await ctrlAdmin.GetReporteCierreCaja(empresaId: 18, cajaSesionId: 201, nivel: "DOCUMENTOS"));
+        var resRango = Assert.IsType<OkObjectResult>(await ctrlAdmin.GetReporteCierreCaja(empresaId: 18, desde: hoy.Date, hasta: hoy.Date, nivel: "COMPLETO"));
+
+        foreach (var dto in new[] { Assert.IsType<ReporteCierreCajaDto>(resSesion.Value), Assert.IsType<ReporteCierreCajaDto>(resRango.Value) })
+        {
+            Assert.NotNull(dto.Documentos);
+            Assert.Equal(6, dto.Documentos!.Count);
+
+            var d1 = dto.Documentos.Single(d => d.VentaId == 2001);
+            Assert.Equal("PAGO_MOVIL", d1.MetodoPago);
+            Assert.Equal("Pago Móvil (Bs.)", d1.MetodosPagoTexto);
+            Assert.Equal("045812", d1.Referencias);
+            var p1 = Assert.Single(d1.Pagos);
+            Assert.Equal("PAGO_MOVIL", p1.CodigoMetodo);
+            Assert.Equal("PAGO_MOVIL", p1.MetodoPago);
+            Assert.Equal("BANESCO · 013499998888", p1.Banco);
+
+            var d2 = dto.Documentos.Single(d => d.VentaId == 2002);
+            Assert.Equal("Efectivo Bs. (Bs. 1.500,00) + Pago Móvil (Bs.) (Bs. 2.838,33)", d2.MetodosPagoTexto);
+            Assert.Equal("991204", d2.Referencias);
+            Assert.Equal(2, d2.Pagos.Count);
+
+            var d3 = dto.Documentos.Single(d => d.VentaId == 2003);
+            Assert.Equal("CREDITO", d3.CondicionPago);
+            Assert.Equal("Crédito", d3.MetodosPagoTexto);
+            Assert.Equal(string.Empty, d3.Referencias);
+
+            var d4 = dto.Documentos.Single(d => d.VentaId == 2004);
+            Assert.Equal("MIXTO", d4.CondicionPago);
+            Assert.Equal("Efectivo Bs. (Bs. 600,00) + Crédito", d4.MetodosPagoTexto);
+
+            var d5 = dto.Documentos.Single(d => d.VentaId == 2005);
+            Assert.Equal("CASHEA", d5.CondicionPago);
+            Assert.Equal("Efectivo USD ($) ($10,00) + Cashea", d5.MetodosPagoTexto);
+
+            var d6 = dto.Documentos.Single(d => d.VentaId == 2006);
+            Assert.Equal("Cashea", d6.MetodosPagoTexto);
+
+            // Totales facturados y crédito intactos (20 + 86.77 + 15 + 25 + 40 + 20 = 206.77 USD)
+            Assert.Equal(206.77m, dto.ResumenFacturado.TotalFacturadoUSD);
+        }
+    }
 }

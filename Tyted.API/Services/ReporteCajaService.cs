@@ -104,6 +104,13 @@ public sealed class DocumentoCajaReporteDto
     public string ClienteNombre { get; set; } = string.Empty;
     public string ClienteRif { get; set; } = string.Empty;
     public string CondicionPago { get; set; } = "CONTADO";
+    public string? MetodoPago { get; set; }
+    public bool EsCredito { get; set; }
+    public bool EsVentaMixta { get; set; }
+    public bool EsVentaCashea { get; set; }
+    public decimal AnticiposUSD { get; set; }
+    public string Referencias { get; set; } = string.Empty;
+    public string MetodosPagoTexto { get; set; } = string.Empty;
     public decimal TotalBs { get; set; }
     public decimal TotalUSD { get; set; }
     public decimal IgtfBs { get; set; }
@@ -114,9 +121,11 @@ public sealed class DocumentoCajaReporteDto
 
 public sealed class PagoDocumentoCajaDto
 {
+    public string CodigoMetodo { get; set; } = string.Empty;
     public string MetodoPago { get; set; } = string.Empty;
-    public decimal Monto { get; set; }
     public string Moneda { get; set; } = "VES";
+    public decimal MontoOriginal { get; set; }
+    public decimal Monto { get; set; }
     public decimal MontoBs { get; set; }
     public decimal MontoUSD { get; set; }
     public string? Banco { get; set; }
@@ -585,24 +594,47 @@ public class ReporteCajaService
                     var mon = EsMetodoUsd(cod) ? "USD" : "VES";
                     var mUsd = p.MontoMonedaBase > 0m ? p.MontoMonedaBase : Math.Round(p.MontoMonedaExt / tasaDoc, 2);
                     var mBs = p.MontoMonedaExt > 0m ? p.MontoMonedaExt : Math.Round(mUsd * tasaDoc, 2);
+                    var mOrig = Math.Round(mon == "USD" ? mUsd : mBs, 2);
                     return new PagoDocumentoCajaDto
                     {
+                        CodigoMetodo = cod,
                         MetodoPago = cod,
                         Moneda = mon,
-                        Monto = Math.Round(mon == "USD" ? mUsd : mBs, 2),
+                        MontoOriginal = mOrig,
+                        Monto = mOrig,
                         MontoBs = Math.Round(mBs, 2),
                         MontoUSD = Math.Round(mUsd, 2),
                         Banco = p.CuentaBancariaId.HasValue && bancosMap.TryGetValue(p.CuentaBancariaId.Value, out var bNom) ? bNom : null,
-                        Referencia = p.Referencia
+                        Referencia = string.IsNullOrWhiteSpace(p.Referencia) ? null : p.Referencia.Trim()
                     };
                 }).ToList();
 
                 var cond = v.EsCredito ? "CREDITO" : (v.EsVentaCashea ? "CASHEA" : (v.EsVentaMixta ? "MIXTO" : "CONTADO"));
+                var anticiposDocUsd = Math.Round(v.TotalAplicadoAnticiposUSD, 2);
+                var metodoCabecera = string.IsNullOrWhiteSpace(v.MetodoPago)
+                    ? null
+                    : v.MetodoPago.Trim().ToUpperInvariant();
+                var tipoDocNorm = string.IsNullOrWhiteSpace(v.TipoDocumento) ? (esNd ? "ND" : "FAC") : v.TipoDocumento;
+                var refsConcat = string.Join(", ",
+                    pagosDoc
+                        .Where(p => !string.IsNullOrWhiteSpace(p.Referencia))
+                        .Select(p => p.Referencia!.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase));
+                var metodosTexto = FormatearMetodoPagoDocumento(
+                    pagosDoc,
+                    anticiposDocUsd,
+                    v.EsCredito,
+                    v.EsVentaMixta,
+                    v.EsVentaCashea,
+                    cond,
+                    metodoCabecera,
+                    tipoDocNorm);
+
                 var docDto = new DocumentoCajaReporteDto
                 {
                     VentaId = v.VentaId,
                     FechaVenta = v.FechaVenta,
-                    TipoDocumento = string.IsNullOrWhiteSpace(v.TipoDocumento) ? (esNd ? "ND" : "FAC") : v.TipoDocumento,
+                    TipoDocumento = tipoDocNorm,
                     NumeroFactura = v.NumeroFactura,
                     NumeroControl = v.NumeroControl,
                     EsDocumentoFiscal = !noFiscal,
@@ -612,6 +644,13 @@ public class ReporteCajaService
                     ClienteNombre = v.Cliente?.Nombre ?? "CLIENTE EVENTUAL",
                     ClienteRif = v.Cliente?.Rif ?? "V000000000",
                     CondicionPago = cond,
+                    MetodoPago = metodoCabecera,
+                    EsCredito = v.EsCredito,
+                    EsVentaMixta = v.EsVentaMixta,
+                    EsVentaCashea = v.EsVentaCashea,
+                    AnticiposUSD = anticiposDocUsd,
+                    Referencias = refsConcat,
+                    MetodosPagoTexto = metodosTexto,
                     TotalBs = Math.Round(totalAPagarBsDoc, 2),
                     TotalUSD = Math.Round(totalAPagarUsdDoc, 2),
                     IgtfBs = Math.Round(v.MontoIgtfMonedaExt, 2),
@@ -790,7 +829,103 @@ public class ReporteCajaService
     {
         var m = (metodo ?? "EFECTIVO_USD").Trim().ToUpperInvariant();
         if (m == "EFECTIVO_BS") return "EFECTIVO_VES";
+        if (m == "TRANSFERENCIA_VES") return "TRANSFERENCIA";
+        if (m == "PUNTO") return "PUNTO_VENTA";
         return m;
+    }
+
+    private static string EtiquetaMetodo(string? codigo)
+    {
+        var cod = NormalizarMetodo(codigo);
+        return cod switch
+        {
+            "EFECTIVO_USD" => "Efectivo USD ($)",
+            "EFECTIVO_VES" => "Efectivo Bs.",
+            "TRANSFERENCIA" => "Transferencia Bancaria (Bs.)",
+            "PAGO_MOVIL" => "Pago Móvil (Bs.)",
+            "PUNTO_VENTA" => "Punto de Venta (Bs.)",
+            "ZELLE" => "Zelle (USD $)",
+            "BIOPAGO" => "Biopago BDV (Bs.)",
+            "TARJETA_DEBITO" => "Tarjeta de Débito (Bs.)",
+            "TARJETA_CREDITO" => "Tarjeta de Crédito (Bs.)",
+            "CREDITO" => "Crédito",
+            "MIXTO" => "Mixto",
+            "CASHEA" or "CASHEA_MIXTO" => "Cashea",
+            "ANTICIPO" => "Anticipo",
+            "NOTA_CREDITO" => "Nota de Crédito",
+            _ => string.IsNullOrWhiteSpace(codigo) ? "Pago" : codigo.Trim()
+        };
+    }
+
+    private static string FormatearNumeroEs(decimal val)
+        => val.ToString("#,##0.00", System.Globalization.CultureInfo.GetCultureInfo("de-DE"));
+
+    private static string FormatearMetodoPagoDocumento(
+        List<PagoDocumentoCajaDto> pagos,
+        decimal anticiposUsd,
+        bool esCredito,
+        bool esVentaMixta,
+        bool esVentaCashea,
+        string condicionPago,
+        string? metodoCabecera,
+        string tipoDocumento)
+    {
+        var tieneAnticipo = anticiposUsd > 0.004m;
+        var esCred = esCredito || string.Equals(condicionPago, "CREDITO", StringComparison.OrdinalIgnoreCase);
+        var esCas = esVentaCashea || string.Equals(condicionPago, "CASHEA", StringComparison.OrdinalIgnoreCase);
+        var esMix = esVentaMixta || string.Equals(condicionPago, "MIXTO", StringComparison.OrdinalIgnoreCase);
+        var tieneFinanciamiento = esCred || esCas || esMix;
+
+        if (pagos.Count == 1 && !tieneFinanciamiento && !tieneAnticipo)
+            return EtiquetaMetodo(pagos[0].CodigoMetodo);
+
+        if (pagos.Count == 0)
+        {
+            if (esCas)
+                return tieneAnticipo ? $"Anticipo (${FormatearNumeroEs(anticiposUsd)}) + Cashea" : "Cashea";
+
+            if (esCred)
+                return tieneAnticipo ? $"Anticipo (${FormatearNumeroEs(anticiposUsd)}) + Crédito" : "Crédito";
+
+            if (tieneAnticipo)
+                return esMix ? $"Anticipo (${FormatearNumeroEs(anticiposUsd)}) + Crédito" : "Anticipo";
+
+            if (esMix)
+            {
+                if (!string.IsNullOrWhiteSpace(metodoCabecera) && metodoCabecera != "MIXTO")
+                    return EtiquetaMetodo(metodoCabecera);
+                return "Mixto";
+            }
+
+            if (string.Equals(tipoDocumento, "NC", StringComparison.OrdinalIgnoreCase)
+                && (string.IsNullOrWhiteSpace(metodoCabecera) || metodoCabecera == "NOTA_CREDITO"))
+                return "Nota de Crédito";
+
+            if (!string.IsNullOrWhiteSpace(metodoCabecera))
+                return EtiquetaMetodo(metodoCabecera);
+
+            return "Contado";
+        }
+
+        var partes = new List<string>();
+        if (tieneAnticipo)
+            partes.Add($"Anticipo (${FormatearNumeroEs(anticiposUsd)})");
+
+        foreach (var p in pagos)
+        {
+            var etiqueta = EtiquetaMetodo(p.CodigoMetodo);
+            var montoTxt = string.Equals(p.Moneda, "USD", StringComparison.OrdinalIgnoreCase)
+                ? $"${FormatearNumeroEs(p.MontoOriginal)}"
+                : $"Bs. {FormatearNumeroEs(p.MontoOriginal)}";
+            partes.Add($"{etiqueta} ({montoTxt})");
+        }
+
+        if (esCas)
+            partes.Add("Cashea");
+        else if (esCred || esMix)
+            partes.Add("Crédito");
+
+        return string.Join(" + ", partes);
     }
 
     private static bool EsMetodoUsd(string metodo)

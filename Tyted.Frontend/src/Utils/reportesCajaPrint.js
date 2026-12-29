@@ -1,6 +1,8 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { fmt2, fmtBs, infoMetodo, num } from './posCore';
+import { fmt2, fmtBs, formatearMetodoPagoDocumento, infoMetodo, num } from './posCore';
+
+export { formatearMetodoPagoDocumento };
 
 const extraer = (v) => (Array.isArray(v) ? v : (v?.$values || []));
 
@@ -146,15 +148,20 @@ export function imprimirReporteCaja80mm(data, opciones = {}) {
       <div style="font-weight:bold;margin-bottom:3px;">DOCUMENTOS (${m.documentos.length})</div>
       ${m.documentos.length === 0
         ? '<div>Sin documentos.</div>'
-        : m.documentos.map((d) => `
-            <div style="margin-bottom:2px;${d.isAnulada ? 'text-decoration:line-through;color:#555;' : ''}">
-              <div style="display:flex;justify-content:space-between;">
-                <span>${escHtml(d.tipoDocumento)} ${escHtml(d.numeroFactura)}${d.isAnulada ? ' [ANUL]' : ''}</span>
-                <span>Bs. ${fmtBs(d.totalBs)}</span>
+        : m.documentos.map((d) => {
+            const mpInfo = formatearMetodoPagoDocumento(d, m.metodosActivos);
+            const refCorta = mpInfo.referencias ? ` · Ref:${mpInfo.referencias.slice(0, 22)}` : '';
+            return `
+              <div style="margin-bottom:3px;${d.isAnulada ? 'text-decoration:line-through;color:#555;' : ''}">
+                <div style="display:flex;justify-content:space-between;">
+                  <span>${escHtml(d.tipoDocumento)} ${escHtml(d.numeroFactura)}${d.isAnulada ? ' [ANUL]' : ''}</span>
+                  <span>Bs. ${fmtBs(d.totalBs)}</span>
+                </div>
+                <div style="font-size:9px;color:#333;word-break:break-word;">${escHtml(String(d.clienteNombre || '').slice(0, 24))} · ${escHtml(d.condicionPago)}</div>
+                <div style="font-size:9px;color:#111;word-break:break-word;">${escHtml(mpInfo.texto)}${escHtml(refCorta)}</div>
               </div>
-              <div style="font-size:9px;color:#333;">${escHtml(String(d.clienteNombre || '').slice(0, 24))} · ${escHtml(d.condicionPago)}</div>
-            </div>
-          `).join('')}
+            `;
+          }).join('')}
     `;
   }
 
@@ -325,24 +332,26 @@ export function imprimirReporteCajaCarta(data, opciones = {}) {
   let docsSection = '';
   if (m.nivel === 'DOCUMENTOS' || m.nivel === 'COMPLETO') {
     const docsRows = m.documentos.map((d) => {
-      const pagosStr = extraer(d.pagos).map((p) =>
-        `${etiquetaMetodo(p.metodoPago, m.metodosActivos)}: ${p.moneda === 'USD' ? `$${fmt2(p.monto)}` : `Bs. ${fmtBs(p.monto)}`}${p.referencia ? ` (Ref:${p.referencia})` : ''}`
-      ).join(' · ') || d.condicionPago;
+      const mpInfo = formatearMetodoPagoDocumento(d, m.metodosActivos);
       const dets = extraer(d.detalles);
       const detsRow = (m.nivel === 'COMPLETO' && dets.length > 0)
-        ? `<tr><td colspan="7" style="background:#f8fafc;font-size:10px;padding:4px 10px;color:#334155;">
+        ? `<tr><td colspan="8" style="background:#f8fafc;font-size:9.5px;padding:4px 8px;color:#334155;">
             <b>Detalle:</b> ${dets.map((it) => `${num(it.cantidad)}x ${escHtml(it.descripcion)} (Bs. ${fmtBs(it.totalBs)})`).join(' | ')}
           </td></tr>`
         : '';
       return `
         <tr style="${d.isAnulada ? 'background:#fef2f2;color:#991b1b;' : ''}">
-          <td>${escHtml(fmtFechaHora(d.fechaVenta))}</td>
-          <td>${escHtml(d.tipoDocumento)} ${escHtml(d.numeroFactura)}${d.numeroControl ? `<br/><small>Ctrl: ${escHtml(d.numeroControl)}</small>` : ''}</td>
+          <td style="white-space:nowrap;">${escHtml(fmtFechaHora(d.fechaVenta))}</td>
+          <td style="white-space:nowrap;">${escHtml(d.tipoDocumento)} ${escHtml(d.numeroFactura)}${d.numeroControl ? `<br/><small>Ctrl: ${escHtml(d.numeroControl)}</small>` : ''}</td>
           <td>${d.esDocumentoFiscal ? 'Fiscal' : 'No Fiscal'}${d.isAnulada ? ' <b>(ANULADA)</b>' : ''}</td>
-          <td>${escHtml(d.clienteNombre)}<br/><small>${escHtml(d.clienteRif)}</small></td>
+          <td style="word-break:break-word;">${escHtml(d.clienteNombre)}<br/><small>${escHtml(d.clienteRif)}</small></td>
           <td>${escHtml(d.usuario)}</td>
-          <td style="font-size:10px;">${escHtml(pagosStr)}</td>
-          <td style="text-align:right;"><b>Bs. ${fmtBs(d.totalBs)}</b><br/><small>$${fmt2(d.totalUSD)}</small></td>
+          <td style="white-space:nowrap;">${escHtml(d.condicionPago)}</td>
+          <td style="font-size:9.5px;word-break:break-word;overflow-wrap:anywhere;max-width:170px;">
+            ${escHtml(mpInfo.texto)}
+            ${mpInfo.referencias ? `<br/><small style="color:#475569;">Ref: ${escHtml(mpInfo.referencias)}</small>` : ''}
+          </td>
+          <td style="text-align:right;white-space:nowrap;"><b>Bs. ${fmtBs(d.totalBs)}</b><br/><small>$${fmt2(d.totalUSD)}</small></td>
         </tr>
         ${detsRow}
       `;
@@ -353,10 +362,10 @@ export function imprimirReporteCajaCarta(data, opciones = {}) {
       <table>
         <thead>
           <tr>
-            <th>Fecha</th><th>N° Doc</th><th>Tipo</th><th>Cliente</th><th>Cajero</th><th>Pagos / Ref.</th><th style="text-align:right;">Total</th>
+            <th>Fecha</th><th>N° Doc</th><th>Tipo</th><th>Cliente</th><th>Cajero</th><th>Condición</th><th>Método de Pago</th><th style="text-align:right;">Total</th>
           </tr>
         </thead>
-        <tbody>${docsRows || '<tr><td colspan="7">Sin documentos en el rango.</td></tr>'}</tbody>
+        <tbody>${docsRows || '<tr><td colspan="8">Sin documentos en el rango.</td></tr>'}</tbody>
       </table>
     `;
   }
@@ -520,21 +529,39 @@ export function descargarPdfReporteCaja(data, opciones = {}) {
     autoTable(doc, {
       startY: doc.lastAutoTable.finalY + 5,
       margin: { left: 10, right: 10 },
-      head: [['Fecha', 'Documento', 'Tipo', 'Cliente', 'Cajero', 'Condición', 'Total Bs.', 'USD']],
+      head: [['Fecha', 'Documento', 'Tipo', 'Cliente', 'Cajero', 'Condición', 'Método de Pago', 'Total Bs.', 'USD']],
       body: m.documentos.length > 0
-        ? m.documentos.map((d) => [
-            fmtFechaHora(d.fechaVenta),
-            `${d.tipoDocumento} ${d.numeroFactura}${d.isAnulada ? ' (ANUL)' : ''}`,
-            d.esDocumentoFiscal ? 'Fiscal' : 'No Fiscal',
-            `${d.clienteNombre} (${d.clienteRif})`,
-            d.usuario,
-            d.condicionPago,
-            fmtBs(d.totalBs),
-            `$${fmt2(d.totalUSD)}`
-          ])
-        : [['—', 'Sin documentos', '', '', '', '', '', '']],
-      styles: { fontSize: 7.5, cellPadding: 1.4 },
-      headStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42] }
+        ? m.documentos.map((d) => {
+            const mpInfo = formatearMetodoPagoDocumento(d, m.metodosActivos);
+            const metodoCelda = mpInfo.referencias
+              ? `${mpInfo.texto}\nRef: ${mpInfo.referencias}`
+              : mpInfo.texto;
+            return [
+              fmtFechaHora(d.fechaVenta),
+              `${d.tipoDocumento} ${d.numeroFactura}${d.isAnulada ? ' (ANUL)' : ''}`,
+              d.esDocumentoFiscal ? 'Fiscal' : 'No Fiscal',
+              `${d.clienteNombre} (${d.clienteRif})`,
+              d.usuario,
+              d.condicionPago,
+              metodoCelda,
+              fmtBs(d.totalBs),
+              `$${fmt2(d.totalUSD)}`
+            ];
+          })
+        : [['—', 'Sin documentos', '', '', '', '', '', '', '']],
+      styles: { fontSize: 7, cellPadding: 1.3, overflow: 'linebreak' },
+      headStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42] },
+      columnStyles: {
+        0: { cellWidth: 20 },
+        1: { cellWidth: 21 },
+        2: { cellWidth: 15 },
+        3: { cellWidth: 33 },
+        4: { cellWidth: 17 },
+        5: { cellWidth: 16 },
+        6: { cellWidth: 37 },
+        7: { cellWidth: 21, halign: 'right' },
+        8: { cellWidth: 15, halign: 'right' }
+      }
     });
   }
 
@@ -629,8 +656,9 @@ export function exportarCsvReporteCaja(data, opciones = {}) {
   }
 
   if (m.nivel === 'DOCUMENTOS' || m.nivel === 'COMPLETO') {
-    filas.push([], ['DOCUMENTOS'], ['Fecha', 'Tipo', 'Numero', 'Control', 'Fiscal', 'Anulada', 'Usuario', 'Cliente', 'RIF', 'Condicion', 'TotalBs', 'TotalUSD']);
+    filas.push([], ['DOCUMENTOS'], ['Fecha', 'Tipo', 'Numero', 'Control', 'Fiscal', 'Anulada', 'Usuario', 'Cliente', 'RIF', 'Condicion', 'MetodoPago', 'Referencias', 'TotalBs', 'TotalUSD']);
     m.documentos.forEach((d) => {
+      const mpInfo = formatearMetodoPagoDocumento(d, m.metodosActivos);
       filas.push([
         fmtFechaHora(d.fechaVenta),
         d.tipoDocumento,
@@ -642,6 +670,8 @@ export function exportarCsvReporteCaja(data, opciones = {}) {
         d.clienteNombre,
         d.clienteRif,
         d.condicionPago,
+        mpInfo.texto,
+        mpInfo.referencias,
         num(d.totalBs).toFixed(2),
         num(d.totalUSD).toFixed(2)
       ]);
