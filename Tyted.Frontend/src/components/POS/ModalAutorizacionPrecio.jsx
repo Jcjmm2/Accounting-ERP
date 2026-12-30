@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { num, round2, fmt2, fmtBs, calcularPvpLinea, baseDesdePvpUsd } from '../../Utils/posCore';
+import { num, round4, fmt2, fmtBs, calcularPvpLinea, baseDesdePvpUsd } from '../../Utils/posCore';
 
 export default function ModalAutorizacionPrecio({
   abierto,
@@ -106,14 +106,16 @@ export default function ModalAutorizacionPrecio({
       onConfirmar({
         nivel: Number(targetNivelFactura),
         supervisorUsername: supInfo?.supervisorUsername || (esSupervisor ? 'Supervisor' : null),
-        supervisorNombre: supInfo?.supervisorNombre || null
+        supervisorNombre: supInfo?.supervisorNombre || null,
+        autorizacionToken: supInfo?.autorizacionToken || null
       });
     } else {
       const nuevoNivel = opcionLinea === 'MANUAL' ? 'MANUAL' : Number(opcionLinea.replace('P', ''));
       onConfirmar({
         nivel: nuevoNivel,
-        precioBaseUsd: round2(baseResultante),
-        supervisorUsername: supInfo?.supervisorUsername || (esSupervisor && nuevoNivel !== 1 ? 'Supervisor' : null)
+        precioBaseUsd: round4(baseResultante),
+        supervisorUsername: supInfo?.supervisorUsername || (esSupervisor && nuevoNivel !== 1 ? 'Supervisor' : null),
+        autorizacionToken: supInfo?.autorizacionToken || null
       });
     }
   };

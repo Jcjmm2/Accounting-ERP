@@ -6,6 +6,7 @@ using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Tyted.API.Models.DTOs;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Configuration;
 using Tyted.API.Services;
 using Tyted.API.Services.ImprentaDigital;
 
@@ -25,6 +26,7 @@ namespace Tyted.API.Controllers
         private readonly LibroVentasService _libroVentas;
         private readonly ImprentaDigitalService? _imprentaService;
         private readonly ReporteCajaService _reporteCajaService;
+        private readonly IConfiguration? _config;
 
         public VentasController(
             VentaService ventaService,
@@ -33,7 +35,8 @@ namespace Tyted.API.Controllers
             EmpresaAccessService access,
             LibroVentasService? libroVentas = null,
             ImprentaDigitalService? imprentaService = null,
-            ReporteCajaService? reporteCajaService = null)
+            ReporteCajaService? reporteCajaService = null,
+            IConfiguration? config = null)
         {
             _ventaService = ventaService;
             _context = context;
@@ -42,6 +45,7 @@ namespace Tyted.API.Controllers
             _libroVentas = libroVentas ?? new LibroVentasService(context);
             _imprentaService = imprentaService;
             _reporteCajaService = reporteCajaService ?? new ReporteCajaService(context);
+            _config = config;
         }
         // --- GESTIÓN DE VENTAS ---
 
@@ -346,6 +350,14 @@ namespace Tyted.API.Controllers
                     .Sum(g => Math.Round(g.Sum(d => d.SubtotalLineaMonedaExt) * (g.Key / 100m), 2, MidpointRounding.AwayFromZero)),
                 2, MidpointRounding.AwayFromZero);
             venta.TotalMonedaExt = Math.Round(venta.SubtotalMonedaExt + venta.IvaMonedaExt, 2, MidpointRounding.AwayFromZero);
+
+            venta.ValidarPreciosPos = true;
+            var rolEfectivo = await _access.ObtenerRolEfectivoAsync(User, venta.EmpresaId);
+            venta.UsuarioEsSupervisorPos =
+                string.Equals(rolEfectivo, "AdminEmpresa", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEfectivo, "Administrador", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEfectivo, "AdministradorSistema", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rolEfectivo, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
 
             try
             {
@@ -1614,7 +1626,8 @@ namespace Tyted.API.Controllers
                     autorizado = true,
                     supervisorUsername = usuario.Username,
                     supervisorNombre = nombreMostrable,
-                    rol = rolGlobal
+                    rol = rolGlobal,
+                    autorizacionToken = AutorizacionPrecioPosHelper.GenerarToken(dto.EmpresaId, usuario.Username, _config)
                 });
             }
 
@@ -1644,7 +1657,8 @@ namespace Tyted.API.Controllers
                 autorizado = true,
                 supervisorUsername = usuario.Username,
                 supervisorNombre = nombreMostrable,
-                rol = rolEmp
+                rol = rolEmp,
+                autorizacionToken = AutorizacionPrecioPosHelper.GenerarToken(dto.EmpresaId, usuario.Username, _config)
             });
         }
 

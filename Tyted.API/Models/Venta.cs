@@ -303,6 +303,15 @@ namespace Tyted.API.Models
         public string? UsernameSupervisor { get; set; }
 
         [NotMapped]
+        public string? AutorizacionPrecioToken { get; set; }
+
+        [NotMapped]
+        public bool ValidarPreciosPos { get; set; } = false;
+
+        [NotMapped]
+        public bool UsuarioEsSupervisorPos { get; set; } = false;
+
+        [NotMapped]
         public decimal DiferencialCambiarioCompensacionBs { get; set; } = 0m;
     }
 

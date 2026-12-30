@@ -6,6 +6,7 @@ export const num = (v) => {
 };
 
 export const round2 = (v) => Math.round(num(v) * 100) / 100;
+export const round4 = (v) => Math.round(num(v) * 10000) / 10000;
 
 const fechaVenStr = (val) => {
   const d = val ? new Date(val) : new Date();
@@ -153,34 +154,69 @@ export const CATALOGO_UNECE_COMUN = [
  * Calcula totales por lote respetando multi-alícuota real (0%, 8%, 16%, 31%),
  * agrupando bases por alícuota para evitar errores de redondeo vs backend.
  */
+/**
+ * Calcula totales por lote y detalle línea a línea respetando multi-alícuota real
+ * (0%, 8%, 16%, 31%), agrupando bases por alícuota (regla SENIAT) y cuadrando
+ * el ajuste de centavos sobre la última línea gravada para que
+ * Sum(Total Línea) == Total a Pagar (0,00 diferencia) e idéntico a VentaService.cs.
+ */
 export const calcularTotalesLote = (items, categoriaDeFn, tasaVal) => {
-  const subExento = round2(
-    items.filter((l) => num(l.porcentajeIva) <= 0).reduce((a, l) => a + round2(l.precioMonedaBase * l.cantidad), 0)
-  );
-  const baseGrav = round2(
-    items.filter((l) => num(l.porcentajeIva) > 0).reduce((a, l) => a + round2(l.precioMonedaBase * l.cantidad), 0)
-  );
-  const subBase = round2(subExento + baseGrav);
-
-  const gruposBaseUsd = new Map();
-  const gruposBaseBs = new Map();
+  const tasa = num(tasaVal);
+  let subExentoExact = 0;
+  let baseGravExact = 0;
   let subtotalExentoBs = 0;
   let baseGravadaBs = 0;
+  const gruposBaseUsd = new Map();
+  const gruposBaseBs = new Map();
 
-  for (const l of items) {
+  const lineas = [];
+  let idxUltimaGravada = -1;
+
+  for (let i = 0; i < items.length; i += 1) {
+    const l = items[i];
+    const cant = num(l.cantidad);
+    const precioBase4 = round4(l.precioMonedaBase);
     const pct = round2(num(l.porcentajeIva));
-    const subLineaUsd = round2(num(l.precioMonedaBase) * num(l.cantidad));
-    const pUnitBs = round2(num(l.precioMonedaBase) * num(tasaVal));
-    const subLineaBs = round2(pUnitBs * num(l.cantidad));
+    const factorIva = pct > 0 ? pct / 100 : 0;
+
+    const subUsdExact = precioBase4 * cant;
+    const totUsdExact4 = round4(subUsdExact * (1 + factorIva));
+    const subUsd2 = round2(subUsdExact);
+    const ivaUsd2 = pct > 0 ? round2(subUsd2 * factorIva) : 0;
+
+    const pUnitBs = round2(precioBase4 * tasa);
+    const subBs = round2(pUnitBs * cant);
+    const ivaBs = pct > 0 ? round2(subBs * factorIva) : 0;
 
     if (pct <= 0) {
-      subtotalExentoBs = round2(subtotalExentoBs + subLineaBs);
+      subExentoExact += subUsdExact;
+      subtotalExentoBs = round2(subtotalExentoBs + subBs);
     } else {
-      baseGravadaBs = round2(baseGravadaBs + subLineaBs);
-      gruposBaseUsd.set(pct, round2((gruposBaseUsd.get(pct) || 0) + subLineaUsd));
-      gruposBaseBs.set(pct, round2((gruposBaseBs.get(pct) || 0) + subLineaBs));
+      idxUltimaGravada = i;
+      baseGravExact += subUsdExact;
+      baseGravadaBs = round2(baseGravadaBs + subBs);
+      gruposBaseUsd.set(pct, (gruposBaseUsd.get(pct) || 0) + subUsdExact);
+      gruposBaseBs.set(pct, round2((gruposBaseBs.get(pct) || 0) + subBs));
     }
+
+    lineas.push({
+      uid: l.uid ?? i,
+      precioBase4,
+      pUnitBs,
+      subUsdExact,
+      totUsdExact4,
+      subUsd: subUsd2,
+      ivaUsd: ivaUsd2,
+      totalLineaUsd: round2(subUsd2 + ivaUsd2),
+      subBs,
+      ivaBs,
+      totalLineaBs: round2(subBs + ivaBs)
+    });
   }
+
+  const subExento = round2(subExentoExact);
+  const baseGrav = round2(baseGravExact);
+  const subBase = round2(subExento + baseGrav);
 
   let ivaB = 0;
   for (const [pct, baseUsd] of gruposBaseUsd.entries()) {
@@ -194,9 +230,30 @@ export const calcularTotalesLote = (items, categoriaDeFn, tasaVal) => {
 
   const totBase = round2(subBase + ivaB);
   const subtotalExt = round2(subtotalExentoBs + baseGravadaBs);
+  const totExt = round2(subtotalExt + ivaExt);
+
+  // Reconciliación línea a línea contra los totales agrupados SENIAT (idéntica a VentaService.cs)
+  if (idxUltimaGravada >= 0) {
+    const sumIvaBsLineas = round2(lineas.reduce((s, ln) => s + ln.ivaBs, 0));
+    const ajusteIvaBs = round2(ivaExt - sumIvaBsLineas);
+    if (Math.abs(ajusteIvaBs) > 0.0001) {
+      const target = lineas[idxUltimaGravada];
+      target.ivaBs = round2(target.ivaBs + ajusteIvaBs);
+      target.totalLineaBs = round2(target.subBs + target.ivaBs);
+    }
+
+    const sumTotUsdLineas = round2(lineas.reduce((s, ln) => s + ln.totalLineaUsd, 0));
+    const ajusteTotUsd = round2(totBase - sumTotUsdLineas);
+    if (Math.abs(ajusteTotUsd) > 0.0001) {
+      const target = lineas[idxUltimaGravada];
+      target.ivaUsd = round2(target.ivaUsd + ajusteTotUsd);
+      target.totalLineaUsd = round2(target.subUsd + target.ivaUsd);
+    }
+  }
 
   return {
     items,
+    lineas,
     contieneTerceros: typeof categoriaDeFn === 'function' ? items.some((l) => categoriaDeFn(l) === 'honorario') : false,
     subtotalExento: subExento,
     baseGravada: baseGrav,
@@ -207,7 +264,7 @@ export const calcularTotalesLote = (items, categoriaDeFn, tasaVal) => {
     baseGravadaExt: baseGravadaBs,
     subtotalExt,
     ivaExt,
-    totalExt: round2(subtotalExt + ivaExt)
+    totalExt: totExt
   };
 };
 
@@ -626,9 +683,9 @@ export const construirRefacturacionDesdeNC = ({
 
 export const calcularPvpLinea = (precioBaseUsd, porcentajeIva, tasa) => {
   const pct = num(porcentajeIva);
-  const baseUsd = round2(num(precioBaseUsd));
-  const ivaUsd = pct > 0 ? round2(baseUsd * (pct / 100)) : 0;
-  const pvpUsd = round2(baseUsd + ivaUsd);
+  const baseUsd = round4(num(precioBaseUsd));
+  const pvpUsd = pct > 0 ? round2(baseUsd * (1 + pct / 100)) : round2(baseUsd);
+  const ivaUsd = round2(Math.max(0, pvpUsd - round2(baseUsd)));
   const baseBs = round2(baseUsd * num(tasa));
   const ivaBs = pct > 0 ? round2(baseBs * (pct / 100)) : 0;
   const pvpBs = round2(baseBs + ivaBs);
@@ -637,7 +694,7 @@ export const calcularPvpLinea = (precioBaseUsd, porcentajeIva, tasa) => {
 
 export const baseDesdePvpUsd = (pvpUsd, porcentajeIva) => {
   const pct = num(porcentajeIva);
-  return pct > 0 ? round2(num(pvpUsd) / (1 + pct / 100)) : round2(num(pvpUsd));
+  return pct > 0 ? round4(num(pvpUsd) / (1 + pct / 100)) : round4(num(pvpUsd));
 };
 
 const normalizarCodigoMetodoDoc = (cod) => {

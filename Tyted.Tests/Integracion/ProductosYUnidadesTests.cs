@@ -34,7 +34,7 @@ public class ProductosYUnidadesTests
     }
 
     [Fact]
-    public async Task PostProducto_Y_ActualizarPreciosMasivo_CreaUnidades_RedondeaUsdA2Decimales_YSincronizaBs()
+    public async Task PostProducto_Y_ActualizarPreciosMasivo_CreaUnidades_Preserva4DecimalesUsd_YSincronizaBs()
     {
         await using var context = CrearContexto();
         context.Empresa.Add(new Empresa { Id = 1, RazonSocial = "Clínica Test", RIF = "J-10000001-1", TipoPerfil = "ERP_CLINICA" });
@@ -92,8 +92,8 @@ public class ProductosYUnidadesTests
         Assert.Equal(2.50m, prod.CostoUnitarioBase);
 
         var unidad = await context.ProductosUnidad.SingleAsync(u => u.CodigoProd == "MED-001");
-        Assert.Equal(5.56m, unidad.PrecioMonedaBase);
-        Assert.Equal(278.00m, unidad.PrecioMonedaExt);
+        Assert.Equal(5.555m, unidad.PrecioMonedaBase);
+        Assert.Equal(277.75m, unidad.PrecioMonedaExt);
 
         var resMasivo = await ctrlAlmacen.ActualizarPreciosMasivo(new List<Tyted.API.Controllers.ActualizarPrecioDTO>
         {
@@ -102,8 +102,8 @@ public class ProductosYUnidadesTests
         Assert.IsType<OkObjectResult>(resMasivo);
 
         await context.Entry(unidad).ReloadAsync();
-        Assert.Equal(6.13m, unidad.PrecioMonedaBase);
-        Assert.Equal(306.50m, unidad.PrecioMonedaExt);
+        Assert.Equal(6.126m, unidad.PrecioMonedaBase);
+        Assert.Equal(306.30m, unidad.PrecioMonedaExt);
 
         var ctrlCaja = new ProductosController(context, access)
         {

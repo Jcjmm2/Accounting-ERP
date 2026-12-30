@@ -86,16 +86,16 @@ export function construirFilasReporteProductos(productos = [], configRaw = {}) {
       const costoBaseUsdRaw = round4(costoUnitProd * equiv);
       const costoBsRaw = round2(costoBaseUsdRaw * tasa);
 
-      const p1Base = round2(u.precioMonedaBase ?? u.precio1 ?? 0);
-      const p2Base = round2(u.precio2MonedaBase ?? u.precio2 ?? 0);
-      const p3Base = round2(u.precio3MonedaBase ?? u.precio3 ?? 0);
+      const p1Base = round4(u.precioMonedaBase ?? u.precio1 ?? 0);
+      const p2Base = round4(u.precio2MonedaBase ?? u.precio2 ?? 0);
+      const p3Base = round4(u.precio3MonedaBase ?? u.precio3 ?? 0);
 
       const calcPrecio = (base) => {
         if (cfg.mostrarConIva) {
           const pvp = calcularPvpLinea(base, pctIva, tasa);
           return { usd: pvp.pvpUsd, bs: pvp.pvpBs };
         }
-        return { usd: round2(base), bs: round2(round2(base) * tasa) };
+        return { usd: round2(base), bs: round2(base * tasa) };
       };
 
       const m1 = calcPrecio(p1Base);
