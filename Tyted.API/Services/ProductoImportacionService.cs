@@ -655,9 +655,9 @@ namespace Tyted.API.Services
                                 string.Equals(u.NombreUnidad?.Trim(), pres.UnidadNombre, StringComparison.OrdinalIgnoreCase)
                                 || (u.IdUnidad == uniObj.IdUnidad && Math.Abs(u.CantidadEquivalente - pres.Equivalencia) < 0.0001m));
 
-                            var p1 = Math.Round(pres.Precio1Usd, 2);
-                            var p2 = pres.Precio2Usd.HasValue ? Math.Round(pres.Precio2Usd.Value, 2) : (decimal?)null;
-                            var p3 = pres.Precio3Usd.HasValue ? Math.Round(pres.Precio3Usd.Value, 2) : (decimal?)null;
+                            var p1 = Math.Round(pres.Precio1Usd, 4, MidpointRounding.AwayFromZero);
+                            var p2 = pres.Precio2Usd.HasValue ? Math.Round(pres.Precio2Usd.Value, 4, MidpointRounding.AwayFromZero) : (decimal?)null;
+                            var p3 = pres.Precio3Usd.HasValue ? Math.Round(pres.Precio3Usd.Value, 4, MidpointRounding.AwayFromZero) : (decimal?)null;
                             var costoExt = Math.Round(cab.CostoBaseUsd * tasaVigente, 4);
 
                             if (puExist != null)
@@ -754,9 +754,9 @@ namespace Tyted.API.Services
             decimal costoExt,
             decimal tasaVigente)
         {
-            var p1 = Math.Round(pres.Precio1Usd, 2);
-            var p2 = pres.Precio2Usd.HasValue ? Math.Round(pres.Precio2Usd.Value, 2) : (decimal?)null;
-            var p3 = pres.Precio3Usd.HasValue ? Math.Round(pres.Precio3Usd.Value, 2) : (decimal?)null;
+            var p1 = Math.Round(pres.Precio1Usd, 4, MidpointRounding.AwayFromZero);
+            var p2 = pres.Precio2Usd.HasValue ? Math.Round(pres.Precio2Usd.Value, 4, MidpointRounding.AwayFromZero) : (decimal?)null;
+            var p3 = pres.Precio3Usd.HasValue ? Math.Round(pres.Precio3Usd.Value, 4, MidpointRounding.AwayFromZero) : (decimal?)null;
 
             return new ProductosUnidad
             {
@@ -782,7 +782,7 @@ namespace Tyted.API.Services
             var baseVal = preciosIncluyenIva && pctIva > 0m
                 ? precio / (1m + pctIva / 100m)
                 : precio;
-            return Math.Round(baseVal, 2, MidpointRounding.AwayFromZero);
+            return Math.Round(baseVal, 4, MidpointRounding.AwayFromZero);
         }
 
         private static ImportarProductoErrorDto CrearError(

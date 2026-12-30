@@ -416,10 +416,10 @@ namespace Tyted.API.Controllers
 
                     if (unidad != null)
                     {
-                        // A. Actualización de Precios en Dólares (Moneda Base @ 2 decimales)
-                        unidad.PrecioMonedaBase = Math.Round(item.Precio1, 2);
-                        unidad.Precio2MonedaBase = Math.Round(item.Precio2, 2);
-                        unidad.Precio3MonedaBase = Math.Round(item.Precio3, 2);
+                        // A. Actualización de Precios en Dólares (Moneda Base @ 4 decimales internos)
+                        unidad.PrecioMonedaBase = Math.Round(item.Precio1, 4, MidpointRounding.AwayFromZero);
+                        unidad.Precio2MonedaBase = Math.Round(item.Precio2, 4, MidpointRounding.AwayFromZero);
+                        unidad.Precio3MonedaBase = Math.Round(item.Precio3, 4, MidpointRounding.AwayFromZero);
 
                         // B. Sincronización con Bolívares (Moneda Extranjera @ 2 decimales)
                         unidad.PrecioMonedaExt = Math.Round((unidad.PrecioMonedaBase ?? 0m) * valorTasa, 2);
@@ -757,9 +757,9 @@ namespace Tyted.API.Controllers
                 if (uDto.IdUnidad <= 0)
                     return $"Error: La unidad '{uDto.NombreUnidad}' no tiene un tipo de unidad (IdUnidad) válido seleccionado.";
 
-                var p1 = Math.Round(uDto.Precio1, 2);
-                var p2 = uDto.Precio2.HasValue ? Math.Round(uDto.Precio2.Value, 2) : (decimal?)null;
-                var p3 = uDto.Precio3.HasValue ? Math.Round(uDto.Precio3.Value, 2) : (decimal?)null;
+                var p1 = Math.Round(uDto.Precio1, 4, MidpointRounding.AwayFromZero);
+                var p2 = uDto.Precio2.HasValue ? Math.Round(uDto.Precio2.Value, 4, MidpointRounding.AwayFromZero) : (decimal?)null;
+                var p3 = uDto.Precio3.HasValue ? Math.Round(uDto.Precio3.Value, 4, MidpointRounding.AwayFromZero) : (decimal?)null;
                 var costoExt = Math.Round(producto.CostoUnitarioBase * tasaActual, 4);
                 var codigoBarrasUnidad = string.IsNullOrWhiteSpace(uDto.CodigoBarras) ? null : uDto.CodigoBarras.Trim();
 

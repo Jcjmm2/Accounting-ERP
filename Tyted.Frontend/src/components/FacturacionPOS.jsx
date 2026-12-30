@@ -15,6 +15,7 @@ import {
 import {
   num,
   round2,
+  round4,
   esFechaAnteriorAVen,
   fmt2,
   fmtBs,
@@ -586,8 +587,9 @@ export default function FacturacionPOS() {
 
   const aplicarNivelFactura = (nivel, supInfo = null) => {
     const supUser = nivel === 1 ? null : (supInfo?.supervisorUsername || (esSupervisor ? (user?.username || 'Supervisor') : 'Supervisor'));
+    const supToken = nivel === 1 ? null : (supInfo?.autorizacionToken || null);
     setNivelPrecioFactura(nivel);
-    setAutorizacionFactura(nivel === 1 ? null : { supervisorUsername: supUser, nivel });
+    setAutorizacionFactura(nivel === 1 ? null : { supervisorUsername: supUser, nivel, autorizacionToken: supToken });
     setCarrito((prev) => prev.map((l) => {
       const resNiv = resolverPrecioPorNivel(l, nivel);
       return {
@@ -595,7 +597,8 @@ export default function FacturacionPOS() {
         precioMonedaBase: resNiv.precioBase,
         nivelPrecio: resNiv.nivelAplicado,
         sinPrecioEnNivel: resNiv.sinPrecioEnNivel,
-        autorizadoPor: resNiv.nivelAplicado > 1 ? supUser : null
+        autorizadoPor: resNiv.nivelAplicado > 1 ? supUser : null,
+        autorizacionToken: resNiv.nivelAplicado > 1 ? supToken : null
       };
     }));
   };
@@ -1068,16 +1071,21 @@ export default function FacturacionPOS() {
       usarTasaHistoricaOrigen: Boolean(notaCreditoReemplazo && usarTasaHistoricaOrigen),
       usernameSupervisor: (notaCreditoReemplazo && usarTasaHistoricaOrigen && usernameSupTasa.trim()) ? usernameSupTasa.trim() : null,
       claveSupervisor: (notaCreditoReemplazo && usarTasaHistoricaOrigen && claveSupTasa) ? claveSupTasa : null,
+      autorizacionPrecioToken: autorizacionFactura?.autorizacionToken
+        || carrito.find((l) => l.autorizacionToken)?.autorizacionToken
+        || null,
       aplicacionesAnticipo: sinInicialCashea ? [] : apps,
       pagos: sinInicialCashea ? [] : asignados,
-      detalles: carrito.map((l) => {
-        const precioBase = round2(l.precioMonedaBase);
-        const subBase = round2(precioBase * num(l.cantidad));
+      detalles: carrito.map((l, idx) => {
+        const lc = loteCalculado.lineas?.[idx];
+        const precioBase = lc ? lc.precioBase4 : round4(l.precioMonedaBase);
+        const subBase = lc ? lc.subUsd : round2(precioBase * num(l.cantidad));
         const pct = num(l.porcentajeIva);
-        const ivaBaseL = round2(subBase * (pct / 100));
-        const pUnitBs = round2(precioBase * tasaVal);
-        const subBs = round2(pUnitBs * num(l.cantidad));
-        const ivaBs = pct > 0 ? round2(subBs * (pct / 100)) : 0;
+        const totBaseL = lc ? lc.totalLineaUsd : round2(subBase * (1 + pct / 100));
+        const pUnitBs = lc ? lc.pUnitBs : round2(precioBase * tasaVal);
+        const subBs = lc ? lc.subBs : round2(pUnitBs * num(l.cantidad));
+        const ivaBs = lc ? lc.ivaBs : (pct > 0 ? round2(subBs * (pct / 100)) : 0);
+        const totBsL = lc ? lc.totalLineaBs : round2(subBs + ivaBs);
         return {
           codigoProd: l.codigoProd,
           idProductoUnidad: l.idProductoUnidad,
@@ -1086,11 +1094,11 @@ export default function FacturacionPOS() {
           precioUnitarioMonedaBase: precioBase,
           subtotalLineaMonedaBase: subBase,
           tasaIVA: pct,
-          totalLineaMonedaBase: round2(subBase + ivaBaseL),
+          totalLineaMonedaBase: totBaseL,
           precioUnitarioMonedaExt: pUnitBs,
           subtotalLineaMonedaExt: subBs,
           ivaLineaMonedaExt: ivaBs,
-          totalLineaMonedaExt: round2(subBs + ivaBs),
+          totalLineaMonedaExt: totBsL,
           conceptoOperacionalId: l.conceptoOperacionalId ?? null,
           esCuentaDeTerceros: false,
           naturalezaItem: l.naturalezaItem || 'PRODUCTO',
@@ -1191,20 +1199,22 @@ export default function FacturacionPOS() {
           }
           setModalPostDigital(ventaCreada);
         } else if (esNoFiscalVenta) {
-          const itemsSnapshot = carrito.map((l) => {
-            const pBase = round2(l.precioMonedaBase);
+          const itemsSnapshot = carrito.map((l, idx) => {
+            const lc = loteCalculado.lineas?.[idx];
+            const pBase = lc ? lc.precioBase4 : round4(l.precioMonedaBase);
             const cant = num(l.cantidad);
-            const pUnitBs = round2(pBase * tasaVal);
-            const subBs = round2(pUnitBs * cant);
+            const pUnitBs = lc ? lc.pUnitBs : round2(pBase * tasaVal);
+            const subBs = lc ? lc.subBs : round2(pUnitBs * cant);
             const pct = num(l.porcentajeIva);
-            const ivaBs = pct > 0 ? round2(subBs * (pct / 100)) : 0;
+            const ivaBs = lc ? lc.ivaBs : (pct > 0 ? round2(subBs * (pct / 100)) : 0);
+            const totBs = lc ? lc.totalLineaBs : round2(subBs + ivaBs);
             return {
               ...l,
               precioUnitarioMonedaBase: pBase,
               precioUnitarioMonedaExt: pUnitBs,
               subtotalLineaMonedaExt: subBs,
               ivaLineaMonedaExt: ivaBs,
-              totalLineaMonedaExt: round2(subBs + ivaBs)
+              totalLineaMonedaExt: totBs
             };
           });
           const vueltoBs = hayPagoVES
@@ -1692,10 +1702,11 @@ export default function FacturacionPOS() {
                 <tbody>
                   {carrito.length === 0 ? (
                     <tr><td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: C.dim }}>Carrito vacío. Pulse F2 para buscar ítems o F4 para consultar precios.</td></tr>
-                  ) : carrito.map((l) => {
+                  ) : carrito.map((l, idx) => {
                     const pvpU = calcularPvpLinea(l.precioMonedaBase, l.porcentajeIva, tasaEfectiva);
-                    const totalLineaUsd = round2(pvpU.pvpUsd * num(l.cantidad));
-                    const totalLineaBs = round2(pvpU.pvpBs * num(l.cantidad));
+                    const lineaCalc = loteCalculado.lineas?.[idx];
+                    const totalLineaUsd = lineaCalc ? lineaCalc.totalLineaUsd : round2(pvpU.pvpUsd * num(l.cantidad));
+                    const totalLineaBs = lineaCalc ? lineaCalc.totalLineaBs : round2(pvpU.pvpBs * num(l.cantidad));
                     const totalProdBase = qtyBaseEnCarrito(l.codigoProd);
                     const excedeStock = Boolean(l.controlaInventario) && totalProdBase > num(l.stockActual) + 0.0001;
                     const etiquetaNiv = l.nivelPrecio === 'MANUAL' ? 'Manual' : `P${l.nivelPrecio || 1}`;
@@ -2572,7 +2583,8 @@ export default function FacturacionPOS() {
                     precioMonedaBase: res.precioBaseUsd,
                     nivelPrecio: res.nivel,
                     sinPrecioEnNivel: false,
-                    autorizadoPor: res.supervisorUsername || null
+                    autorizadoPor: res.supervisorUsername || null,
+                    autorizacionToken: res.autorizacionToken || null
                   }
                 : x
             )));

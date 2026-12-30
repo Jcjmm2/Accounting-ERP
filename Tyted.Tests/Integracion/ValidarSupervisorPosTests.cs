@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Tyted.API.Controllers;
 using Tyted.API.Data;
+using Tyted.API.Helpers;
 using Tyted.API.Models;
 using Tyted.API.Services;
 
@@ -151,5 +152,145 @@ public class ValidarSupervisorPosTests
         });
         var obj = Assert.IsType<ObjectResult>(res);
         Assert.Equal(403, obj.StatusCode);
+    }
+
+    [Fact]
+    public async Task RegistrarVentaPos_FuerzaIvaDesdeBd_YExigeTokenSupervisorParaP2OManual()
+    {
+        var (ctx, ctrl) = await PrepararControladorAsync();
+        await using var _ = ctx;
+
+        var hoy = DateHelper.GetVenezuelaTime();
+        var inicioMes = new DateTime(hoy.Year, hoy.Month, 1);
+
+        ctx.PeriodosContables.Add(new PeriodoContable
+        {
+            EmpresaId = 95,
+            Anio = hoy.Year,
+            Mes = hoy.Month,
+            TipoPeriodo = "Mensual",
+            Nombre = $"{hoy:yyyy-MM}",
+            FechaInicio = inicioMes,
+            FechaFin = inicioMes.AddMonths(1).AddTicks(-1),
+            Estado = "Abierto",
+            Cerrado = false
+        });
+        ctx.CuentasContables.AddRange(
+            new CuentaContable { Id = 1, EmpresaId = 95, CodigoCuenta = "1.1.1.1.01", NombreCuenta = "Caja", TipoCuenta = "Activo", Naturaleza = "D", EsMovimiento = true, Nivel = 5, Activa = true },
+            new CuentaContable { Id = 2, EmpresaId = 95, CodigoCuenta = "1.1.3.01", NombreCuenta = "CxC", TipoCuenta = "Activo", Naturaleza = "D", EsMovimiento = true, Nivel = 4, Activa = true },
+            new CuentaContable { Id = 3, EmpresaId = 95, CodigoCuenta = "1.1.5.01", NombreCuenta = "IVA Debito", TipoCuenta = "Pasivo", Naturaleza = "C", EsMovimiento = true, Nivel = 4, Activa = true },
+            new CuentaContable { Id = 4, EmpresaId = 95, CodigoCuenta = "4.1.1", NombreCuenta = "Ventas", TipoCuenta = "Ingreso", Naturaleza = "C", EsMovimiento = true, Nivel = 3, Activa = true }
+        );
+        ctx.ConceptosOperacionales.AddRange(
+            new ConceptoOperacional { Id = 1, EmpresaId = 95, NombreConcepto = "Ventas", TipoOperacion = "VENTA", CuentaContable = "4.1.1", CuentaContableId = 4 },
+            new ConceptoOperacional { Id = 2, EmpresaId = 95, NombreConcepto = "CAJA_PRINCIPAL", TipoOperacion = "SISTEMA", CuentaContable = "1.1.1.1.01", CuentaContableId = 1 },
+            new ConceptoOperacional { Id = 3, EmpresaId = 95, NombreConcepto = "CXC_CLIENTES", TipoOperacion = "SISTEMA", CuentaContable = "1.1.3.01", CuentaContableId = 2 },
+            new ConceptoOperacional { Id = 4, EmpresaId = 95, NombreConcepto = "IVA_DEBITO", TipoOperacion = "SISTEMA", CuentaContable = "1.1.5.01", CuentaContableId = 3 }
+        );
+        ctx.TasasIVA.Add(new TasaIVA { IdTasaIVA = 2, Nombre = "General 16%", Porcentaje = 16m });
+        ctx.UnidadesMedida.Add(new UnidadMedida { IdUnidad = 1, NombreUnidad = "UNIDAD", CodigoUnece = "NIU" });
+        ctx.Categorias.Add(new Categoria { IdCategoria = 1, EmpresaId = 95, Nombre = "BEBIDAS" });
+        ctx.Productos.Add(new Producto
+        {
+            CodigoProd = "ZULIA01",
+            EmpresaId = 95,
+            Descripcion = "CERVEZA ZULIA 295ML",
+            IdCategoria = 1,
+            IdTasaIVA = 2,
+            StockActual = 100m,
+            ControlaInventario = true,
+            NaturalezaItem = "PRODUCTO",
+            ConceptoOperacionalId = 1
+        });
+        ctx.ProductosUnidad.Add(new ProductosUnidad
+        {
+            IdProductoUnidad = 701,
+            CodigoProd = "ZULIA01",
+            IdUnidad = 1,
+            NombreUnidad = "UNIDAD",
+            CantidadEquivalente = 1m,
+            PrecioMonedaBase = 0.8621m, // 10 x 0.8621 x 1.16 = $10.00 exactos
+            Precio2MonedaBase = 0.7500m
+        });
+        ctx.Clientes.Add(new Cliente { Id = 50, EmpresaId = 95, Nombre = "CLIENT TEST", Rif = "V12345678", TipoIdentificacion = "CI" });
+        ctx.CajaSesiones.Add(new CajaSesion { Id = 10, EmpresaId = 95, Usuario = "cajero1", IsAbierta = true, CuentaContableId = 1, FechaApertura = hoy });
+        await ctx.SaveChangesAsync();
+
+        // 1. Cajero intenta enviar P2 sin token de supervisor -> rechazado
+        var rechazo = await ctrl.RegistrarVenta(new Venta
+        {
+            EmpresaId = 95,
+            ClienteId = 50,
+            TasaDeCambio = 950.6466m,
+            FormatoEmision = "FORMA_LIBRE",
+            NumeroControl = "00-000001",
+            MetodoPago = "EFECTIVO_USD",
+            Pagos = new List<VentaPago> { new() { MetodoPago = "EFECTIVO_USD", MontoMonedaBase = 8.70m, MontoMonedaExt = 8270.63m } },
+            Detalles = new List<VentaDetalle>
+            {
+                new() { CodigoProd = "ZULIA01", IdProductoUnidad = 701, Cantidad = 10m, PrecioUnitarioMonedaBase = 0.7500m, TasaIVA = 16m, NivelPrecio = "P2" }
+            }
+        });
+        var badReq = Assert.IsType<BadRequestObjectResult>(rechazo);
+        Assert.Contains("Autorización requerida", badReq.Value?.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        // 2. Cajero valida supervisor y obtiene autorizacionToken HMAC
+        var authRes = await ctrl.ValidarSupervisor(new ValidarSupervisorPosDto
+        {
+            EmpresaId = 95,
+            Username = "admin.pos",
+            Clave = "Sup12345!",
+            Motivo = "P2 autorizado"
+        });
+        var authOk = Assert.IsType<OkObjectResult>(authRes);
+        var jsonAuth = System.Text.Json.JsonSerializer.Serialize(authOk.Value);
+        using var docAuth = System.Text.Json.JsonDocument.Parse(jsonAuth);
+        var token = docAuth.RootElement.GetProperty("autorizacionToken").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(token));
+
+        // 3. Cajero envía P1 (0.8621m) e intenta alterar TasaIVA a 0% -> servidor fuerza 16% de BD y suma $10.00 exactos
+        var okRes = await ctrl.RegistrarVenta(new Venta
+        {
+            EmpresaId = 95,
+            ClienteId = 50,
+            TasaDeCambio = 950.6466m,
+            FormatoEmision = "FORMA_LIBRE",
+            NumeroControl = "00-000001",
+            MetodoPago = "EFECTIVO_USD",
+            AutorizacionPrecioToken = token,
+            Pagos = new List<VentaPago> { new() { MetodoPago = "EFECTIVO_USD", MontoMonedaBase = 10.00m, MontoMonedaExt = 9506.48m } },
+            Detalles = new List<VentaDetalle>
+            {
+                new() { CodigoProd = "ZULIA01", IdProductoUnidad = 701, Cantidad = 10m, PrecioUnitarioMonedaBase = 0.8621m, TasaIVA = 0m, NivelPrecio = "P1" }
+            }
+        });
+        var okVenta = Assert.IsType<OkObjectResult>(okRes);
+        var guardada = Assert.IsType<Venta>(okVenta.Value);
+        Assert.Equal(10.00m, guardada.TotalMonedaBase);
+        var det = Assert.Single(guardada.Detalles);
+        Assert.Equal(16m, det.TasaIVA); // Forzado desde TasasIVA en BD
+        Assert.Equal(0.8621m, det.PrecioUnitarioMonedaBase); // 4 decimales intactos
+
+        // 4. Cajero con token HMAC válido emite venta P2 (0.7500m) -> servidor sella AutorizadoPorPrecio = admin.pos
+        var okP2Res = await ctrl.RegistrarVenta(new Venta
+        {
+            EmpresaId = 95,
+            ClienteId = 50,
+            TasaDeCambio = 950.6466m,
+            FormatoEmision = "FORMA_LIBRE",
+            NumeroControl = "00-000002",
+            MetodoPago = "EFECTIVO_USD",
+            AutorizacionPrecioToken = token,
+            Pagos = new List<VentaPago> { new() { MetodoPago = "EFECTIVO_USD", MontoMonedaBase = 8.70m, MontoMonedaExt = 8270.63m } },
+            Detalles = new List<VentaDetalle>
+            {
+                new() { CodigoProd = "ZULIA01", IdProductoUnidad = 701, Cantidad = 10m, PrecioUnitarioMonedaBase = 0.7500m, TasaIVA = 16m, NivelPrecio = "P2", AutorizadoPorPrecio = "spoofed_user" }
+            }
+        });
+        var okP2 = Assert.IsType<OkObjectResult>(okP2Res);
+        var guardadaP2 = Assert.IsType<Venta>(okP2.Value);
+        var detP2 = Assert.Single(guardadaP2.Detalles);
+        Assert.Equal("P2", detP2.NivelPrecio);
+        Assert.Equal("admin.pos", detP2.AutorizadoPorPrecio); // Verifica supervisor real del token, no spoofing
     }
 }

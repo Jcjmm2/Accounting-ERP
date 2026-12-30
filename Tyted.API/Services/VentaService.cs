@@ -1,6 +1,7 @@
 using Tyted.API.Data;
 using Tyted.API.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Tyted.API.Helpers;
 using Tyted.API.Models.DTOs;
 using Tyted.API.Services.ImprentaDigital;
@@ -14,19 +15,22 @@ namespace Tyted.API.Services
         private readonly MotorAsientosAutomaticos _motor;
         private readonly BancosService? _bancos;
         private readonly ImprentaDigitalService? _imprentaService;
+        private readonly IConfiguration? _config;
 
         public VentaService(
             TytedContext context,
             CorrelativoService correlativoService,
             MotorAsientosAutomaticos motor,
             BancosService? bancos = null,
-            ImprentaDigitalService? imprentaService = null)
+            ImprentaDigitalService? imprentaService = null,
+            IConfiguration? config = null)
         {
             _context = context;
             _correlativoService = correlativoService;
             _motor = motor;
             _bancos = bancos;
             _imprentaService = imprentaService;
+            _config = config;
         }
 
         public Task<Cliente> ObtenerOAsegurarClienteEventualAsync(int empresaId, CancellationToken ct = default)
@@ -48,8 +52,12 @@ namespace Tyted.API.Services
                     .AsNoTracking()
                     .FirstOrDefaultAsync(e => e.Id == venta.EmpresaId);
                 var esEmpresaClinica = string.Equals(empresa?.TipoPerfil?.Trim(), "ERP_CLINICA", StringComparison.OrdinalIgnoreCase);
-                var permitirSinStock = (empresa?.PermitirFacturarSinStock ?? false)
-                    && string.Equals(empresa?.TipoPerfil?.Trim(), "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase);
+                var esEmpresaComercial = string.Equals(empresa?.TipoPerfil?.Trim(), "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase);
+                var permitirSinStock = (empresa?.PermitirFacturarSinStock ?? false) && esEmpresaComercial;
+
+                string? supervisorTokenVerificado = null;
+                var tokenPrecioValido = esEmpresaComercial && venta.ValidarPreciosPos
+                    && AutorizacionPrecioPosHelper.ValidarToken(venta.AutorizacionPrecioToken, venta.EmpresaId, out supervisorTokenVerificado, _config);
 
                 var formatoInicial = !string.IsNullOrWhiteSpace(venta.FormatoEmision)
                     ? venta.FormatoEmision.Trim().ToUpperInvariant()
@@ -290,10 +298,28 @@ namespace Tyted.API.Services
                     }
 
                     // 7. CÁLCULOS FINANCIEROS DE LA LÍNEA (Basados en la cantidad facturada y alícuota real 0/8/16/31%)
-                    var pctIvaReal = detalle.TasaIVA > 0m
-                        ? detalle.TasaIVA
-                        : (tasasIvaPorcentaje.TryGetValue(producto.IdTasaIVA, out var pctProd) ? pctProd : 0m);
+                    var pctIvaFicha = tasasIvaPorcentaje.TryGetValue(producto.IdTasaIVA, out var pctProd) ? pctProd : 0m;
+                    var pctIvaReal = esEmpresaComercial
+                        ? pctIvaFicha
+                        : (detalle.TasaIVA > 0m ? detalle.TasaIVA : pctIvaFicha);
                     detalle.TasaIVA = pctIvaReal;
+
+                    detalle.PrecioUnitarioMonedaBase = Math.Round(detalle.PrecioUnitarioMonedaBase, 4, MidpointRounding.AwayFromZero);
+
+                    if (esEmpresaComercial && venta.ValidarPreciosPos)
+                    {
+                        var (nivelValidado, autorizadorValidado) = ValidarPrecioYAutorizacionComercial(
+                            producto.Descripcion,
+                            unidad,
+                            detalle.PrecioUnitarioMonedaBase,
+                            detalle.NivelPrecio,
+                            venta.UsuarioEsSupervisorPos,
+                            venta.Usuario,
+                            tokenPrecioValido,
+                            supervisorTokenVerificado);
+                        detalle.NivelPrecio = nivelValidado;
+                        detalle.AutorizadoPorPrecio = autorizadorValidado;
+                    }
 
                     detalle.PrecioUnitarioMonedaExt = Math.Round(detalle.PrecioUnitarioMonedaBase * venta.TasaDeCambio, 2, MidpointRounding.AwayFromZero);
                     detalle.SubtotalLineaMonedaBase = detalle.Cantidad * detalle.PrecioUnitarioMonedaBase;
@@ -337,13 +363,16 @@ namespace Tyted.API.Services
                     if (detalle.NaturalezaItem == "COMIDA" && detalle.CostoUnitarioMonedaBase == 0m)
                         detalle.CostoUnitarioMonedaBase = producto.CostoServicioBase;
 
-                    detalle.AutorizadoPorPrecio = string.IsNullOrWhiteSpace(detalle.AutorizadoPorPrecio)
-                        ? null
-                        : detalle.AutorizadoPorPrecio.Trim();
-                    detalle.NivelPrecio = EstadisticasService.ResolverNivelPrecio(
-                        detalle.NivelPrecio,
-                        detalle.PrecioUnitarioMonedaBase,
-                        unidad);
+                    if (!(esEmpresaComercial && venta.ValidarPreciosPos))
+                    {
+                        detalle.AutorizadoPorPrecio = string.IsNullOrWhiteSpace(detalle.AutorizadoPorPrecio)
+                            ? null
+                            : detalle.AutorizadoPorPrecio.Trim();
+                        detalle.NivelPrecio = EstadisticasService.ResolverNivelPrecio(
+                            detalle.NivelPrecio,
+                            detalle.PrecioUnitarioMonedaBase,
+                            unidad);
+                    }
                 }
 
                 // Candado de Accesoriedad Fiscal (Art. 18 num. 3 y Art. 19 num. 5 LIVA):
@@ -3953,12 +3982,12 @@ namespace Tyted.API.Services
             var tasasIva = await _context.TasasIVA.AsNoTracking().ToDictionaryAsync(t => t.IdTasaIVA, t => t.Porcentaje);
 
             var itemsAgente = new List<PrevalidacionFiscalItemDto>();
-            decimal subtotalBaseUsd = 0m;
+            decimal subtotalBaseUsdExact = 0m;
             decimal subtotalBaseBs = 0m;
-            decimal ivaBs = 0m;
+            var gruposIvaBs = new Dictionary<decimal, decimal>();
 
-            var permitirSinStock = empresa.PermitirFacturarSinStock
-                && string.Equals(empresa.TipoPerfil?.Trim(), "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase);
+            var esComercialPreval = string.Equals(empresa.TipoPerfil?.Trim(), "ERP_COMERCIAL", StringComparison.OrdinalIgnoreCase);
+            var permitirSinStock = empresa.PermitirFacturarSinStock && esComercialPreval;
 
             foreach (var d in venta.Detalles)
             {
@@ -3974,18 +4003,20 @@ namespace Tyted.API.Services
                 if (!permitirSinStock && prod.ControlaInventario && prod.StockActual < cantReal)
                     throw new InvalidOperationException($"Stock insuficiente para {prod.Descripcion}. Disponible: {prod.StockActual} (Requerido: {cantReal}).");
 
-                var pctIva = d.TasaIVA > 0m
-                    ? d.TasaIVA
-                    : (tasasIva.TryGetValue(prod.IdTasaIVA, out var pctProd) ? pctProd : 0m);
+                var pctIvaFicha = tasasIva.TryGetValue(prod.IdTasaIVA, out var pctProd) ? pctProd : 0m;
+                var pctIva = esComercialPreval ? pctIvaFicha : (d.TasaIVA > 0m ? d.TasaIVA : pctIvaFicha);
 
-                var pUnitUsd = d.PrecioUnitarioMonedaBase;
+                var pUnitUsd = Math.Round(d.PrecioUnitarioMonedaBase, 4, MidpointRounding.AwayFromZero);
                 var pUnitSinIvaBs = Math.Round(pUnitUsd * tasaBcv, 2, MidpointRounding.AwayFromZero);
                 var subLineaBs = Math.Round(pUnitSinIvaBs * d.Cantidad, 2, MidpointRounding.AwayFromZero);
-                var ivaLineaBs = pctIva > 0m ? Math.Round(subLineaBs * (pctIva / 100m), 2, MidpointRounding.AwayFromZero) : 0m;
 
-                subtotalBaseUsd += Math.Round(pUnitUsd * d.Cantidad, 2, MidpointRounding.AwayFromZero);
+                subtotalBaseUsdExact += pUnitUsd * d.Cantidad;
                 subtotalBaseBs += subLineaBs;
-                ivaBs += ivaLineaBs;
+                if (pctIva > 0m)
+                {
+                    var keyPct = Math.Round(pctIva, 2);
+                    gruposIvaBs[keyPct] = (gruposIvaBs.TryGetValue(keyPct, out var acum) ? acum : 0m) + subLineaBs;
+                }
 
                 var desc = !string.IsNullOrWhiteSpace(prod.DescripcionCorta)
                     ? prod.DescripcionCorta.Trim()
@@ -4001,8 +4032,11 @@ namespace Tyted.API.Services
                 });
             }
 
+            var subtotalBaseUsd = Math.Round(subtotalBaseUsdExact, 2, MidpointRounding.AwayFromZero);
             subtotalBaseBs = Math.Round(subtotalBaseBs, 2, MidpointRounding.AwayFromZero);
-            ivaBs = Math.Round(ivaBs, 2, MidpointRounding.AwayFromZero);
+            decimal ivaBs = Math.Round(
+                gruposIvaBs.Sum(g => Math.Round(g.Value * (g.Key / 100m), 2, MidpointRounding.AwayFromZero)),
+                2, MidpointRounding.AwayFromZero);
             var totalConIvaBs = Math.Round(subtotalBaseBs + ivaBs, 2, MidpointRounding.AwayFromZero);
             var totalConIvaUsd = Math.Round(totalConIvaBs / (tasaBcv > 0m ? tasaBcv : 1m), 2, MidpointRounding.AwayFromZero);
 
@@ -4236,6 +4270,58 @@ namespace Tyted.API.Services
             if (metodo.Contains("CHEQUE")) return "02";
             return "01";
         }
-        
+
+        private static (string nivelValidado, string? autorizador) ValidarPrecioYAutorizacionComercial(
+            string descripcionProducto,
+            ProductosUnidad unidad,
+            decimal precioEnviado,
+            string? nivelSolicitado,
+            bool usuarioEsSupervisorPos,
+            string? usuarioActual,
+            bool tokenValido,
+            string? supervisorToken)
+        {
+            if (precioEnviado <= 0m)
+                throw new InvalidOperationException($"El precio unitario de '{descripcionProducto}' debe ser mayor a 0.");
+
+            var p1Raw = Math.Round(unidad.PrecioMonedaBase ?? 0m, 4, MidpointRounding.AwayFromZero);
+            var p2 = Math.Round(unidad.Precio2MonedaBase ?? 0m, 4, MidpointRounding.AwayFromZero);
+            var p3 = Math.Round(unidad.Precio3MonedaBase ?? 0m, 4, MidpointRounding.AwayFromZero);
+            var p1Def = p1Raw > 0m ? p1Raw : (p2 > 0m ? p2 : p3);
+
+            var nivRaw = (nivelSolicitado ?? string.Empty).Trim().ToUpperInvariant();
+            if (Math.Abs(precioEnviado - p1Def) <= 0.005m && nivRaw != "MANUAL")
+            {
+                var nivOk = nivRaw switch
+                {
+                    "P2" or "2" when Math.Abs(p2 - p1Def) <= 0.005m => "P2",
+                    "P3" or "3" when Math.Abs(p3 - p1Def) <= 0.005m => "P3",
+                    _ => "P1"
+                };
+                return (nivOk, null);
+            }
+
+            if (!usuarioEsSupervisorPos && !tokenValido)
+            {
+                throw new InvalidOperationException(
+                    $"Autorización requerida: el precio o tarifa aplicada a '{descripcionProducto}' (${precioEnviado:0.00##}) difiere de la tarifa estándar P1 (${p1Def:0.00##}).");
+            }
+
+            var autorizador = tokenValido && !string.IsNullOrWhiteSpace(supervisorToken)
+                ? supervisorToken
+                : (string.IsNullOrWhiteSpace(usuarioActual) ? "Supervisor" : usuarioActual.Trim());
+
+            if ((nivRaw == "P2" || nivRaw == "2") && p2 > 0m && Math.Abs(precioEnviado - p2) <= 0.005m)
+                return ("P2", autorizador);
+            if ((nivRaw == "P3" || nivRaw == "3") && p3 > 0m && Math.Abs(precioEnviado - p3) <= 0.005m)
+                return ("P3", autorizador);
+
+            if (string.IsNullOrEmpty(nivRaw) && p2 > 0m && Math.Abs(precioEnviado - p2) <= 0.005m)
+                return ("P2", autorizador);
+            if (string.IsNullOrEmpty(nivRaw) && p3 > 0m && Math.Abs(precioEnviado - p3) <= 0.005m)
+                return ("P3", autorizador);
+
+            return ("MANUAL", autorizador);
+        }
     }
 }
