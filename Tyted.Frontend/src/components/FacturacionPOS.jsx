@@ -1693,9 +1693,9 @@ export default function FacturacionPOS() {
                   <tr style={{ borderBottom: '1px solid ' + C.border, color: C.mute, textAlign: 'left' }}>
                     <th style={{ padding: '6px' }}>Ítem</th>
                     <th style={{ padding: '6px', width: '75px' }}>Cant.</th>
-                    <th style={{ padding: '6px', minWidth: '140px' }}>PVP Unit. (c/IVA)</th>
+                    <th style={{ padding: '6px', minWidth: '165px' }}>Precio Base (s/IVA)</th>
                     <th style={{ padding: '6px', textAlign: 'center' }}>IVA</th>
-                    <th style={{ padding: '6px', textAlign: 'right' }}>Total Línea (c/IVA)</th>
+                    <th style={{ padding: '6px', textAlign: 'right' }}>Subtotal Línea (s/IVA)</th>
                     <th style={{ padding: '6px', width: '36px' }}></th>
                   </tr>
                 </thead>
@@ -1705,8 +1705,10 @@ export default function FacturacionPOS() {
                   ) : carrito.map((l, idx) => {
                     const pvpU = calcularPvpLinea(l.precioMonedaBase, l.porcentajeIva, tasaEfectiva);
                     const lineaCalc = loteCalculado.lineas?.[idx];
-                    const totalLineaUsd = lineaCalc ? lineaCalc.totalLineaUsd : round2(pvpU.pvpUsd * num(l.cantidad));
-                    const totalLineaBs = lineaCalc ? lineaCalc.totalLineaBs : round2(pvpU.pvpBs * num(l.cantidad));
+                    const pUnitBs = lineaCalc ? lineaCalc.pUnitBs : pvpU.baseBs;
+                    const pUnitUsd = round2(lineaCalc ? lineaCalc.precioBase4 : num(l.precioMonedaBase));
+                    const subLineaBs = lineaCalc ? lineaCalc.subBs : round2(pUnitBs * num(l.cantidad));
+                    const subLineaUsd = lineaCalc ? lineaCalc.subUsd : round2(num(l.precioMonedaBase) * num(l.cantidad));
                     const totalProdBase = qtyBaseEnCarrito(l.codigoProd);
                     const excedeStock = Boolean(l.controlaInventario) && totalProdBase > num(l.stockActual) + 0.0001;
                     const etiquetaNiv = l.nivelPrecio === 'MANUAL' ? 'Manual' : `P${l.nivelPrecio || 1}`;
@@ -1759,8 +1761,11 @@ export default function FacturacionPOS() {
                         <td style={{ padding: '6px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                             <div>
-                              <div style={{ fontWeight: 'bold', color: C.text }}>{fmtBs(pvpU.pvpBs)} Bs.</div>
-                              <div style={{ fontSize: '0.71rem', color: C.mute }}>$ {fmt2(pvpU.pvpUsd)}</div>
+                              <div style={{ fontWeight: 'bold', color: C.text }}>{fmtBs(pUnitBs)} Bs.</div>
+                              <div style={{ fontSize: '0.71rem', color: C.mute }}>$ {fmt2(pUnitUsd)}</div>
+                              <div style={{ fontSize: '0.67rem', color: '#93c5fd', marginTop: '2px' }}>
+                                PVP c/IVA: {fmtBs(pvpU.pvpBs)} Bs. ($ {fmt2(pvpU.pvpUsd)})
+                              </div>
                             </div>
                             <button
                               type="button"
@@ -1774,8 +1779,8 @@ export default function FacturacionPOS() {
                         </td>
                         <td style={{ padding: '6px', textAlign: 'center' }}>{l.porcentajeIva > 0 ? `${l.porcentajeIva}%` : 'E'}</td>
                         <td style={{ padding: '6px', textAlign: 'right' }}>
-                          <div style={{ fontWeight: 'bold', color: C.verde }}>{fmtBs(totalLineaBs)} Bs.</div>
-                          <div style={{ fontSize: '0.71rem', color: C.mute }}>$ {fmt2(totalLineaUsd)}</div>
+                          <div style={{ fontWeight: 'bold', color: C.verde }}>{fmtBs(subLineaBs)} Bs.</div>
+                          <div style={{ fontSize: '0.71rem', color: C.mute }}>$ {fmt2(subLineaUsd)}</div>
                         </td>
                         <td style={{ padding: '6px' }}>
                           <button type="button" onClick={() => quitarLineaCarrito(l.uid)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer' }}>✖</button>
