@@ -1687,109 +1687,135 @@ export default function FacturacionPOS() {
               )}
             </div>
 
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid ' + C.border, color: C.mute, textAlign: 'left' }}>
-                    <th style={{ padding: '6px' }}>Ítem</th>
-                    <th style={{ padding: '6px', width: '75px' }}>Cant.</th>
-                    <th style={{ padding: '6px', minWidth: '165px' }}>Precio Base (s/IVA)</th>
-                    <th style={{ padding: '6px', textAlign: 'center' }}>IVA</th>
-                    <th style={{ padding: '6px', textAlign: 'right' }}>Subtotal Línea (s/IVA)</th>
-                    <th style={{ padding: '6px', width: '36px' }}></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {carrito.length === 0 ? (
-                    <tr><td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: C.dim }}>Carrito vacío. Pulse F2 para buscar ítems o F4 para consultar precios.</td></tr>
-                  ) : carrito.map((l, idx) => {
-                    const pvpU = calcularPvpLinea(l.precioMonedaBase, l.porcentajeIva, tasaEfectiva);
-                    const lineaCalc = loteCalculado.lineas?.[idx];
-                    const pUnitBs = lineaCalc ? lineaCalc.pUnitBs : pvpU.baseBs;
-                    const pUnitUsd = round2(lineaCalc ? lineaCalc.precioBase4 : num(l.precioMonedaBase));
-                    const subLineaBs = lineaCalc ? lineaCalc.subBs : round2(pUnitBs * num(l.cantidad));
-                    const subLineaUsd = lineaCalc ? lineaCalc.subUsd : round2(num(l.precioMonedaBase) * num(l.cantidad));
-                    const totalProdBase = qtyBaseEnCarrito(l.codigoProd);
-                    const excedeStock = Boolean(l.controlaInventario) && totalProdBase > num(l.stockActual) + 0.0001;
-                    const etiquetaNiv = l.nivelPrecio === 'MANUAL' ? 'Manual' : `P${l.nivelPrecio || 1}`;
-                    return (
-                      <tr key={l.uid} style={{ borderBottom: '1px solid ' + C.border }}>
-                        <td style={{ padding: '6px' }}>
-                          <b>{l.descripcion}</b>
-                          <span style={{
-                            marginLeft: '6px', padding: '1px 6px', borderRadius: '4px', fontSize: '0.67rem', fontWeight: 'bold',
-                            background: etiquetaNiv === 'P1' ? '#0f172a' : '#451a03',
-                            border: '1px solid ' + (etiquetaNiv === 'P1' ? '#475569' : '#f59e0b'),
-                            color: etiquetaNiv === 'P1' ? '#93c5fd' : '#fde68a'
-                          }}>
-                            {etiquetaNiv}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {carrito.length === 0 ? (
+                <div style={{ padding: '24px', textAlign: 'center', color: C.dim, border: '1px dashed ' + C.border, borderRadius: '8px', fontSize: '0.82rem' }}>
+                  Carrito vacío. Pulse F2 para buscar ítems o F4 para consultar precios.
+                </div>
+              ) : carrito.map((l, idx) => {
+                const pvpU = calcularPvpLinea(l.precioMonedaBase, l.porcentajeIva, tasaEfectiva);
+                const lineaCalc = loteCalculado.lineas?.[idx];
+                const pUnitBs = lineaCalc ? lineaCalc.pUnitBs : pvpU.baseBs;
+                const pUnitUsd = round2(lineaCalc ? lineaCalc.precioBase4 : num(l.precioMonedaBase));
+                const subLineaBs = lineaCalc ? lineaCalc.subBs : round2(pUnitBs * num(l.cantidad));
+                const subLineaUsd = lineaCalc ? lineaCalc.subUsd : round2(num(l.precioMonedaBase) * num(l.cantidad));
+                const totalProdBase = qtyBaseEnCarrito(l.codigoProd);
+                const excedeStock = Boolean(l.controlaInventario) && totalProdBase > num(l.stockActual) + 0.0001;
+                const etiquetaNiv = l.nivelPrecio === 'MANUAL' ? 'Manual' : `P${l.nivelPrecio || 1}`;
+                return (
+                  <div
+                    key={l.uid}
+                    style={{
+                      background: C.panel2,
+                      border: '1px solid ' + C.border,
+                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px'
+                    }}
+                  >
+                    {/* Banda 1: Nombre completo a lo largo de toda la línea + etiquetas + quitar */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', borderBottom: '1px solid #1e293b', paddingBottom: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', flex: 1, minWidth: 0 }}>
+                        <span style={{ fontWeight: 'bold', fontSize: '0.9rem', color: '#f8fafc', lineHeight: 1.3 }}>
+                          {l.descripcion}
+                        </span>
+                        <span style={{
+                          padding: '1px 7px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 'bold',
+                          background: '#1e293b', border: '1px solid #475569', color: '#cbd5e1', whiteSpace: 'nowrap'
+                        }}>
+                          {l.unidad}
+                        </span>
+                        <span style={{
+                          padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 'bold', whiteSpace: 'nowrap',
+                          background: etiquetaNiv === 'P1' ? '#0f172a' : '#451a03',
+                          border: '1px solid ' + (etiquetaNiv === 'P1' ? '#475569' : '#f59e0b'),
+                          color: etiquetaNiv === 'P1' ? '#93c5fd' : '#fde68a'
+                        }}>
+                          {etiquetaNiv}
+                        </span>
+                        {l.sinPrecioEnNivel && (
+                          <span style={{ background: '#312e81', color: '#c7d2fe', padding: '1px 6px', borderRadius: '4px', fontSize: '0.67rem', whiteSpace: 'nowrap' }}>
+                            Sin P{nivelPrecioFactura} → P1
                           </span>
-                          {l.sinPrecioEnNivel && (
-                            <span style={{ background: '#312e81', color: '#c7d2fe', padding: '1px 5px', borderRadius: '4px', fontSize: '0.66rem', marginLeft: '5px' }}>
-                              Sin P{nivelPrecioFactura} → P1
-                            </span>
-                          )}
-                          {excedeStock && (
-                            <span style={{ background: '#451a03', border: '1px solid #f59e0b', color: '#fde68a', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', marginLeft: '6px' }}>
-                              ⚠️ Sin stock (disp: {num(l.stockActual)})
-                            </span>
-                          )}
-                          <br />
-                          <span style={{ fontSize: '0.72rem', color: C.mute }}>{l.codigoProd} · {l.unidad}</span>
-                        </td>
-                        <td style={{ padding: '6px' }}>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            value={l.cantidad}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (!permitirFacturarSinStock && l.controlaInventario) {
-                                const eq = num(l.cantidadEquivalente) || 1;
-                                const reqTotal = qtyBaseEnCarrito(l.codigoProd, l.uid) + (num(val) * eq);
-                                if (reqTotal > num(l.stockActual) + 0.0001) {
-                                  alert(`Stock insuficiente para ${l.descripcion}. Disponible: ${l.stockActual}.`);
-                                  return;
-                                }
+                        )}
+                        {excedeStock && (
+                          <span style={{ background: '#451a03', border: '1px solid #f59e0b', color: '#fde68a', padding: '1px 6px', borderRadius: '4px', fontSize: '0.68rem', whiteSpace: 'nowrap' }}>
+                            ⚠️ Sin stock (disp: {num(l.stockActual)})
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => quitarLineaCarrito(l.uid)}
+                        title="Quitar ítem"
+                        style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer', fontSize: '0.95rem', padding: '0 4px', lineHeight: 1 }}
+                      >
+                        ✖
+                      </button>
+                    </div>
+
+                    {/* Banda 2: Campos numéricos y acciones debajo bien distribuidos */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '86px minmax(200px, 1.4fr) 54px minmax(120px, 1fr)', gap: '10px', alignItems: 'center', fontSize: '0.8rem' }}>
+                      <div>
+                        <div style={{ fontSize: '0.66rem', color: C.mute, textTransform: 'uppercase', marginBottom: '2px' }}>Cant.</div>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={l.cantidad}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!permitirFacturarSinStock && l.controlaInventario) {
+                              const eq = num(l.cantidadEquivalente) || 1;
+                              const reqTotal = qtyBaseEnCarrito(l.codigoProd, l.uid) + (num(val) * eq);
+                              if (reqTotal > num(l.stockActual) + 0.0001) {
+                                alert(`Stock insuficiente para ${l.descripcion}. Disponible: ${l.stockActual}.`);
+                                return;
                               }
-                              setCarrito((p) => p.map((x) => (x.uid === l.uid ? { ...x, cantidad: val } : x)));
-                            }}
-                            style={{ ...inputEstilo, width: '70px', padding: '4px' }}
-                          />
-                        </td>
-                        <td style={{ padding: '6px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                            <div>
-                              <div style={{ fontWeight: 'bold', color: C.text }}>{fmtBs(pUnitBs)} Bs.</div>
-                              <div style={{ fontSize: '0.71rem', color: C.mute }}>$ {fmt2(pUnitUsd)}</div>
-                              <div style={{ fontSize: '0.67rem', color: '#93c5fd', marginTop: '2px' }}>
-                                PVP c/IVA: {fmtBs(pvpU.pvpBs)} Bs. ($ {fmt2(pvpU.pvpUsd)})
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setModalAutorizacion({ modo: 'LINEA_PRECIO', linea: l })}
-                              title="Cambiar nivel o precio autorizado"
-                              style={{ background: '#334155', color: '#fbbf24', border: '1px solid #475569', borderRadius: '6px', padding: '4px 7px', cursor: 'pointer', fontSize: '0.74rem', fontWeight: 'bold' }}
-                            >
-                              {esSupervisor ? '✏️' : '🔐'}
-                            </button>
+                            }
+                            setCarrito((p) => p.map((x) => (x.uid === l.uid ? { ...x, cantidad: val } : x)));
+                          }}
+                          style={{ ...inputEstilo, width: '78px', padding: '5px 7px' }}
+                        />
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '0.66rem', color: C.mute, textTransform: 'uppercase' }}>Precio Base (s/IVA)</div>
+                          <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap' }}>
+                            <span style={{ fontWeight: 'bold', color: C.text, whiteSpace: 'nowrap' }}>{fmtBs(pUnitBs)} Bs.</span>
+                            <span style={{ fontSize: '0.73rem', color: C.mute, whiteSpace: 'nowrap' }}>$ {fmt2(pUnitUsd)}</span>
                           </div>
-                        </td>
-                        <td style={{ padding: '6px', textAlign: 'center' }}>{l.porcentajeIva > 0 ? `${l.porcentajeIva}%` : 'E'}</td>
-                        <td style={{ padding: '6px', textAlign: 'right' }}>
-                          <div style={{ fontWeight: 'bold', color: C.verde }}>{fmtBs(subLineaBs)} Bs.</div>
-                          <div style={{ fontSize: '0.71rem', color: C.mute }}>$ {fmt2(subLineaUsd)}</div>
-                        </td>
-                        <td style={{ padding: '6px' }}>
-                          <button type="button" onClick={() => quitarLineaCarrito(l.uid)} style={{ background: 'transparent', border: 'none', color: C.rojo, cursor: 'pointer' }}>✖</button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          <div style={{ fontSize: '0.69rem', color: '#93c5fd', whiteSpace: 'nowrap' }}>
+                            PVP c/IVA: {fmtBs(pvpU.pvpBs)} Bs. ($ {fmt2(pvpU.pvpUsd)})
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setModalAutorizacion({ modo: 'LINEA_PRECIO', linea: l })}
+                          title="Cambiar nivel o precio autorizado"
+                          style={{ background: '#334155', color: '#fbbf24', border: '1px solid #475569', borderRadius: '6px', padding: '5px 8px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 'bold', flexShrink: 0 }}
+                        >
+                          {esSupervisor ? '✏️' : '🔐'}
+                        </button>
+                      </div>
+
+                      <div style={{ textAlign: 'center' }}>
+                        <div style={{ fontSize: '0.66rem', color: C.mute, textTransform: 'uppercase' }}>IVA</div>
+                        <div style={{ fontWeight: 'bold', color: C.text }}>{l.porcentajeIva > 0 ? `${l.porcentajeIva}%` : 'E'}</div>
+                      </div>
+
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ fontSize: '0.66rem', color: C.mute, textTransform: 'uppercase' }}>Subtotal (s/IVA)</div>
+                        <div style={{ fontWeight: 'bold', fontSize: '0.92rem', color: C.verde, whiteSpace: 'nowrap' }}>{fmtBs(subLineaBs)} Bs.</div>
+                        <div style={{ fontSize: '0.74rem', color: C.mute, whiteSpace: 'nowrap' }}>$ {fmt2(subLineaUsd)}</div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
