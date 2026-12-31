@@ -9,6 +9,7 @@ const num = (v) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+const round2 = (v) => Math.round(num(v) * 100) / 100;
 const fmt2 = (v) => num(v).toFixed(2);
 
 const fmtCant = (v) => {
@@ -102,12 +103,42 @@ export function normalizarDatosNoFiscal({ venta, empresa, cliente, items = [], p
     const descripcion = String(it.descripcionCorta || it.descripcionSnapshot || it.descripcion || codigo || 'ITEM').trim();
     const unidad = String(it.nombreUnidad || it.unidad || 'UND').trim();
     const cantidad = num(it.cantidad);
-    const pUnitBs = num(it.precioUnitarioMonedaExt) || (num(it.precioUnitarioMonedaBase) * tasa);
-    const totBs = num(it.totalLineaMonedaExt) || (num(it.subtotalLineaMonedaExt) + num(it.ivaLineaMonedaExt)) || (pUnitBs * cantidad);
+    const pUnitBs = num(it.precioUnitarioMonedaExt) || round2(num(it.precioUnitarioMonedaBase) * tasa);
+    const subBs = num(it.subtotalLineaMonedaExt) || round2(pUnitBs * cantidad);
+    const porcentajeIva = num(it.tasaIVA ?? it.porcentajeIva);
+    const ivaBsLine = num(it.ivaLineaMonedaExt);
+    const totBs = num(it.totalLineaMonedaExt) || round2(subBs + ivaBsLine);
     const pUnitUsd = num(it.precioUnitarioMonedaBase) || (tasa > 0 ? pUnitBs / tasa : 0);
+    const subUsd = num(it.subtotalLineaMonedaBase) || round2(pUnitUsd * cantidad);
     const totUsd = num(it.totalLineaMonedaBase) || (tasa > 0 ? totBs / tasa : 0);
-    return { idx: idx + 1, codigo, descripcion, unidad, cantidad, pUnitBs, totBs, pUnitUsd, totUsd };
+    return {
+      idx: idx + 1,
+      codigo,
+      descripcion,
+      unidad,
+      cantidad,
+      porcentajeIva,
+      pUnitBs,
+      subBs,
+      ivaBs: ivaBsLine,
+      totBs,
+      pUnitUsd,
+      subUsd,
+      totUsd
+    };
   });
+
+  const subtotalBsCalc = round2(filas.reduce((s, f) => s + f.subBs, 0));
+  const subtotalBs = venta?.subtotalMonedaExt != null ? num(venta.subtotalMonedaExt) : subtotalBsCalc;
+  const ivaBs = venta?.ivaMonedaExt != null ? num(venta.ivaMonedaExt) : Math.max(0, round2(totalBs - subtotalBs));
+  const subtotalUsdCalc = round2(filas.reduce((s, f) => s + f.subUsd, 0));
+  const subtotalUsd = venta?.subtotalMonedaBase != null ? num(venta.subtotalMonedaBase) : subtotalUsdCalc;
+  const ivaUsd = venta?.ivaMonedaBase != null ? num(venta.ivaMonedaBase) : Math.max(0, round2(totalUsd - subtotalUsd));
+
+  const tasasGravadas = Array.from(new Set(filas.filter((f) => f.porcentajeIva > 0).map((f) => f.porcentajeIva)));
+  const etiquetaIva = ivaBs <= 0.005
+    ? 'IVA (Exento)'
+    : (tasasGravadas.length === 1 ? `IVA ${tasasGravadas[0]}%` : 'IVA');
 
   const pagosNorm = listaPagosRaw.map((p) => {
     const montoBs = num(p.montoMonedaExt) || (num(p.montoMonedaBase) * tasa);
@@ -124,7 +155,12 @@ export function normalizarDatosNoFiscal({ venta, empresa, cliente, items = [], p
     numDoc,
     fechaTxt,
     tasa,
+    subtotalBs,
+    ivaBs,
+    etiquetaIva,
     totalBs,
+    subtotalUsd,
+    ivaUsd,
     totalUsd,
     vueltoBs: num(vueltoBs),
     esCredito: Boolean(venta?.esCredito),
@@ -162,11 +198,13 @@ export function construirLineasNoFiscalHka80({ venta, empresa, cliente, items = 
 
   d.items.forEach((it) => {
     lineas.push(`${fmtCant(it.cantidad)}x ${it.descripcion.slice(0, 24)}`);
-    lineas.push(`   Bs. ${fmtBs(it.totBs)}`);
+    lineas.push(`   ${fmtBs(it.pUnitBs)} -> Bs. ${fmtBs(it.subBs)}`);
   });
 
   lineas.push('------------------------------------');
-  lineas.push(`TOTAL BS.: ${fmtBs(d.totalBs)}`);
+  lineas.push(`SUBTOTAL BS.: ${fmtBs(d.subtotalBs)}`);
+  lineas.push(`${d.etiquetaIva.toUpperCase()} BS.: ${fmtBs(d.ivaBs)}`);
+  lineas.push(`TOTAL A PAGAR BS.: ${fmtBs(d.totalBs)}`);
   lineas.push(`REF. USD (BCV ${d.tasa.toFixed(4)}): $${fmt2(d.totalUsd)}`);
 
   d.pagos.forEach((p) => {
@@ -188,9 +226,9 @@ export function imprimirTicketNoFiscal80mm(params) {
     <tr>
       <td style="padding:2px 0;">
         <div style="font-weight:bold;">${escHtml(it.descripcion)}</div>
-        <div style="font-size:10px;color:#333;">${fmtCant(it.cantidad)} x Bs. ${fmtBs(it.pUnitBs)}</div>
+        <div style="font-size:10px;color:#333;">${fmtCant(it.cantidad)} x Bs. ${fmtBs(it.pUnitBs)} (s/IVA)</div>
       </td>
-      <td style="text-align:right;vertical-align:top;padding:2px 0;white-space:nowrap;">Bs. ${fmtBs(it.totBs)}</td>
+      <td style="text-align:right;vertical-align:top;padding:2px 0;white-space:nowrap;">Bs. ${fmtBs(it.subBs)}</td>
     </tr>
   `).join('');
 
@@ -251,8 +289,16 @@ export function imprimirTicketNoFiscal80mm(params) {
     <tbody>${filasHtml}</tbody>
   </table>
   <div class="sep"></div>
-  <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:bold;">
-    <span>TOTAL Bs.:</span>
+  <div style="display:flex;justify-content:space-between;font-size:11px;">
+    <span>SubTotal Bs.:</span>
+    <span>Bs. ${fmtBs(d.subtotalBs)}</span>
+  </div>
+  <div style="display:flex;justify-content:space-between;font-size:11px;">
+    <span>${escHtml(d.etiquetaIva)} Bs.:</span>
+    <span>Bs. ${fmtBs(d.ivaBs)}</span>
+  </div>
+  <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:bold;margin-top:2px;">
+    <span>TOTAL A PAGAR:</span>
     <span>Bs. ${fmtBs(d.totalBs)}</span>
   </div>
   <div style="display:flex;justify-content:space-between;font-size:10px;">
@@ -291,7 +337,7 @@ export function imprimirNotaEntregaCartaNoFiscal(params) {
       <td style="text-align:center;">${escHtml(it.unidad)}</td>
       <td style="text-align:right;">${fmtCant(it.cantidad)}</td>
       <td style="text-align:right;">${fmtBs(it.pUnitBs)}</td>
-      <td style="text-align:right;"><b>${fmtBs(it.totBs)}</b></td>
+      <td style="text-align:right;"><b>${fmtBs(it.subBs)}</b></td>
     </tr>
   `).join('');
 
@@ -485,8 +531,8 @@ export function imprimirNotaEntregaCartaNoFiscal(params) {
         <th>Descripción del Artículo / Servicio</th>
         <th style="width:65px;text-align:center;">Unidad</th>
         <th style="width:55px;text-align:right;">Cant.</th>
-        <th style="width:92px;text-align:right;">P. Unit. (Bs.)</th>
-        <th style="width:98px;text-align:right;">Subtotal (Bs.)</th>
+        <th style="width:92px;text-align:right;">P. Base s/IVA (Bs.)</th>
+        <th style="width:102px;text-align:right;">Subtotal s/IVA (Bs.)</th>
       </tr>
     </thead>
     <tbody>
@@ -514,8 +560,16 @@ export function imprimirNotaEntregaCartaNoFiscal(params) {
     </div>
 
     <div class="totales-box">
-      <div class="tot-row tot-main">
-        <span>TOTAL Bs.:</span>
+      <div class="tot-row" style="font-size:11px;color:#334155;">
+        <span>SubTotal Bs.:</span>
+        <span>Bs. ${fmtBs(d.subtotalBs)}</span>
+      </div>
+      <div class="tot-row" style="font-size:11px;color:#334155;">
+        <span>${escHtml(d.etiquetaIva)}:</span>
+        <span>Bs. ${fmtBs(d.ivaBs)}</span>
+      </div>
+      <div class="tot-row tot-main" style="border-top:1px solid #cbd5e1;margin-top:3px;padding-top:5px;">
+        <span>TOTAL A PAGAR:</span>
         <span>Bs. ${fmtBs(d.totalBs)}</span>
       </div>
       <div class="tot-row" style="font-size:11px;color:#334155;">
@@ -638,7 +692,7 @@ export function descargarPdfNotaEntregaCartaNoFiscal(params) {
     theme: 'grid',
     headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 8.5, lineColor: [148, 163, 184] },
     bodyStyles: { fontSize: 8.5, textColor: [17, 24, 39], lineColor: [226, 232, 240] },
-    head: [['#', 'Código', 'Descripción', 'Unidad', 'Cant.', 'P. Unit. (Bs.)', 'Subtotal (Bs.)']],
+    head: [['#', 'Código', 'Descripción', 'Unidad', 'Cant.', 'P. Base s/IVA (Bs.)', 'Subtotal s/IVA (Bs.)']],
     body: d.items.map((it) => [
       String(it.idx),
       it.codigo || '—',
@@ -646,7 +700,7 @@ export function descargarPdfNotaEntregaCartaNoFiscal(params) {
       it.unidad,
       fmtCant(it.cantidad),
       fmtBs(it.pUnitBs),
-      fmtBs(it.totBs)
+      fmtBs(it.subBs)
     ]),
     columnStyles: {
       0: { halign: 'center', cellWidth: 9 },
@@ -689,28 +743,38 @@ export function descargarPdfNotaEntregaCartaNoFiscal(params) {
   const yPagosFin = doc.lastAutoTable?.finalY || y + 14;
 
   // Caja de Total a la derecha
-  const xTot = 215.9 - margen - 66;
+  const xTot = 215.9 - margen - 68;
+  const hTot = d.vueltoBs > 0.01 ? 33 : 28;
   doc.setDrawColor(15, 23, 42);
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(xTot, y, 66, 22, 1.5, 1.5, 'FD');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(15, 23, 42);
-  doc.text('TOTAL Bs.:', xTot + 3, y + 7);
-  doc.text(`Bs. ${fmtBs(d.totalBs)}`, xTot + 63, y + 7, { align: 'right' });
+  doc.roundedRect(xTot, y, 68, hTot, 1.5, 1.5, 'FD');
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
-  doc.text(`Ref. USD (BCV ${d.tasa.toFixed(4)}):`, xTot + 3, y + 13.5);
+  doc.text('SubTotal Bs.:', xTot + 3, y + 5.5);
+  doc.text(`Bs. ${fmtBs(d.subtotalBs)}`, xTot + 65, y + 5.5, { align: 'right' });
+  doc.text(`${d.etiquetaIva}:`, xTot + 3, y + 10.5);
+  doc.text(`Bs. ${fmtBs(d.ivaBs)}`, xTot + 65, y + 10.5, { align: 'right' });
+  doc.setDrawColor(203, 213, 225);
+  doc.line(xTot + 3, y + 12.5, xTot + 65, y + 12.5);
   doc.setFont('helvetica', 'bold');
-  doc.text(`$ ${fmt2(d.totalUsd)}`, xTot + 63, y + 13.5, { align: 'right' });
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('TOTAL A PAGAR:', xTot + 3, y + 17.5);
+  doc.text(`Bs. ${fmtBs(d.totalBs)}`, xTot + 65, y + 17.5, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Ref. USD (BCV ${d.tasa.toFixed(4)}):`, xTot + 3, y + 23);
+  doc.setFont('helvetica', 'bold');
+  doc.text(`$ ${fmt2(d.totalUsd)}`, xTot + 65, y + 23, { align: 'right' });
   if (d.vueltoBs > 0.01) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.text(`Vuelto: Bs. ${fmtBs(d.vueltoBs)}`, xTot + 63, y + 19, { align: 'right' });
+    doc.setFontSize(8.2);
+    doc.text(`Vuelto: Bs. ${fmtBs(d.vueltoBs)}`, xTot + 65, y + 28.5, { align: 'right' });
   }
 
-  const yFirmas = Math.max(yPagosFin, y + 24) + 18;
+  const yFirmas = Math.max(yPagosFin, y + hTot + 2) + 18;
   doc.setDrawColor(71, 85, 105);
   doc.line(margen + 10, yFirmas, margen + 78, yFirmas);
   doc.line(215.9 - margen - 78, yFirmas, 215.9 - margen - 10, yFirmas);

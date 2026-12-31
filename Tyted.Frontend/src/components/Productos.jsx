@@ -1199,7 +1199,7 @@ const Productos = () => {
           </h2>
           <span style={{ color: '#94a3b8', fontSize: '0.84rem' }}>
             🏢 <b style={{ color: '#60a5fa' }}>{empresaActiva?.razonSocial || empresaActiva?.nombre || '—'}</b>
-            {' · '}Tasa BCV: <b style={{ color: '#fbbf24' }}>{tasaCambio > 0 ? `${fmt(tasaCambio)} Bs./$` : 'Sin tasa'}</b>
+            {' · '}Tasa BCV: <b style={{ color: '#fbbf24' }}>{tasaCambio > 0 ? `${fmt(tasaCambio, 4)} Bs./$` : 'Sin tasa'}</b>
             {!puedeEditar && <b style={{ color: '#fbbf24' }}> · Solo lectura ({rolEnEmpresaActiva || user?.rol})</b>}
           </span>
         </div>
@@ -1543,7 +1543,7 @@ const Productos = () => {
             <div>
               <h3 style={{ margin: 0, color: '#c084fc' }}>💲 Editor Rápido y Cambio Masivo de Precios (USD → Bs.)</h3>
               <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
-                Los montos en USD se redondean automáticamente a 2 decimales y el backend congela su equivalente en Bs. a tasa {fmt(tasaCambio || 1)}.
+                Precios base en USD con hasta 4 decimales internos; el backend sincroniza su equivalente en Bs. a tasa {fmt(tasaCambio || 1, 4)}.
               </span>
             </div>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -1699,31 +1699,31 @@ const Productos = () => {
                       <td style={{ ...tdStyle, textAlign: 'right' }}>
                         <input
                           type="number"
-                          step="0.01"
+                          step="0.0001"
                           min="0"
                           value={val.precio1}
                           onChange={(e) => cambiarPrecioCelda(f, 'precio1', e.target.value)}
-                          style={{ ...inputStyle, width: '88px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio1 !== f.precio1Orig ? '#38bdf8' : '#475569' }}
+                          style={{ ...inputStyle, width: '92px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio1 !== f.precio1Orig ? '#38bdf8' : '#475569' }}
                         />
                       </td>
                       <td style={{ ...tdStyle, textAlign: 'right' }}>
                         <input
                           type="number"
-                          step="0.01"
+                          step="0.0001"
                           min="0"
                           value={val.precio2}
                           onChange={(e) => cambiarPrecioCelda(f, 'precio2', e.target.value)}
-                          style={{ ...inputStyle, width: '88px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio2 !== f.precio2Orig ? '#38bdf8' : '#475569' }}
+                          style={{ ...inputStyle, width: '92px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio2 !== f.precio2Orig ? '#38bdf8' : '#475569' }}
                         />
                       </td>
                       <td style={{ ...tdStyle, textAlign: 'right' }}>
                         <input
                           type="number"
-                          step="0.01"
+                          step="0.0001"
                           min="0"
                           value={val.precio3}
                           onChange={(e) => cambiarPrecioCelda(f, 'precio3', e.target.value)}
-                          style={{ ...inputStyle, width: '88px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio3 !== f.precio3Orig ? '#38bdf8' : '#475569' }}
+                          style={{ ...inputStyle, width: '92px', textAlign: 'right', padding: '5px 7px', borderColor: val.precio3 !== f.precio3Orig ? '#38bdf8' : '#475569' }}
                         />
                       </td>
                       <td style={{ ...tdStyle, textAlign: 'right', color: '#60a5fa', fontWeight: 'bold' }}>
@@ -2160,7 +2160,7 @@ const Productos = () => {
               <div>
                 <h4 style={{ margin: 0, color: '#34d399' }}>💰 Presentaciones de Venta y Precios Base ($)</h4>
                 <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: '2px' }}>
-                  Precios base sin IVA hasta 4 decimales (o escriba el <b>PVP P1 c/IVA</b> deseado, ej. <code>1.00</code>, para calcular la base exacta).
+                  Precios base sin IVA hasta 4 decimales o escriba el <b>PVP c/IVA</b> deseado en <b>P1, P2 o P3</b> (ej. <code>1.00</code> o <code>24.00</code>) para calcular la base exacta.
                 </div>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '4px', fontSize: '0.75rem', color: '#93c5fd', cursor: 'pointer' }}>
                   <input
@@ -2210,10 +2210,10 @@ const Productos = () => {
                     <th style={thStyle}>Presentación</th>
                     <th style={thStyle}>Equiv.</th>
                     <th style={thStyle}>Cód. Barras Unidad</th>
-                    <th style={thStyle}>Precio 1 ($)</th>
-                    <th style={thStyle}>Precio 2 ($)</th>
-                    <th style={thStyle}>Precio 3 ($)</th>
-                    <th style={{ ...thStyle, textAlign: 'right' }}>PVP P1 (c/IVA)</th>
+                    <th style={thStyle}>Precio 1 ($) / PVP</th>
+                    <th style={thStyle}>Precio 2 ($) / PVP</th>
+                    <th style={thStyle}>Precio 3 ($) / PVP</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>Ref. PVP (Bs.)</th>
                     <th style={thStyle}></th>
                   </tr>
                 </thead>
@@ -2222,6 +2222,56 @@ const Productos = () => {
                     const tasaModalObj = tasasIva.find((t) => String(t.idTasaIVA) === String(productoForm.idTasaIVA));
                     const pctModal = Number(tasaModalObj?.porcentaje ?? 0);
                     const pvpP1 = calcularPvpLinea(u.precio1 || 0, pctModal, tasaCambio);
+                    const pvpP2 = Number(u.precio2 || 0) > 0 ? calcularPvpLinea(u.precio2, pctModal, tasaCambio) : null;
+                    const pvpP3 = Number(u.precio3 || 0) > 0 ? calcularPvpLinea(u.precio3, pctModal, tasaCambio) : null;
+                    const renderPrecioConPvp = (campoBase, labelNiv) => {
+                      const keyDraft = `${idx}-${campoBase}`;
+                      const pvpCalc = calcularPvpLinea(u[campoBase] || 0, pctModal, tasaCambio);
+                      const valPvp = pvpDrafts[keyDraft] !== undefined
+                        ? pvpDrafts[keyDraft]
+                        : (pvpCalc.pvpUsd > 0 ? pvpCalc.pvpUsd.toFixed(2) : '');
+                      return (
+                        <td style={tdStyle}>
+                          <input
+                            type="number"
+                            step="0.0001"
+                            min="0"
+                            placeholder="Base $"
+                            title={`Precio base ${labelNiv} sin IVA (hasta 4 decimales)`}
+                            value={u[campoBase]}
+                            onChange={(e) => handleUnidadChange(idx, campoBase, e.target.value)}
+                            style={{ ...inputStyle, width: '92px' }}
+                          />
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
+                            <span style={{ fontSize: '0.66rem', color: '#93c5fd', whiteSpace: 'nowrap' }}>PVP:</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              placeholder="c/IVA"
+                              title={`Escriba el PVP ${labelNiv} con IVA deseado (ej. 1.00 o 24.00) para calcular los 4 decimales de la base sin IVA`}
+                              value={valPvp}
+                              onChange={(e) => {
+                                const txt = e.target.value;
+                                setPvpDrafts((p) => ({ ...p, [keyDraft]: txt }));
+                                const pvpNum = parseFloat(txt);
+                                if (!Number.isNaN(pvpNum) && pvpNum >= 0) {
+                                  handleUnidadChange(idx, campoBase, baseDesdePvpUsd(pvpNum, pctModal));
+                                } else if (txt === '') {
+                                  handleUnidadChange(idx, campoBase, 0);
+                                }
+                              }}
+                              onBlur={() => setPvpDrafts((p) => {
+                                const next = { ...p };
+                                delete next[keyDraft];
+                                return next;
+                              })}
+                              style={{ ...inputStyle, width: '64px', textAlign: 'right', padding: '3px 5px', fontSize: '0.74rem', borderColor: '#3b82f6', color: '#93c5fd', fontWeight: 'bold' }}
+                            />
+                          </div>
+                        </td>
+                      );
+                    };
                     return (
                     <tr key={idx}>
                       <td style={tdStyle}>
@@ -2270,64 +2320,13 @@ const Productos = () => {
                           style={{ ...inputStyle, width: '115px' }}
                         />
                       </td>
-                      <td style={tdStyle}>
-                        <input
-                          type="number"
-                          step="0.0001"
-                          min="0"
-                          value={u.precio1}
-                          onChange={(e) => handleUnidadChange(idx, 'precio1', e.target.value)}
-                          style={{ ...inputStyle, width: '92px' }}
-                        />
-                      </td>
-                      <td style={tdStyle}>
-                        <input
-                          type="number"
-                          step="0.0001"
-                          min="0"
-                          value={u.precio2}
-                          onChange={(e) => handleUnidadChange(idx, 'precio2', e.target.value)}
-                          style={{ ...inputStyle, width: '92px' }}
-                        />
-                      </td>
-                      <td style={tdStyle}>
-                        <input
-                          type="number"
-                          step="0.0001"
-                          min="0"
-                          value={u.precio3}
-                          onChange={(e) => handleUnidadChange(idx, 'precio3', e.target.value)}
-                          style={{ ...inputStyle, width: '92px' }}
-                        />
-                      </td>
-                      <td style={{ ...tdStyle, textAlign: 'right', color: '#60a5fa', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          placeholder="PVP c/IVA"
-                          title="Escriba el PVP P1 con IVA deseado (ej. 1.00) para calcular automáticamente los 4 decimales de Precio 1 ($)"
-                          value={pvpDrafts[idx] !== undefined ? pvpDrafts[idx] : (pvpP1.pvpUsd > 0 ? pvpP1.pvpUsd.toFixed(2) : '')}
-                          onChange={(e) => {
-                            const txt = e.target.value;
-                            setPvpDrafts((p) => ({ ...p, [idx]: txt }));
-                            const pvpNum = parseFloat(txt);
-                            if (!Number.isNaN(pvpNum) && pvpNum >= 0) {
-                              handleUnidadChange(idx, 'precio1', baseDesdePvpUsd(pvpNum, pctModal));
-                            } else if (txt === '') {
-                              handleUnidadChange(idx, 'precio1', 0);
-                            }
-                          }}
-                          onBlur={() => setPvpDrafts((p) => {
-                            const next = { ...p };
-                            delete next[idx];
-                            return next;
-                          })}
-                          style={{ ...inputStyle, width: '88px', textAlign: 'right', padding: '5px 7px', borderColor: '#3b82f6', color: '#93c5fd', fontWeight: 'bold' }}
-                        />
-                        <div style={{ fontSize: '0.72rem', color: '#34d399', marginTop: '3px' }}>
-                          {tasaCambio > 0 ? `${fmt(pvpP1.pvpBs)} Bs` : '—'}
-                        </div>
+                      {renderPrecioConPvp('precio1', 'P1')}
+                      {renderPrecioConPvp('precio2', 'P2')}
+                      {renderPrecioConPvp('precio3', 'P3')}
+                      <td style={{ ...tdStyle, textAlign: 'right', color: '#34d399', fontWeight: 'bold', whiteSpace: 'nowrap', fontSize: '0.75rem' }}>
+                        <div>P1: {tasaCambio > 0 ? `${fmt(pvpP1.pvpBs)} Bs` : '—'}</div>
+                        {pvpP2 && <div style={{ color: '#fbbf24' }}>P2: {tasaCambio > 0 ? `${fmt(pvpP2.pvpBs)} Bs` : '—'}</div>}
+                        {pvpP3 && <div style={{ color: '#c084fc' }}>P3: {tasaCambio > 0 ? `${fmt(pvpP3.pvpBs)} Bs` : '—'}</div>}
                       </td>
                       <td style={tdStyle}>
                         <button
